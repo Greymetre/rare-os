@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { access, fail, scoped } from './core.js';
 import { body, mutate, text } from './access.controller.js';
 import { bootstrapFor, devicesSeen, recordHeartbeat } from '../../../packages/schema/device-db.mjs';
-import { outstandingFor, tradeSettings } from '../../../packages/schema/trade-db.mjs';
+import { kycRequired, outstandingFor, tradeSettings } from '../../../packages/schema/trade-db.mjs';
 import { visitFormFor, visitSettings } from '../../../packages/schema/visit-db.mjs';
 import {
   attendanceSettings,
@@ -69,6 +69,24 @@ export class ReachDeviceController {
         for (const typeId of types) forms[typeId as string] = await visitFormFor(db, typeId);
       const visits = may('reach.visit') ? await visitSettings(db) : null;
 
+      // RCH-9: the shelf sheet, which is the same price list read for a different purpose. A
+      // shelf audit counts nothing and charges nothing, so the rate and the tax do not travel
+      // with it — holding `reach.stock` never discloses what a shop pays. One query, two views.
+      const shelf = may('reach.stock')
+        ? loaded!.prices.map((p: any) => ({
+            type_id: p.type_id,
+            item_id: p.item_id,
+            item: p.item,
+            item_name: p.item_name,
+          }))
+        : [];
+
+      // The documents each kind of shop is asked for, so a rep standing at a counter without a
+      // network still knows which certificate to photograph.
+      const kyc: Record<string, unknown> = {};
+      if (may('reach.kyc_collect'))
+        for (const typeId of types) kyc[typeId as string] = await kycRequired(db, typeId);
+
       // The outstanding per shop, read through the one function that defines it. Not recomputed
       // on the phone and not reinvented in SQL here: one answer, from one place.
       let owing: Record<string, number> = {};
@@ -83,6 +101,8 @@ export class ReachDeviceController {
       return {
         ...loaded,
         prices: may('reach.order') ? loaded!.prices : [],
+        shelf,
+        kyc,
         forms,
         visit_settings: visits,
         outstanding: owing,

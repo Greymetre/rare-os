@@ -151,14 +151,28 @@ export async function kycFor(db, customer) {
   return { ...kycState({ required, documents }), documents };
 }
 
+// RCH-9: the phone's own name for a document, looked up before anything is written. A rep
+// photographing a certificate on a weak line would otherwise leave two documents behind, and a
+// second copy of a GST certificate is a second thing somebody has to decide.
+export async function kycByClientRef(db, clientRef) {
+  return (
+    await db.query(
+      `SELECT d.id,d.status,d.kyc_type_id,k.name AS kyc_type_name,c.code AS customer
+       FROM kyc_documents d JOIN kyc_types k ON k.id=d.kyc_type_id
+       JOIN trade_customers c ON c.id=d.customer_id WHERE d.client_ref=$1`,
+      [clientRef],
+    )
+  ).rows[0];
+}
+
 export async function uploadKyc(
   db,
   tenantId,
-  { id, customerId, kycTypeId, fileId, number, validTo, actorId },
+  { id, customerId, kycTypeId, fileId, number, validTo, actorId, clientRef },
 ) {
   await db.query(
     `INSERT INTO kyc_documents(id,tenant_id,customer_id,kyc_type_id,file_id,number,valid_to,
-       uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+       uploaded_by,client_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [
       id,
       tenantId,
@@ -168,6 +182,7 @@ export async function uploadKyc(
       number ?? '',
       validTo ?? null,
       actorId ?? null,
+      clientRef ?? '',
     ],
   );
   return id;

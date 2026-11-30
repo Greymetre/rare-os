@@ -1,0 +1,397 @@
+// A walkable Reach day, for a company that has none yet.
+//
+// Reach has ten masters that depend on each other, and a rep whose beat is missing one of them
+// sees an empty screen with nothing to explain it. Building them by hand is nine screens in a
+// fixed order; this is that order, once, as code.
+//
+// **Everything it writes is prefixed `DM`** — territory `DM-T`, rep `DM-R1`, shops `DM-S1…`, and
+// so on — so a company can find every demo row with one filter and remove it when the real data
+// arrives. It never writes a row that is not prefixed, except where a row is a link between two
+// prefixed rows.
+//
+// **Repeat-safe.** Every id is derived from the tenant and a fixed key, every insert is
+// `ON CONFLICT DO NOTHING`, and nothing is ever updated or deleted. Running it twice changes
+// nothing and says so.
+//
+// It does **not** create the login or the role: a login is a real person's account and a role is
+// a decision about what they may do. Both are made on the screens, and this script is told which
+// login to attach.
+//
+// Run:
+//   docker compose run --rm --no-deps seed node scripts/demo-reach.mjs \
+//     --company "Nilkamal" --rep-login someone@example.com --town Rohtak
+import pg from 'pg';
+import { createHash } from 'node:crypto';
+
+const argv = process.argv.slice(2);
+const arg = (name, fallback = null) => {
+  const at = argv.indexOf('--' + name);
+  return at === -1 ? fallback : argv[at + 1];
+};
+const COMPANY = arg('company');
+const REP_LOGIN = arg('rep-login');
+const TOWN = arg('town', 'Rohtak');
+if (!COMPANY || !REP_LOGIN) {
+  console.error(
+    'usage: node scripts/demo-reach.mjs --company "<name>" --rep-login <email> [--town <town>]',
+  );
+  process.exit(2);
+}
+
+// A stable id for a key inside one company, so a second run finds the same rows.
+const idFor = (tenantId, key) => {
+  const hex = createHash('sha1').update(`demo-reach:${tenantId}:${key}`).digest('hex');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    '4' + hex.slice(13, 16),
+    ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16) + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join('-');
+};
+
+const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await db.connect();
+let written = 0;
+const say = (what, count) => {
+  if (count) {
+    written += count;
+    console.log(`  + ${count} ${what}`);
+  }
+};
+
+try {
+  const company = (
+    await db.query('SELECT id, name FROM tenants WHERE lower(name)=lower($1)', [COMPANY])
+  ).rows[0];
+  if (!company) {
+    const all = (await db.query('SELECT name FROM tenants ORDER BY name')).rows.map((r) => r.name);
+    throw Error(`No company called "${COMPANY}". There is: ${all.join(', ')}`);
+  }
+  const t = company.id;
+  const id = (key) => idFor(t, key);
+
+  // The login this rep will use. It has to exist already, and belong to this company.
+  const login = (
+    await db.query(
+      'SELECT id, email, role_id FROM app_users WHERE tenant_id=$1 AND lower(email)=lower($2)',
+      [t, REP_LOGIN],
+    )
+  ).rows[0];
+  if (!login)
+    throw Error(
+      `No login "${REP_LOGIN}" in ${company.name}. Create the user on the Users screen first, ` +
+        'give it the field rep role, and let it finish its first sign-in.',
+    );
+
+  // One login belongs to one rep: `field_reps_user_idx` says so. Without this check the rep
+  // insert would be swallowed by `ON CONFLICT DO NOTHING` and the failure would surface three
+  // statements later as a foreign key error about beat assignments, which says nothing useful.
+  const taken = (
+    await db.query(
+      'SELECT code, name FROM field_reps WHERE tenant_id=$1 AND user_id=$2 AND deleted_at IS NULL',
+      [t, login.id],
+    )
+  ).rows[0];
+  if (taken && taken.code !== 'DM-R1')
+    throw Error(
+      `"${login.email}" is already the login of field rep ${taken.code} (${taken.name}). ` +
+        'A login belongs to one rep. Use a different login, or clear it from that rep first.',
+    );
+
+  console.log(`Company: ${company.name}`);
+  console.log(`Rep login: ${login.email}`);
+
+  await db.query('BEGIN');
+  await db.query("SELECT set_config('app.tenant_id', $1, true)", [t]);
+
+  // ---------- The unit and the things on a shelf ----------
+  say(
+    'unit',
+    (
+      await db.query(
+        `INSERT INTO units(id,tenant_id,code,name,decimals) VALUES($1,$2,'DM-NOS','Numbers',0)
+         ON CONFLICT DO NOTHING`,
+        [id('unit'), t],
+      )
+    ).rowCount,
+  );
+  const ITEMS = [
+    ['DM-I1', 'Comfispine 5 Soft 1829x915x127'],
+    ['DM-I2', 'Comfispine 5 Soft 1829x1219x127'],
+    ['DM-I3', 'Ortho Plus Coir Mat 1981x1829x152'],
+    ['DM-I4', 'Polaris Coir Mattress 1981x1829x152'],
+    ['DM-I5', 'Atithi Foldable Foam 1829x762x51'],
+    ['DM-I6', 'Trendzzz Foam Mattress 1829x915x102'],
+  ];
+  let n = 0;
+  for (const [code, name] of ITEMS)
+    n += (
+      await db.query(
+        `INSERT INTO items(id,tenant_id,code,name,item_type,make_buy,base_unit_id)
+         VALUES($1,$2,$3,$4,'FG','MAKE',$5) ON CONFLICT DO NOTHING`,
+        [id('item:' + code), t, code, name, id('unit')],
+      )
+    ).rowCount;
+  say('items', n);
+
+  // ---------- Field setup, in the order the screens demand ----------
+  say(
+    'territory',
+    (
+      await db.query(
+        `INSERT INTO territories(id,tenant_id,code,name) VALUES($1,$2,'DM-T',$3)
+         ON CONFLICT DO NOTHING`,
+        [id('territory'), t, `${TOWN} (demo)`],
+      )
+    ).rowCount,
+  );
+  say(
+    'rep grade',
+    (
+      await db.query(
+        `INSERT INTO rep_grades(id,tenant_id,code,name) VALUES($1,$2,'DM-G','Demo grade')
+         ON CONFLICT DO NOTHING`,
+        [id('grade'), t],
+      )
+    ).rowCount,
+  );
+
+  // Two work types. **`needs_location` is false on both on purpose**: a day that cannot start
+  // without a satellite fix is a day that cannot start on an emulator, in a basement, or in a
+  // market with a tin roof. A company that wants the fix enforced turns it on itself.
+  n = 0;
+  for (const [code, name] of [
+    ['DM-FIELD', 'Field working'],
+    ['DM-OFFICE', 'Office day'],
+  ])
+    n += (
+      await db.query(
+        `INSERT INTO work_types(id,tenant_id,code,name,needs_location,counts_present)
+         VALUES($1,$2,$3,$4,false,true) ON CONFLICT DO NOTHING`,
+        [id('work:' + code), t, code, name],
+      )
+    ).rowCount;
+  say('work types', n);
+
+  n = 0;
+  for (const [code, name] of [
+    ['DM-CL', 'Casual leave'],
+    ['DM-SL', 'Sick leave'],
+  ])
+    n += (
+      await db.query(
+        `INSERT INTO leave_types(id,tenant_id,code,name) VALUES($1,$2,$3,$4)
+         ON CONFLICT DO NOTHING`,
+        [id('leave:' + code), t, code, name],
+      )
+    ).rowCount;
+  say('leave types', n);
+
+  say(
+    'field rep',
+    (
+      await db.query(
+        `INSERT INTO field_reps(id,tenant_id,code,name,grade_id,territory_id,user_id,hq_town)
+         VALUES($1,$2,'DM-R1','Demo Rep',$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+        [id('rep'), t, id('grade'), id('territory'), login.id, TOWN],
+      )
+    ).rowCount,
+  );
+
+  // ---------- The shape of a customer ----------
+  say(
+    'customer type',
+    (
+      await db.query(
+        `INSERT INTO customer_types(id,tenant_id,code,name,checkin_radius_m,on_beat_plan,
+            needs_approval,kyc_before_order,order_route)
+         VALUES($1,$2,'DM-RET','Retailer (demo)',500,true,false,false,'NONE')
+         ON CONFLICT DO NOTHING`,
+        [id('type'), t],
+      )
+    ).rowCount,
+  );
+
+  // Two questions at the door, so a check-out has something to ask.
+  n = 0;
+  for (const [key, label, input, order] of [
+    ['dm_shelf_share', 'Shelf share %', 'number', 1],
+    ['dm_stock_out', 'Stock out today', 'text', 2],
+  ]) {
+    n += (
+      await db.query(
+        `INSERT INTO visit_form_fields(id,tenant_id,field_key,name,input,section,display_order)
+         VALUES($1,$2,$3,$4,$5,'At the counter',$6) ON CONFLICT DO NOTHING`,
+        [id('vfield:' + key), t, key, label, input, order],
+      )
+    ).rowCount;
+    n += (
+      await db.query(
+        `INSERT INTO visit_form_rules(id,tenant_id,type_id,field_id,requirement)
+         VALUES($1,$2,$3,$4,'R') ON CONFLICT DO NOTHING`,
+        [id('vrule:' + key), t, id('type'), id('vfield:' + key)],
+      )
+    ).rowCount;
+  }
+  say('check-out questions', n);
+
+  // ---------- The shops, and the round they sit on ----------
+  const SHOPS = [
+    ['DM-S1', 'Sharma Store', 28.8955, 76.6066],
+    ['DM-S2', 'Verma Kirana', 28.8962, 76.6081],
+    ['DM-S3', 'Gupta Traders', 28.8971, 76.6049],
+    ['DM-S4', 'Singh Provision', 28.8948, 76.6094],
+    ['DM-S5', 'Mittal Mart', 28.8939, 76.6058],
+    ['DM-S6', 'Bansal Home Needs', 28.8984, 76.6072],
+  ];
+  n = 0;
+  for (const [code, name, lat, lon] of SHOPS)
+    n += (
+      await db.query(
+        // `geo_tagged_at` is not decoration: the table insists that a shop with coordinates
+        // knows when they were put there, so a location can never look fresher than it is.
+        `INSERT INTO trade_customers(id,tenant_id,code,name,type_id,territory_id,town,
+            latitude,longitude,geo_source,geo_tagged_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'PIN',now()) ON CONFLICT DO NOTHING`,
+        [id('shop:' + code), t, code, name, id('type'), id('territory'), TOWN, lat, lon],
+      )
+    ).rowCount;
+  say('shops', n);
+
+  say(
+    'beat',
+    (
+      await db.query(
+        `INSERT INTO beats(id,tenant_id,code,name,territory_id,run_days)
+         VALUES($1,$2,'DM-B1',$3,$4,'MON,TUE,WED,THU,FRI,SAT,SUN') ON CONFLICT DO NOTHING`,
+        [id('beat'), t, `${TOWN} round (demo)`, id('territory')],
+      )
+    ).rowCount,
+  );
+  n = 0;
+  let order = 0;
+  for (const [code] of SHOPS) {
+    order += 1;
+    n += (
+      await db.query(
+        // Not `ON CONFLICT`: this table's unique constraint is deferrable, which Postgres will
+        // not accept as a conflict arbiter. The guard has to be a `WHERE NOT EXISTS` instead.
+        `INSERT INTO beat_outlets(tenant_id,beat_id,customer_id,sequence)
+         SELECT $1,$2,$3,$4
+          WHERE NOT EXISTS (SELECT 1 FROM beat_outlets o
+                             WHERE o.beat_id=$2 AND o.customer_id=$3)`,
+        [t, id('beat'), id('shop:' + code), order],
+      )
+    ).rowCount;
+  }
+  say('shops on the round', n);
+
+  say(
+    'beat assignment',
+    (
+      await db.query(
+        `INSERT INTO beat_assignments(id,tenant_id,beat_id,rep_id,from_date)
+         VALUES($1,$2,$3,$4,date_trunc('month', current_date)::date) ON CONFLICT DO NOTHING`,
+        [id('assignment'), t, id('beat'), id('rep')],
+      )
+    ).rowCount,
+  );
+
+  // ---------- What a shop is sold, which is also the shelf sheet ----------
+  n = 0;
+  let rate = 2000;
+  for (const [code] of ITEMS) {
+    rate += 350;
+    n += (
+      await db.query(
+        `INSERT INTO price_list_items(id,tenant_id,type_id,item_id,rate,gst_pct,from_date)
+         VALUES($1,$2,$3,$4,$5,18.00,DATE '2020-01-01') ON CONFLICT DO NOTHING`,
+        [id('price:' + code), t, id('type'), id('item:' + code), rate],
+      )
+    ).rowCount;
+  }
+  say('price list rows', n);
+
+  // ---------- One document to collect ----------
+  say(
+    'KYC type',
+    (
+      await db.query(
+        `INSERT INTO kyc_types(id,tenant_id,code,name,number_check)
+         VALUES($1,$2,'DM-GST','GST certificate','gstin') ON CONFLICT DO NOTHING`,
+        [id('kyctype'), t],
+      )
+    ).rowCount,
+  );
+  say(
+    'KYC rule',
+    (
+      await db.query(
+        `INSERT INTO kyc_rules(id,tenant_id,type_id,kyc_type_id,requirement)
+         VALUES($1,$2,$3,$4,'O') ON CONFLICT DO NOTHING`,
+        [id('kycrule'), t, id('type'), id('kyctype')],
+      )
+    ).rowCount,
+  );
+
+  // ---------- The round, approved, this month and next ----------
+  //
+  // Approved, because a plan that is still a draft puts nothing on a phone.
+  //
+  // **Next month as well, deliberately.** Run on the 30th, a this-month-only plan gives the rep
+  // exactly one day and the demo is dead by morning. This was found by running it on the 30th.
+  let plans = 0;
+  let days = 0;
+  for (const [key, monthSql] of [
+    ['plan', "date_trunc('month', current_date)"],
+    ['plan:next', "date_trunc('month', current_date) + interval '1 month'"],
+  ]) {
+    plans += (
+      await db.query(
+        `INSERT INTO tour_plans(id,tenant_id,rep_id,plan_month,status,note,submitted_at,
+            submitted_by,decided_at,decided_by,decision_reason)
+         VALUES($1,$2,$3,(${monthSql})::date,'APPROVED','Demo round',now(),$4,now(),$4,'')
+         ON CONFLICT DO NOTHING`,
+        [id(key), t, id('rep'), login.id],
+      )
+    ).rowCount;
+    // From today for this month, from the 1st for next month — a plan never holds a day that
+    // has already gone.
+    days += (
+      await db.query(
+        `INSERT INTO tour_plan_days(tenant_id,plan_id,work_date,beat_id,town,outlet_count,
+            objective,source)
+         SELECT $1,$2,d::date,$3,$4,$5,'Demo round','MANUAL'
+           FROM generate_series(
+                greatest((${monthSql})::date, current_date),
+                ((${monthSql}) + interval '1 month - 1 day')::date,
+                interval '1 day') AS d
+          WHERE NOT EXISTS (SELECT 1 FROM tour_plan_days x
+                             WHERE x.plan_id=$2 AND x.work_date=d::date)`,
+        [t, id(key), id('beat'), TOWN, SHOPS.length],
+      )
+    ).rowCount;
+  }
+  say('tour plans', plans);
+  say('planned days', days);
+
+  await db.query('COMMIT');
+
+  if (written === 0) console.log('\nEverything was already present. Nothing was written.');
+  else console.log(`\n${written} rows written.`);
+  console.log(
+    '\nThe demo rows all start with DM. To find them later:\n' +
+      "  SELECT code FROM trade_customers WHERE code LIKE 'DM-%';",
+  );
+  console.log(
+    '\nStill to do on the screens: give that login the field rep role, and check that the\n' +
+      'rep can see today in Reach → Tour plan → Plans.',
+  );
+} catch (error) {
+  await db.query('ROLLBACK').catch(() => {});
+  console.error('\n' + error.message);
+  process.exitCode = 1;
+} finally {
+  await db.end();
+}

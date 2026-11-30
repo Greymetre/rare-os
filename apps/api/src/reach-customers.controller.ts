@@ -27,6 +27,7 @@ import {
   nearbyCustomers,
   pendingApprovals,
   pendingTag,
+  tagByClientRef,
   reachSettings,
   removeCustomer,
   reorderBeat,
@@ -438,7 +439,14 @@ export class ReachCustomersController {
 
   @Post('reach/customers/:id/geo') async geo(@Req() req: Request, @Param('id') customerId: string) {
     id(customerId);
-    const raw = body(req, ['latitude', 'longitude', 'source', 'accuracy_m', 'reason']);
+    const raw = body(req, [
+      'latitude',
+      'longitude',
+      'source',
+      'accuracy_m',
+      'reason',
+      'client_ref',
+    ]);
     const latitude = coordinate(raw.latitude, 'Latitude', 90);
     const longitude = coordinate(raw.longitude, 'Longitude', 180);
     if (!GEO_SOURCES.includes(raw.source))
@@ -453,7 +461,26 @@ export class ReachCustomersController {
     if (raw.source !== 'DEVICE' && accuracy !== null)
       fail(400, 'VALIDATION_ERROR', 'Only a device fix has an accuracy.');
     const reason = raw.reason === undefined ? '' : text(raw.reason, 'Reason', 0, 300);
-    return mutate(req, 'reach.manage', async (db, actor) => {
+    // RCH-9: the device's own name for this tag, minted before it was ever sent.
+    const clientRef = raw.client_ref === undefined ? '' : text(raw.client_ref, 'Reference', 0, 80);
+    // RCH-9: this was `reach.manage`, the whole field-master edit. Standing at a counter with a
+    // device fix is not the same act as renaming a territory, and a rep needs the first without
+    // ever being handed the second. `reach.manage` depends on `reach.tag`, so everyone who could
+    // tag a shop before still can. Where the shop has moved far enough to need a decision, that
+    // decision stays behind `reach.approve` exactly as before.
+    return mutate(req, 'reach.tag', async (db, actor) => {
+      // A retry is recognised first, and deliberately before the rule below: the same tag sent
+      // twice is one tag, while a *different* request to move a shop that already has one waiting
+      // is a real conflict a rep has to be told about.
+      const already = clientRef ? await tagByClientRef(db, clientRef) : null;
+      if (already)
+        return {
+          id: already.id,
+          repeat: true,
+          status: already.status,
+          moved_m: already.moved_m,
+          message: 'That tag was already sent.',
+        };
       const customer = await findCustomer(db, customerId);
       if (!customer) fail(404, 'RECORD_NOT_FOUND', 'This customer was not found in your company.');
       if (await pendingTag(db, customerId))
@@ -463,7 +490,14 @@ export class ReachCustomersController {
           'This shop already has a move waiting for approval. Decide that one first.',
         );
       const settings = await reachSettings(db);
-      const next = { latitude, longitude, source: raw.source, accuracy_m: accuracy, reason };
+      const next = {
+        latitude,
+        longitude,
+        source: raw.source,
+        accuracy_m: accuracy,
+        reason,
+        client_ref: clientRef,
+      };
       const result = await tagCustomer(db, actor.tenant_id, actor, customer, next, settings);
       const nearby = await nearbyCustomers(db, next, settings.duplicate_within_m, customerId);
       await audit(
@@ -511,6 +545,8 @@ export class ReachCustomersController {
     if (typeof raw.approve !== 'boolean')
       fail(400, 'VALIDATION_ERROR', 'Approve or reject this account.');
     const reason = raw.reason === undefined ? '' : text(raw.reason, 'Reason', 0, 300);
+    // RCH-9: the device's own name for this tag, minted before it was ever sent.
+    const clientRef = raw.client_ref === undefined ? '' : text(raw.client_ref, 'Reference', 0, 80);
     if (!raw.approve && !reason)
       fail(400, 'REASON_REQUIRED', 'Say why the account is rejected; the field force will see it.');
     return mutate(req, 'reach.approve', async (db, actor) => {
@@ -555,6 +591,8 @@ export class ReachCustomersController {
     if (typeof raw.approve !== 'boolean')
       fail(400, 'VALIDATION_ERROR', 'Approve or reject this move.');
     const reason = raw.reason === undefined ? '' : text(raw.reason, 'Reason', 0, 300);
+    // RCH-9: the device's own name for this tag, minted before it was ever sent.
+    const clientRef = raw.client_ref === undefined ? '' : text(raw.client_ref, 'Reference', 0, 80);
     if (!raw.approve && !reason)
       fail(400, 'REASON_REQUIRED', 'Say why the move is rejected; the rep who asked will see it.');
     return mutate(req, 'reach.approve', async (db, actor) => {

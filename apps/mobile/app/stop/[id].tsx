@@ -1,8 +1,10 @@
 // RCH-8: the visit hub — one shop, and everything the rep can do standing in front of it.
 //
 // Check in first. Everything else needs an open visit, because that is what the server's own
-// rules say: an order may carry a visit, a check-out must have one. The one exception is a
-// collection, which carries no visit at all — `trade_receipts` has no column for one.
+// rules say: an order may carry a visit, a check-out must have one. Three things carry no visit
+// at all, each because its table has no column for one — a collection, a collected document and
+// a tag. A shelf audit does carry one, and is the only kind that waits for two things: the call
+// and its own photo.
 
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -72,8 +74,18 @@ export default function Stop() {
     }
   };
 
-  const go = (where: 'order' | 'collect' | 'close') =>
-    router.push({ pathname: '/stop/' + where, params: { id: stop.customer_id } });
+  // Written out rather than built from a string: expo-router's typed routes check the literal,
+  // and `'/stop/' + where` is only a string to the compiler, so a typo would reach a rep.
+  const ROUTES = {
+    order: '/stop/order',
+    stock: '/stop/stock',
+    collect: '/stop/collect',
+    kyc: '/stop/kyc',
+    tag: '/stop/tag',
+    close: '/stop/close',
+  } as const;
+  const go = (where: keyof typeof ROUTES) =>
+    router.push({ pathname: ROUTES[where], params: { id: stop.customer_id } });
 
   return (
     <Screen>
@@ -119,12 +131,36 @@ export default function Stop() {
           {may('order.place') ? (
             <Big label="Take the order" onPress={() => go('order')} testID="to-order" />
           ) : null}
+          {may('stock.check') ? (
+            <Big
+              label="Stock and display"
+              onPress={() => go('stock')}
+              tone="quiet"
+              testID="to-stock"
+            />
+          ) : null}
           {may('receipt.collect') ? (
             <Big
               label="Collect payment"
               onPress={() => go('collect')}
               tone="quiet"
               testID="to-collect"
+            />
+          ) : null}
+          {may('kyc.collect') ? (
+            <Big
+              label="Collect a document"
+              onPress={() => go('kyc')}
+              tone="quiet"
+              testID="to-kyc"
+            />
+          ) : null}
+          {may('outlet.tag') ? (
+            <Big
+              label={stop.latitude === null ? 'Tag where this shop is' : 'Re-tag this shop'}
+              onPress={() => go('tag')}
+              tone="quiet"
+              testID="to-tag"
             />
           ) : null}
           {may('visit.checkout') ? (

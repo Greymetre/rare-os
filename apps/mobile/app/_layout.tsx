@@ -24,7 +24,10 @@ export default function RootLayout() {
           <Stack.Screen name="queue" options={{ title: 'The queue' }} />
           <Stack.Screen name="stop/[id]" options={{ title: 'Shop' }} />
           <Stack.Screen name="stop/order" options={{ title: 'Take the order' }} />
+          <Stack.Screen name="stop/stock" options={{ title: 'Stock and display' }} />
           <Stack.Screen name="stop/collect" options={{ title: 'Collect' }} />
+          <Stack.Screen name="stop/kyc" options={{ title: 'Collect a document' }} />
+          <Stack.Screen name="stop/tag" options={{ title: 'Where the shop is' }} />
           <Stack.Screen name="stop/close" options={{ title: 'Check out' }} />
           <Stack.Screen name="month" options={{ title: 'My month' }} />
           <Stack.Screen name="leave" options={{ title: 'Leave' }} />

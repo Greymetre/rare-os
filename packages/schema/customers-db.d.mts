@@ -84,3 +84,4 @@ export function decideTag(
   settings: Settings,
 ): Promise<void>;
 export function pendingApprovals(db: Db): Promise<{ accounts: any[]; retags: any[] }>;
+export declare function tagByClientRef(db: any, clientRef: string): Promise<any>;

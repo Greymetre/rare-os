@@ -245,6 +245,21 @@ try {
     '-c',
     'node scripts/demo-abc-corp.mjs && node scripts/demo-abc-corp.mjs | grep -q "already present"',
   ]);
+  // RCH-9: the Reach demo seeder builds ten masters that depend on each other, and a wrong
+  // order shows up as an empty screen rather than an error. Run twice: the second run must write
+  // nothing, which is the property that makes it safe to point at a real company.
+  await step('Reach demo seeder builds a walkable day and is repeat-safe', 'docker', [
+    'compose',
+    'run',
+    '--rm',
+    '--no-deps',
+    'seed',
+    'sh',
+    '-c',
+    'node scripts/demo-reach.mjs --company "RARE OS Workspace" --rep-login "$SEED_ADMIN_EMAIL" ' +
+      '&& node scripts/demo-reach.mjs --company "RARE OS Workspace" --rep-login ' +
+      '"$SEED_ADMIN_EMAIL" | grep -q "already present"',
+  ]);
   await step('Application and identity backup/restore verification', process.execPath, [
     'scripts/backup-local.mjs',
     '--verify',

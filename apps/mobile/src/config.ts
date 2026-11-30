@@ -26,9 +26,8 @@ const configured =
 export const SERVER = trimSlash(configured);
 export const API = SERVER + '/api/';
 
-// The app's own address, which Keycloak has to be told to send the rep back to. `scheme` in
-// app.json is what makes this work on a real install; in Expo Go it comes out as an `exp://`
-// address instead, which is why the seed allows both in development.
-export const REDIRECT_PATH = 'auth';
+// RCH-10: there is no redirect any more. The sign-in happens inside the app, so Keycloak has
+// nowhere to send a rep back to and this app has no address to be sent back at. The `rareos`
+// scheme in app.json stays for ordinary deep links, not for signing in.
 
 export const APP_VERSION = Constants.expoConfig?.version ?? '0.0.0';

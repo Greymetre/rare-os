@@ -66,6 +66,7 @@ import { ReachTourController } from './reach-tour.controller.js';
 import { ReachVisitController } from './reach-visit.controller.js';
 import { ReachTradeController } from './reach-trade.controller.js';
 import { ReachExpenseController } from './reach-expense.controller.js';
+import { ReachStockController } from './reach-stock.controller.js';
 import { ReachOverviewController } from './reach-overview.controller.js';
 import { ReachDeviceController } from './reach-device.controller.js';
 import { MAX_FILE_BYTES, UPLOAD_TYPES } from './file-store.js';
@@ -427,6 +428,7 @@ class AppController {
     ReachVisitController,
     ReachTradeController,
     ReachExpenseController,
+    ReachStockController,
     ReachOverviewController,
     ReachDeviceController,
   ],

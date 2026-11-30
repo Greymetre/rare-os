@@ -1,4 +1,13 @@
-# Current handoff — 26 November 2026 (RCH-8, the field app, Claude Code)
+# Current handoff — 30 November 2026 (RCH-9 and RCH-10, Claude Code)
+
+**RCH-9 is new in this change and is NOT pushed.** It closes the three things the 27 October
+handover's designs have and the build did not: _Stock and display_ on the phone, and _KYC_ and
+_tag outlet_ on the phone. It carries **migration 037** and three new rights. See the RCH-9
+section at the end of this file; everything above it describes RCH-8, which is live.
+
+---
+
+# RCH-8 — 26 November 2026 (the field app, Claude Code)
 
 RCH-6 and RCH-7 went live on 24 November as `bcfd67d` with 35 migrations. This change adds
 **RCH-8, the field app**, with migration 036. It is **live**: pushed as `aee728e`, corrected by
@@ -185,3 +194,158 @@ things do need saying:
 Using the app from a phone is deliberately **not** a separate right. A rep whose login is linked
 to a field rep record signs in and works. The RCH-6 hand-grants still stand — see
 `docs/ROLE_PERMISSIONS_HINGLISH.md` and the project status memory.
+
+---
+
+# RCH-9 — stock and display, KYC and tag outlet
+
+**Not pushed.** Migration **037**, three new rights, one new engine, one new controller, three new
+phone screens and one new desk screen.
+
+## What the client asked for, and where it is written
+
+`02_Mobile_App_Prototype/screens/RepStock.html` is the whole specification for the shelf: the
+items this counter is sold, four answers against each — **In stock / Low / Out / Not kept** — a
+shelf photo, one save. `MOBILE_README.md:49` is where KYC and tag outlet come from: _"The web v17
+Customers tab has its own phone-frame field app (check-in with geo radius, order, collect, KYC,
+tag outlet, check-out report); treat that as the newer reference."_
+
+## The two things that were wrong before a line was written
+
+Both routes for KYC and tag already existed, and **neither could be given to a rep as it stood.**
+
+- Uploading a KYC document was gated by `reach.kyc` — the right that **verifies or rejects** one.
+  A rep given it to photograph a GST certificate could have approved their own upload.
+- Tagging a shop was gated by `reach.manage` — the **whole field-master edit**.
+
+So three rights now exist, each one act, all three standing alone like `reach.order` does:
+`reach.stock`, `reach.kyc_collect`, `reach.tag`. The two deciding rights **depend on** the new
+collecting ones (`reach.kyc` → `reach.kyc_collect`, `reach.manage` → `reach.tag`), which is what
+makes the move take nothing away from anyone who could already upload or tag. The catalogue goes
+from 69 to 72; `scripts/seed.mjs` cross-joins every permission onto system roles, so Main Admin
+picks them up on deploy.
+
+**The hand-grant list grows by three.** A `Field rep` role needs `Visit → stock and display`,
+`Visit → collect a KYC document` and `Visit → tag where the shop is`.
+
+## A range gap is calculated, never stored
+
+The design says a not-kept item is "logged as a range gap". It is not logged. `gapsIn` reads it
+out of the answers every time, against the price list of the day, so dropping an item from the
+price list makes yesterday's gap stop existing — which is true, and a stored gap would not be.
+`tests/security-baseline.test.mjs` asserts the migration has no `gap`, `range` or `out_of_stock`
+column at all.
+
+The desk screen counts **out of stock** and **not kept** apart and never adds them: the first is a
+lost sale at a counter that carries the item, the second is a counter that does not.
+
+## The queue learned to wait for two things
+
+A shelf audit is the first kind of work that depends on **two** earlier items — the photo taken
+on arrival and the call it belongs to. `dependsOn` now takes a list, `parentOf` became
+`parentsOf`, `readyToSend` requires every parent, and `cascadeBlocks` names whichever parent
+actually failed. Three tests cover it, including an audit saved without a photo, which waits for
+no photo.
+
+All three new kinds carry a device reference, so migration 037 adds `client_ref` with a partial
+unique index to `stock_checks`, **and to `kyc_documents` and `customer_geo_log`**. The tag's
+reference is read **before** the `RETAG_PENDING` rule, deliberately: the same tag twice is one
+tag, while a different request to move a shop that already has one waiting is a real conflict a
+rep must see.
+
+## Files
+
+- `db/migrations/037_reach_stock.sql` — `stock_checks`, `stock_check_items`, three `client_ref`
+  columns, RLS on both new tables, and `SELECT, INSERT` only — an audit is never rewritten.
+- `packages/engines/stock.mjs` + `tests/stock.test.mjs` — 11 tests.
+- `apps/api/src/reach-stock.controller.ts` — two routes for the phone, two for the desk.
+- `apps/mobile/app/stop/{stock,kyc,tag}.tsx` and the visit hub's links.
+- `apps/web/src/reach-stock.tsx` — **Reach → Field work → Shelf audits**.
+- The shelf sheet and the asked-for documents now travel with `GET reach/device/day`, because a
+  rep in a market cannot fetch a price list. The sheet carries **no rate and no tax**.
+
+## State of the checks
+
+- `npm run verify:quick` — **307 unit tests pass**, both dependency trees clean, builds fine.
+- The dry run (`tests/field-payloads.test.mjs`) covers all three new routes, and was **proved
+  able to fail** by sending a `quantity` on a shelf audit and a `visit_id` on a KYC document:
+  both went red naming the route's own accepted list.
+- `tests/security-baseline.test.mjs` grew an RCH-9 suite, **proved able to fail** by putting the
+  upload route back on `reach.kyc`.
+- `tests/reach-device.spec.ts` — the beat is now **eleven** pieces of work, not seven.
+
+## Still not built
+
+**Survey, Market intel, Leads, Lead detail** and the performance half of "Me and performance"
+remain out of scope by the plan's own page 5. Nothing else from the client's designs is missing
+from the phone now.
+
+---
+
+# RCH-10 — the sign-in moved inside the app
+
+**By the company's decision, asked for twice:** _"agar koi user mobile app use kar raha hai to wo
+url par redirect nahi hoga, uska sara kaam mobile app me hi hoga, login se lekar sare kaam."_ The
+objection was raised first and then the work was done as asked.
+
+## What changed
+
+Authorization Code with **PKCE**, opening Keycloak's own page in a browser view → the **direct
+access grant**: the app collects the email and password and posts them to the token endpoint
+itself. `expo-auth-session` is uninstalled.
+
+On the Keycloak client: `directAccessGrantsEnabled: true`, **`standardFlowEnabled: false`**,
+`redirectUris: []`. Turning the standard flow **off** is the part that matters — the browser path
+is not merely unused, it is unavailable, so there is one door and not two.
+
+## What it costs, written down rather than rediscovered
+
+- The app is now on the path a password takes. It is **never stored**: a parameter of `signIn`,
+  one request body, and the screen clears it the moment it has been used.
+- **A federated identity provider — Google, Microsoft, a customer's own SSO — cannot be used from
+  the phone at all.** That is a browser redirect by definition.
+- **Forgot password** stays on the desk app, and the screen says so.
+- MFA still works. Keycloak accepts `totp` on this grant, and the screen asks for a six-digit code
+  **only** when the server says one is needed.
+
+## What holds it in place
+
+`tests/security-baseline.test.mjs` asserts the grant, the three client flags, and the one rule
+that makes collecting a password here defensible: **nothing writes it** — no `setItemAsync`
+carrying a password, no password key, and no storage API in the sign-in screen at all.
+`tests/reach-device.spec.ts` asserts that the browser path is closed on that client, that a wrong
+password comes back `invalid_grant`, and that the **web** client will not open on a password alone.
+
+---
+
+# A company with no Reach data: `scripts/demo-reach.mjs`
+
+Reach has ten masters that depend on each other, and a rep whose round is missing one of them sees
+an **empty screen with nothing to explain it**. Building them by hand is nine screens in a fixed
+order. This script is that order, once, as code.
+
+```sh
+docker compose run --rm --no-deps seed node scripts/demo-reach.mjs \
+  --company "Nilkamal" --rep-login someone@example.com --town Rohtak
+```
+
+It makes: territory, rep grade, two work types, a field rep (with its login and headquarters
+town), a customer type, two questions at the door, six shops, a beat and its order, the beat
+assignment, a six-item price list, one KYC document, and an **approved** tour plan for this month
+**and next**.
+
+- **Every row is prefixed `DM`**, so a company can find and remove all of it when real data
+  arrives.
+- **Repeat-safe**: fixed ids, inserts only, nothing updated or deleted. A second run writes
+  nothing and says so. The regression runs it twice for exactly that reason.
+- It does **not** create the login or the role. A login is a real person's account and a role is a
+  decision about who may do what; both are made on the screens.
+
+Three faults it found while being written, all of them things a hand-built round would also hit:
+`trade_customers` insists a shop with coordinates also records **when** they were tagged;
+`beat_outlets` has a **deferrable** unique constraint, which Postgres will not accept as an
+`ON CONFLICT` arbiter; and **one login belongs to one rep** — without a check for that, the real
+failure surfaced three statements later as a foreign key error about beat assignments.
+
+Running it on the 30th found a fourth: a this-month-only plan gives the rep a single day and the
+demo is dead by morning. It now plans next month as well.

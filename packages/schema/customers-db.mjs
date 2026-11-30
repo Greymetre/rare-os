@@ -399,6 +399,21 @@ export async function nearbyCustomers(db, point, within, excludeId = null) {
 
 // Tags or re-tags a shop. A first tag and a small correction take effect at once; a move further
 // than the company allows is written as a request and the tag on the customer is left alone.
+// RCH-9: the device's own name for a tag, looked up before the pending-tag rule is applied.
+// Order matters here: a retry must be recognised as the same tag, while a genuinely different
+// request to move a shop that already has one waiting must still be refused.
+export async function tagByClientRef(db, clientRef) {
+  return (
+    (
+      await db.query(
+        `SELECT id,customer_id,latitude,longitude,source,accuracy_m,moved_m,status,reason
+         FROM customer_geo_log WHERE client_ref=$1`,
+        [clientRef],
+      )
+    ).rows[0] ?? null
+  );
+}
+
 export async function tagCustomer(db, tenantId, actor, customer, next, settings) {
   const previous =
     customer.latitude === null || customer.latitude === undefined
@@ -409,8 +424,8 @@ export async function tagCustomer(db, tenantId, actor, customer, next, settings)
   const logId = (
     await db.query(
       `INSERT INTO customer_geo_log(id,tenant_id,customer_id,latitude,longitude,source,accuracy_m,
-         moved_m,status,reason,requested_by,requested_by_subject)
-       VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+         moved_m,status,reason,requested_by,requested_by_subject,client_ref)
+       VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
       [
         tenantId,
         customer.id,
@@ -423,6 +438,7 @@ export async function tagCustomer(db, tenantId, actor, customer, next, settings)
         next.reason ?? '',
         actor.id,
         actor.actor_subject ?? null,
+        next.client_ref ?? '',
       ],
     )
   ).rows[0].id;

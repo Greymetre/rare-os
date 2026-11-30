@@ -59,3 +59,22 @@ export function checkOut(args: {
 }): Record<string, unknown>;
 
 export const PAYLOAD_FOR: Record<string, (args: never) => Record<string, unknown>>;
+export declare function stockCheck(input?: {
+  customerId?: string;
+  visitId?: string | null;
+  fileId?: string | null;
+  lines?: { item_id: string; state: string }[];
+  note?: string;
+}): Record<string, unknown>;
+export declare function kycDocument(input?: {
+  customerId?: string;
+  kycTypeId?: string;
+  fileId?: string | null;
+  number?: string;
+  validTo?: string | null;
+}): Record<string, unknown>;
+export declare function tagOutlet(input?: {
+  customerId?: string;
+  fix?: Fix;
+  reason?: string;
+}): Record<string, unknown>;

@@ -445,5 +445,11 @@ test('the Customer 360 permissions exist and rest only on permissions that exist
   assert.equal(requiredPermissions['reach.collect'], undefined);
   // Releasing a credit hold and verifying KYC are decisions taken inside the module.
   assert.deepEqual(requiredPermissions['reach.credit'], ['reach.read']);
-  assert.deepEqual(requiredPermissions['reach.kyc'], ['reach.read']);
+  // RCH-9 split collecting a document from deciding one, so that a rep photographing a
+  // certificate at the counter cannot also approve it. Deciding includes collecting, which is
+  // why the decision right depends on the collecting one — and why the upload route moving to
+  // `reach.kyc_collect` took nothing away from anyone who could already upload.
+  assert.deepEqual(requiredPermissions['reach.kyc'], ['reach.read', 'reach.kyc_collect']);
+  assert.equal(requiredPermissions['reach.kyc_collect'], undefined);
+  assert.ok(codes.has('reach.kyc_collect'));
 });

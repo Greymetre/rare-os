@@ -45,7 +45,10 @@ export const isLocalId = (v) => typeof v === 'string' && v.startsWith(LOCAL_PREF
 // The work a rep does in the field, and the route each one goes to. The phone holds nothing the
 // server does not already accept from the web — this is the same API, called from a pocket.
 //
-// `dependsOn` names the payload field that may carry a local id.
+// `dependsOn` names the payload field, or fields, that may carry a local id. Most kinds wait for
+// one thing. A shelf audit waits for two — the photo of the shelf and the call it was found on —
+// and it waits for both, because sending it with either still unresolved would put a `local:`
+// string on the wire.
 //
 // `ref` says whether this kind carries a device reference. It is true only where a repeat would
 // otherwise become a second record: a rep may genuinely take two identical orders at one counter,
@@ -102,6 +105,22 @@ export const OUTBOX_KINDS = [
     settled: [],
   },
   {
+    // RCH-9. The one kind that waits for two things: the shelf photo and the call it belongs to.
+    // Both are ordinary queued work of the same morning, so on a day without network neither
+    // exists yet when the rep saves the shelf.
+    kind: 'stock.check',
+    title: 'Stock and display',
+    method: 'POST',
+    path: 'reach/stock/customer/:customer_id',
+    permission: 'reach.stock',
+    // A rep can legitimately audit the same shelf twice in a day — once on arrival and again
+    // after the counter is restocked — so nothing in the content tells a retry from a second
+    // audit. Only a reference the device minted can.
+    ref: true,
+    dependsOn: ['visit_id', 'file_id'],
+    settled: [],
+  },
+  {
     kind: 'receipt.collect',
     title: 'Collection',
     method: 'POST',
@@ -111,6 +130,32 @@ export const OUTBOX_KINDS = [
     // No dependency, and that is not an oversight: a receipt has no visit column, so a
     // collection refers to nothing that has to exist first. It still travels after the
     // check-in, because the queue sends in the order the rep did things.
+    settled: [],
+  },
+  {
+    // RCH-9. A certificate photographed at the counter. It waits for its own photo exactly as a
+    // check-in does, and carries a reference because a rep may photograph the same document
+    // twice and two copies is two things somebody has to decide.
+    kind: 'kyc.collect',
+    title: 'KYC document',
+    method: 'POST',
+    path: 'reach/trade/customer/:customer_id/kyc',
+    permission: 'reach.kyc_collect',
+    ref: true,
+    dependsOn: 'file_id',
+    settled: [],
+  },
+  {
+    // RCH-9. Where the shop actually is. `RETAG_PENDING` is deliberately NOT settled: it means
+    // somebody has already asked to move this shop and a person has to decide, which is a real
+    // thing a rep must see rather than a repeat to swallow. The reference is what makes a retry
+    // safe, and the route reads it before it applies that rule.
+    kind: 'outlet.tag',
+    title: 'Shop location',
+    method: 'POST',
+    path: 'reach/customers/:customer_id/geo',
+    permission: 'reach.tag',
+    ref: true,
     settled: [],
   },
   {
@@ -232,22 +277,30 @@ export function readyToSend(items = [], { now = Date.now(), limit = 1 } = {}) {
     if (item.state !== 'QUEUED') continue;
     if (Number(item.retryAfter ?? 0) > now) continue;
     // A parent that is blocked is also a parent that is not sent, so one test covers both. What
-    // happens to the child is `cascadeBlocks`'s business, not this function's.
-    const parent = parentOf(item);
-    if (parent && !sent.has(parent)) continue;
+    // happens to the child is `cascadeBlocks`'s business, not this function's. Every parent has
+    // to be in, not just the first: an item is sent once, whole.
+    if (parentsOf(item).some((parent) => !sent.has(parent))) continue;
     out.push(item);
     if (out.length >= limit) break;
   }
   return out;
 }
 
-// The one thing this item waits for, if it waits for anything. Reading it from the payload rather
-// than storing it twice means the dependency can never disagree with the request that is sent.
-export function parentOf(item) {
+// Everything this item waits for, which for most kinds is nothing or one thing. Read from the
+// payload rather than stored beside it, so a dependency can never disagree with the request that
+// is actually sent. A field that already holds a real id is not waiting for anything, which is
+// why a shelf audit recorded without a photo does not sit waiting for a photo that will never
+// come.
+export function parentsOf(item) {
   const spec = kindOf(item?.kind);
-  if (!spec || !spec.dependsOn) return null;
-  const value = item.payload?.[spec.dependsOn];
-  return isLocalId(value) ? value : null;
+  if (!spec || !spec.dependsOn) return [];
+  const fields = Array.isArray(spec.dependsOn) ? spec.dependsOn : [spec.dependsOn];
+  const out = [];
+  for (const field of fields) {
+    const value = item.payload?.[field];
+    if (isLocalId(value) && !out.includes(value)) out.push(value);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,10 +414,12 @@ export function cascadeBlocks(items = []) {
     for (const item of ordered) {
       const current = out.get(item.localId);
       if (current.state !== 'QUEUED') continue;
-      const parentId = parentOf(current);
-      if (!parentId) continue;
-      const parent = out.get(parentId) ?? byId.get(parentId);
-      if (parent && parent.state === 'BLOCKED') {
+      // One blocked parent is enough: the rest cannot rescue it. The reason names that parent,
+      // because "waiting on earlier work" sends a rep looking through the whole queue.
+      const parent = parentsOf(current)
+        .map((parentId) => out.get(parentId) ?? byId.get(parentId))
+        .find((p) => p && p.state === 'BLOCKED');
+      if (parent) {
         out.set(item.localId, {
           ...current,
           state: 'BLOCKED',

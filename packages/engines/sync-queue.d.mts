@@ -8,7 +8,7 @@ export type OutboxKind = {
   permission: string;
   ref: boolean;
   binary?: boolean;
-  dependsOn?: string;
+  dependsOn?: string | string[];
   settled: string[];
 };
 
@@ -60,9 +60,9 @@ export function readyToSend(
   options?: { now?: number; limit?: number },
 ): OutboxItem[];
 
-export function parentOf(
+export function parentsOf(
   item: { kind?: string; payload?: Record<string, unknown> } | null,
-): string | null;
+): string[];
 
 export function applyResult(
   item: OutboxItem,

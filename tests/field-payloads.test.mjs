@@ -17,12 +17,16 @@ import { describe, it } from 'node:test';
 import { OUTBOX_KINDS, kindOf, queueItem } from '../packages/engines/sync-queue.mjs';
 import { PAYLOAD_FOR } from '../packages/engines/field-payloads.mjs';
 import { FILE_PURPOSES } from '../packages/engines/file-bytes.mjs';
+import { STOCK_STATES } from '../packages/engines/stock.mjs';
 
 const CONTROLLERS = [
   'apps/api/src/reach-attendance.controller.ts',
   'apps/api/src/reach-visit.controller.ts',
   'apps/api/src/reach-trade.controller.ts',
   'apps/api/src/reach.controller.ts',
+  // RCH-9
+  'apps/api/src/reach-stock.controller.ts',
+  'apps/api/src/reach-customers.controller.ts',
 ];
 
 // A route is matched on its shape, not on its parameter names: the engine calls the order route
@@ -106,6 +110,28 @@ const SAMPLE = {
       invoiceId: 'inv1',
       receivedOn: '2026-11-25',
       fileId: 'f1',
+    }),
+  'stock.check': () =>
+    PAYLOAD_FOR['stock.check']({
+      customerId: 'c1',
+      visitId: 'v1',
+      fileId: 'f1',
+      lines: [{ item_id: 'i1', state: 'OUT' }],
+      note: 'a note',
+    }),
+  'kyc.collect': () =>
+    PAYLOAD_FOR['kyc.collect']({
+      customerId: 'c1',
+      kycTypeId: 'k1',
+      fileId: 'f1',
+      number: '27AAAAA0000A1Z5',
+      validTo: '2030-01-01',
+    }),
+  'outlet.tag': () =>
+    PAYLOAD_FOR['outlet.tag']({
+      customerId: 'c1',
+      fix: { latitude: 1, longitude: 2, accuracy_m: 3 },
+      reason: 'the shop moved two doors down',
     }),
   'visit.checkout': () =>
     PAYLOAD_FOR['visit.checkout']({
@@ -199,6 +225,32 @@ describe('RCH-8 the field app sends only fields its routes accept', () => {
     const out = SAMPLE['visit.checkout']();
     assert.equal(typeof out.report, 'object');
     assert.ok(!Array.isArray(out.report));
+  });
+
+  it("a shelf answer is a state, and the four states are the engine's own", () => {
+    const shelf = SAMPLE['stock.check']();
+    // Not `quantity`, not `units`: a shelf audit counts nothing. This is the same class of
+    // mistake as an order line's `units`, written down so it is checked rather than remembered.
+    assert.deepEqual(Object.keys(shelf.lines[0]).sort(), ['item_id', 'state']);
+    assert.ok(
+      STOCK_STATES.includes(shelf.lines[0].state),
+      `${shelf.lines[0].state} is not one of ${STOCK_STATES.join(', ')}`,
+    );
+  });
+
+  it('a KYC document carries no visit, because its table has no column for one', () => {
+    // Exactly the trap the receipt route set in RCH-8, in a second place.
+    assert.equal(SAMPLE['kyc.collect']().visit_id, undefined);
+    assert.equal(kindOf('kyc.collect').dependsOn, 'file_id');
+  });
+
+  it('a tag carries its accuracy, which is the opposite of what a collection does', () => {
+    // Two routes, two rules, both deliberate: a device fix has a measured error and the tag
+    // route wants it; a receipt has no column for one and refuses it.
+    const tag = SAMPLE['outlet.tag']();
+    assert.equal(tag.accuracy_m, 3);
+    assert.equal(tag.source, 'DEVICE');
+    assert.equal(SAMPLE['receipt.collect']().accuracy_m, undefined);
   });
 
   it('the location source is one the server allows', () => {

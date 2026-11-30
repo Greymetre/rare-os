@@ -1,5 +1,17 @@
 # Role permissions — action-wise local delivery
 
+> **Note (30 Nov 2026).** Ye doc Access module ke pehle delivery ka hai, jab catalogue me 35
+> permissions theen. Tab se Availability aur Reach ke milestones ne usme bahut kuch joda hai —
+> **aaj 72 hain**. Catalogue ka ek hi sach `packages/schema/permissions.mjs` hai; neeche ki
+> tables sirf Access module ke bare me hain, poore catalogue ke bare me nahi.
+>
+> RCH-9 ne teen rights jode: `reach.stock`, `reach.kyc_collect` aur `reach.tag`. Pehle do purane
+> rights ka hissa the (`reach.kyc` aur `reach.manage`) — unhe jaan boojh kar alag kiya gaya hai,
+> taaki counter par document uthane wala rep usi document ko **approve** na kar sake, aur dukaan
+> tag karne wale ko poora field-masters edit na mile. Dono purane rights ab naye wale par depend
+> karte hain, isliye jo pehle kar sakta tha wo aaj bhi kar sakta hai. Tafseel
+> `docs/REACH_TEST_GUIDE_HINGLISH.md` ke RCH-9 section me hai.
+
 Role create/edit screen mein module/action matrix hai: View, Create, Edit, Delete aur Other actions. Module-wise aur column-wise selection, partial-selection indicator, search aur selected count available hain. RARE OS design retained hai. Future module permissions explicit toggle ke peeche hain.
 
 ## Current modules

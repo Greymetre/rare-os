@@ -21,6 +21,7 @@ import {
 } from './reach-attendance';
 import { Adherence, MyPlan, PlanBoard, PlanChanges, TourSetup } from './reach-tour';
 import { FieldApp, VisitBoard, VisitList, VisitSetup } from './reach-visit';
+import { StockAudits } from './reach-stock';
 import { Customer360, KycQueue, OrderList, TakeOrder, TradeSetup } from './reach-trade';
 import { ExpenseClaims, ExpenseRegister, ExpenseSetup, MyExpenses } from './reach-expense';
 import {
@@ -311,6 +312,9 @@ export function reachMenu(permissions: string[], kinds: KindInfo[]) {
     ['Field app', 'reach.visit'],
     ['Visits', 'reach.visit'],
     ['Calls today', 'reach.read'],
+    // RCH-9. A manager's read of what reps found on the shelf. The rep's own screen is on the
+    // phone; this one only reads, which is why it rests on reach.read and not on reach.stock.
+    ['Shelf audits', 'reach.read'],
   ];
   // The shop's whole trading picture, the order taken in front of it and the paperwork behind it.
   // Customer 360 is a manager's read; taking an order and banking money are the rep's own rights,
@@ -517,6 +521,7 @@ export function Reach({
         <VisitList csrf={csrf} permissions={permissions} refreshKey={refreshKey + revision} />
       )}
       {tab === 'Calls today' && <VisitBoard csrf={csrf} refreshKey={refreshKey + revision} />}
+      {tab === 'Shelf audits' && <StockAudits csrf={csrf} refreshKey={refreshKey + revision} />}
       {tab === 'Visit settings' && (
         <VisitSetup csrf={csrf} permissions={permissions} refreshKey={refreshKey + revision} />
       )}

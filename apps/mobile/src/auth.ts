@@ -1,17 +1,18 @@
-// RCH-8: signing a phone in, and keeping it signed in through a day with no coverage.
+// RCH-8/RCH-10: signing a phone in, and keeping it signed in through a day with no coverage.
 //
-// The rep signs in on Keycloak's own page, in a real browser view with a real address bar, and
-// comes back with a code this app exchanges for tokens. Authorization Code with PKCE, which is
-// the only correct flow for a public client: there is no secret in an app a rep can install, so
-// the proof is the verifier this app generated and kept.
+// **The sign-in happens inside this app.** It used to open Keycloak's own page in a browser
+// view — Authorization Code with PKCE — and that is still the flow this project would choose on
+// its own. The company asked for a rep never to leave the app, so the app now collects the email
+// and the password and exchanges them for tokens directly. `scripts/seed.mjs` says what that
+// costs; the three rules below are what keeps it as safe as this shape allows.
 //
-// Three things are worth saying out loud.
+// **The password is never stored, and never leaves this function.** It is a parameter of
+// `signIn`, it goes into one request body, and nothing else in this app ever sees it. There is
+// no "remember my password", no cache, no copy in the queue. What persists is the refresh token
+// and nothing else.
 //
 // **The refresh token is in the operating system's keystore** — `expo-secure-store`, which is
-// the iOS keychain and Android's EncryptedSharedPreferences. The browser version had to keep it
-// in IndexedDB, where any script in the page could read it. This is a real improvement that
-// comes with leaving the browser, and it is the reason a long-lived refresh token is defensible
-// here at all.
+// the iOS keychain and Android's EncryptedSharedPreferences.
 //
 // **It is long-lived on purpose.** A rep leaves the depot at nine and sees a network at six.
 // `offline_access` plus the client's thirty-day idle window is what makes that work. The access
@@ -23,10 +24,8 @@
 // be shown to a rep as an error. A thrown error means the server said no — the token is dead,
 // and only signing in again will fix it. `sync.ts` depends on exactly this distinction.
 
-import * as AuthSession from 'expo-auth-session';
-import { TokenTypeHint } from 'expo-auth-session';
 import * as SecureStore from 'expo-secure-store';
-import { API, REDIRECT_PATH } from './config';
+import { API } from './config';
 
 const REFRESH_KEY = 'rare.refresh';
 const SUBJECT_KEY = 'rare.subject';
@@ -37,8 +36,20 @@ let access: { token: string; expiresAt: number } | null = null;
 
 export type ServerConfig = { authUrl: string; clientId: string; realm: string };
 
+type Endpoints = { token: string; revoke: string | null };
+
 let configured: ServerConfig | null = null;
-let discovery: AuthSession.DiscoveryDocument | null = null;
+let endpoints: Endpoints | null = null;
+
+// Thrown when Keycloak says the account has a second factor. The screen reads this and shows the
+// one-time code field; it is a named class rather than a string match so the screen never has to
+// guess from wording.
+export class NeedsOneTimeCode extends Error {
+  constructor() {
+    super('Enter the six-digit code from your authenticator app.');
+    this.name = 'NeedsOneTimeCode';
+  }
+}
 
 // Which identity server, which client. Asked of our own API rather than compiled in, so that a
 // client who moves their Keycloak does not need a new app build.
@@ -50,19 +61,21 @@ export async function serverConfig(): Promise<ServerConfig> {
   return configured;
 }
 
-async function discover(): Promise<AuthSession.DiscoveryDocument> {
-  if (discovery) return discovery;
+// Read from the realm's own discovery document rather than built by hand, so a Keycloak that
+// moves or renames a path does not need an app release.
+async function discover(): Promise<Endpoints> {
+  if (endpoints) return endpoints;
   const cfg = await serverConfig();
-  discovery = await AuthSession.fetchDiscoveryAsync(
-    `${cfg.authUrl.replace(/\/+$/, '')}/realms/${cfg.realm}`,
-  );
-  return discovery;
-}
-
-export function redirectUri(): string {
-  // In a real install this is `rareos://auth`. In Expo Go it is the `exp://` address of the
-  // development server, which is why both are allowed in a development seed.
-  return AuthSession.makeRedirectUri({ scheme: 'rareos', path: REDIRECT_PATH });
+  const base = `${cfg.authUrl.replace(/\/+$/, '')}/realms/${cfg.realm}`;
+  const res = await fetch(`${base}/.well-known/openid-configuration`);
+  if (!res.ok) throw Error('The identity server did not answer.');
+  const doc = (await res.json()) as {
+    token_endpoint?: string;
+    revocation_endpoint?: string;
+  };
+  if (!doc.token_endpoint) throw Error('The identity server did not say where to get a token.');
+  endpoints = { token: doc.token_endpoint, revoke: doc.revocation_endpoint ?? null };
+  return endpoints;
 }
 
 export async function isSignedIn(): Promise<boolean> {
@@ -73,51 +86,80 @@ export async function signedInSubject(): Promise<string | null> {
   return SecureStore.getItemAsync(SUBJECT_KEY);
 }
 
-// Open Keycloak, come back with tokens. Throws with something a rep can read if the sign-in was
-// dismissed or refused.
-export async function signIn(): Promise<void> {
-  const cfg = await serverConfig();
-  const doc = await discover();
-  const request = await AuthSession.loadAsync(
-    {
-      clientId: cfg.clientId,
-      redirectUri: redirectUri(),
-      // `offline_access` is what makes a refresh token outlive the day. Without it the rep is
-      // signed out by Keycloak's ordinary session idle timeout somewhere in the second beat.
-      scopes: ['openid', 'offline_access'],
-      usePKCE: true,
-    },
-    doc,
-  );
-  const result = await request.promptAsync(doc);
-  if (result.type === 'cancel' || result.type === 'dismiss')
-    throw Error('Sign-in was closed before it finished.');
-  if (result.type !== 'success')
-    throw Error(
-      (result as { params?: Record<string, string> }).params?.error_description ||
-        'Sign-in did not complete.',
-    );
+type TokenResponse = {
+  access_token?: string;
+  refresh_token?: string;
+  id_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+};
 
-  const tokens = await AuthSession.exchangeCodeAsync(
-    {
-      clientId: cfg.clientId,
-      code: result.params.code,
-      redirectUri: redirectUri(),
-      extraParams: request.codeVerifier ? { code_verifier: request.codeVerifier } : undefined,
-    },
-    doc,
-  );
-  await keep(tokens);
+async function ask(body: Record<string, string>): Promise<TokenResponse> {
+  const { token } = await discover();
+  const form = new URLSearchParams(body).toString();
+  const res = await fetch(token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form,
+  });
+  const json = (await res.json().catch(() => ({}))) as TokenResponse;
+  if (!res.ok) {
+    const refusal = Error(json.error_description || json.error || 'Sign-in failed.');
+    (refusal as { code?: string }).code = json.error ?? String(res.status);
+    throw refusal;
+  }
+  return json;
 }
 
-async function keep(tokens: AuthSession.TokenResponse): Promise<void> {
-  if (tokens.refreshToken) await SecureStore.setItemAsync(REFRESH_KEY, tokens.refreshToken);
-  access = {
-    token: tokens.accessToken,
-    // A minute of headroom, so a token does not expire between the check and the request.
-    expiresAt: Date.now() + ((tokens.expiresIn ?? 300) - 60) * 1000,
-  };
-  const subject = subjectOf(tokens.idToken ?? tokens.accessToken);
+// Keycloak's own words are written for a developer. These are written for a rep standing in a
+// market, and each one says what to do next rather than what went wrong.
+function readable(error: unknown): Error {
+  const code = (error as { code?: string } | null)?.code ?? '';
+  const said = String((error as { message?: string } | null)?.message ?? '');
+  if (/totp|otp/i.test(said)) return new NeedsOneTimeCode();
+  if (code === 'invalid_grant' && /not fully set up/i.test(said))
+    return Error('This account has not finished its setup. Open it on the desk app first.');
+  if (code === 'invalid_grant' && /disabled/i.test(said))
+    return Error('This account is disabled. Ask your administrator.');
+  if (code === 'invalid_grant')
+    return Error('That email or password is not right. Check both and try again.');
+  if (code === 'unauthorized_client')
+    return Error('This app is not allowed to sign in to that server. Tell your administrator.');
+  if (code === 'invalid_client')
+    return Error('This app is not known to that server. Tell your administrator.');
+  return Error(said || 'Sign-in failed. Try again when you have a network.');
+}
+
+// Email and password in, tokens out. The password is used here and nowhere else.
+export async function signIn(email: string, password: string, oneTimeCode?: string): Promise<void> {
+  const cfg = await serverConfig();
+  try {
+    const tokens = await ask({
+      grant_type: 'password',
+      client_id: cfg.clientId,
+      username: email.trim(),
+      password,
+      // `offline_access` is what makes a refresh token outlive the day. Without it the rep is
+      // signed out by Keycloak's ordinary session idle timeout somewhere in the second beat.
+      scope: 'openid offline_access',
+      ...(oneTimeCode ? { totp: oneTimeCode.trim() } : {}),
+    });
+    await keep(tokens);
+  } catch (error) {
+    throw readable(error);
+  }
+}
+
+async function keep(tokens: TokenResponse): Promise<void> {
+  if (tokens.refresh_token) await SecureStore.setItemAsync(REFRESH_KEY, tokens.refresh_token);
+  if (tokens.access_token)
+    access = {
+      token: tokens.access_token,
+      // A minute of headroom, so a token does not expire between the check and the request.
+      expiresAt: Date.now() + ((tokens.expires_in ?? 300) - 60) * 1000,
+    };
+  const subject = subjectOf(tokens.id_token ?? tokens.access_token);
   if (subject) await SecureStore.setItemAsync(SUBJECT_KEY, subject);
 }
 
@@ -145,14 +187,15 @@ export async function accessToken(): Promise<string | null> {
 
   const cfg = await serverConfig().catch(() => null);
   if (!cfg) return null; // could not reach our own server: offline
-  const doc = await discover().catch(() => null);
-  if (!doc) return null; // could not reach the identity server: offline
+  const reachable = await discover().catch(() => null);
+  if (!reachable) return null; // could not reach the identity server: offline
 
   try {
-    const tokens = await AuthSession.refreshAsync(
-      { clientId: cfg.clientId, refreshToken: refresh },
-      doc,
-    );
+    const tokens = await ask({
+      grant_type: 'refresh_token',
+      client_id: cfg.clientId,
+      refresh_token: refresh,
+    });
     await keep(tokens);
     return access?.token ?? null;
   } catch (error) {
@@ -191,12 +234,17 @@ export async function signOut(): Promise<void> {
   // here. Best effort: a rep signing out on a train must not be left on a spinner.
   try {
     const cfg = await serverConfig();
-    const doc = await discover();
-    if (doc.revocationEndpoint)
-      await AuthSession.revokeAsync(
-        { clientId: cfg.clientId, token: refresh, tokenTypeHint: TokenTypeHint.RefreshToken },
-        doc,
-      );
+    const { revoke } = await discover();
+    if (!revoke) return;
+    await fetch(revoke, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        token: refresh,
+        token_type_hint: 'refresh_token',
+      }).toString(),
+    });
   } catch {
     // ignored on purpose
   }

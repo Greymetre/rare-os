@@ -41,12 +41,33 @@ the development server prints, which `scripts/seed.mjs` arranges outside product
 | `src/db.ts`                           | SQLite: the outbox and the day. Never a token.                                                                        |
 | `src/auth.ts`                         | Keycloak, Authorization Code with PKCE. The refresh token lives in the OS keystore.                                   |
 | `src/net.ts`                          | The few screens that genuinely need a network, and say so.                                                            |
+| `packages/engines/stock.mjs`          | **Every rule** about a shelf: the four answers, what is refused, what the counts mean. Pure, 11 tests.                |
 | `app/`                                | The screens, by `expo-router`.                                                                                        |
 
 The app has **no write path of its own**: it calls the same routes the desk app does. Only two
 routes are its own — `GET reach/device/day` (the whole day in one request, because eight requests
 on a weak line is eight chances to hold half a day) and `POST reach/device/heartbeat` (counts,
 never content).
+
+## RCH-9: three more things done standing at a counter
+
+| Screen             | Right               | What moved                                                      |
+| ------------------ | ------------------- | --------------------------------------------------------------- |
+| Stock and display  | `reach.stock`       | new: route, tables and migration 037                            |
+| Collect a document | `reach.kyc_collect` | the upload route left `reach.kyc`, which **decides** a document |
+| Tag the shop       | `reach.tag`         | the tag route left `reach.manage`, the whole field-master edit  |
+
+The two moves are the point. A rep photographing a GST certificate could not be given the right
+that **approves** one, and a rep tagging the shop they are standing in could not be given the
+right that edits every territory and rep grade. Both deciding rights now depend on the collecting
+ones, so nobody who could already upload or tag has lost anything.
+
+A shelf audit is the only kind of work that **waits for two things** — the photo taken on arrival
+and the call it belongs to — which is why `dependsOn` takes a list and `parentsOf` returns one.
+
+**A range gap is never stored.** The client's design says "logged as a range gap"; the word
+logged is the trap. It is read out of the answers every time, against the price list of the day,
+so dropping an item from the list makes yesterday's gap stop existing — which is the truth.
 
 ## What is offline and what is not
 
@@ -64,5 +85,6 @@ tunnel is worse than being told to try again where there is signal.
 | -------------------------------------------------- | ----------------------------------------------------------- |
 | The queue's rules                                  | `tests/sync-queue.test.mjs` — 23 tests, no phone needed     |
 | The payload shapes, against the real routes        | `tests/field-payloads.test.mjs` — the dry run, milliseconds |
+| The shelf's rules                                  | `tests/stock.test.mjs` — 11 tests, no phone needed          |
 | The whole beat, offline then arriving exactly once | `tests/reach-device.spec.ts` — in the regression stack      |
 | The screens on a real handset                      | `docs/REACH_TEST_GUIDE_HINGLISH.md`                         |

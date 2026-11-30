@@ -14,7 +14,7 @@ import {
   idMapOf,
   isLocalId,
   kindOf,
-  parentOf,
+  parentsOf,
   queueItem,
   queueSummary,
   readyToSend,
@@ -76,9 +76,18 @@ function morning() {
 
 test('every kind that can be repeated into a second record carries a reference', () => {
   // This is the whole exactly-once promise stated as a property rather than trusted to care.
-  // An order or a collection repeated is a second one; a day or a check-out repeated is refused
-  // by the server's own uniqueness, which is why those need nothing.
-  const needRef = ['order.place', 'receipt.collect', 'file.upload', 'visit.checkin'];
+  // An order, a collection, a shelf audit, a collected document or a tag repeated is a second
+  // one; a day or a check-out repeated is refused by the server's own uniqueness, which is why
+  // those need nothing.
+  const needRef = [
+    'order.place',
+    'receipt.collect',
+    'file.upload',
+    'visit.checkin',
+    'stock.check',
+    'kyc.collect',
+    'outlet.tag',
+  ];
   for (const spec of OUTBOX_KINDS)
     assert.equal(spec.ref, needRef.includes(spec.kind), `${spec.kind} reference`);
 });
@@ -393,11 +402,90 @@ test('one blocked item does not strand the rest of the day', () => {
 test('a parent is read from the request that is actually sent', () => {
   // Storing the dependency separately would let it disagree with the payload. It is derived.
   const { items, visit } = morning();
-  assert.equal(parentOf(items.find((i) => i.kind === 'order.place')), visit);
-  assert.equal(parentOf(items.find((i) => i.kind === 'attendance.start')), null);
+  assert.deepEqual(parentsOf(items.find((i) => i.kind === 'order.place')), [visit]);
+  assert.deepEqual(parentsOf(items.find((i) => i.kind === 'attendance.start')), []);
   // A real server id in that field is not a dependency — only a local one is.
   const placed = { kind: 'order.place', payload: { visit_id: 'a-real-uuid' } };
-  assert.equal(parentOf(placed), null);
+  assert.deepEqual(parentsOf(placed), []);
+});
+
+test('a shelf audit waits for both the photo and the call it belongs to', () => {
+  // RCH-9 is the first kind with two dependencies, and a half-resolved payload is exactly the
+  // bug that would send a `local:` string to the server.
+  const photo = local();
+  const visit = local();
+  const shelf = queueItem({
+    kind: 'stock.check',
+    localId: local(),
+    clientRef: ref(),
+    seq: 3,
+    payload: {
+      customer_id: 'cust-1',
+      visit_id: visit,
+      file_id: photo,
+      lines: [{ item_id: 'i1', state: 'OUT' }],
+    },
+  });
+  assert.deepEqual(parentsOf(shelf), [visit, photo]);
+
+  const sent = (localId, id) => ({ localId, kind: 'file.upload', state: 'SENT', seq: 0, id });
+  // Only the photo is in: the shelf still waits.
+  assert.deepEqual(
+    readyToSend([sent(photo), shelf], { now: 10, limit: 5 }).map((i) => i.kind),
+    [],
+  );
+  // Both in: it goes.
+  assert.deepEqual(
+    readyToSend([sent(photo), { ...sent(visit), kind: 'visit.checkin' }, shelf], {
+      now: 10,
+      limit: 5,
+    }).map((i) => i.kind),
+    ['stock.check'],
+  );
+});
+
+test('a shelf audit is blocked by whichever of its two parents failed, and says which', () => {
+  const photo = local();
+  const visit = local();
+  const shelf = queueItem({
+    kind: 'stock.check',
+    localId: local(),
+    clientRef: ref(),
+    seq: 3,
+    payload: { customer_id: 'c', visit_id: visit, file_id: photo, lines: [] },
+  });
+  const blockedPhoto = {
+    localId: photo,
+    kind: 'file.upload',
+    state: 'BLOCKED',
+    seq: 0,
+    lastCode: 'FILE_TOO_LARGE',
+  };
+  const okVisit = { localId: visit, kind: 'visit.checkin', state: 'SENT', seq: 1 };
+  const settled = cascadeBlocks([blockedPhoto, okVisit, shelf]);
+  const after = settled.find((i) => i.kind === 'stock.check');
+  assert.equal(after.state, 'BLOCKED');
+  assert.equal(after.lastCode, 'PARENT_BLOCKED');
+  // The reason names the photo, not "earlier work" — a rep should not have to search the queue.
+  assert.match(after.lastError, /Photo/);
+});
+
+test('a shelf audit recorded without a photo does not wait for one', () => {
+  // The field is simply absent, which is not the same as a local id that never resolves.
+  const visit = local();
+  const shelf = queueItem({
+    kind: 'stock.check',
+    localId: local(),
+    clientRef: ref(),
+    seq: 1,
+    payload: { customer_id: 'c', visit_id: visit, lines: [{ item_id: 'i1', state: 'IN_STOCK' }] },
+  });
+  assert.deepEqual(parentsOf(shelf), [visit]);
+  const sentVisit = { localId: visit, kind: 'visit.checkin', state: 'SENT', seq: 0 };
+  assert.deepEqual(
+    readyToSend([sentVisit, shelf], { now: 10, limit: 5 }).map((i) => i.kind),
+    ['stock.check'],
+  );
 });
 
 test('the map of local ids to real ones is built only from what actually went up', () => {

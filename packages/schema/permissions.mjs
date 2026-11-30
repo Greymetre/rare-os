@@ -79,6 +79,22 @@ export const permissions = [
   ['reach.expense', 'Reach', 'Make and submit an expense claim of your own'],
   ['reach.expense_approve', 'Reach', 'Pass an expense claim as its manager'],
   ['reach.expense_finance', 'Reach', 'Approve or reject a passed expense claim as finance'],
+  // RCH-9. Three acts a rep performs standing at a counter, so all three stand alone exactly as
+  // taking an order and collecting money do: none of them drags in the right to read every other
+  // rep's round.
+  //
+  // Collecting a document is deliberately NOT the right that decides one. `reach.kyc` verifies or
+  // rejects; a rep who could do both would be approving their own upload, which is the same fault
+  // the expense rights were split to avoid. The upload route accepts either, so a back-office user
+  // who holds `reach.kyc` today keeps working unchanged.
+  //
+  // Tagging where a shop actually is was `reach.manage`, the whole field-master edit. Standing at
+  // the counter with a device fix is not the same act as renaming a territory, and a rep needs the
+  // first without ever being given the second. Where the shop moves far enough to need a decision,
+  // that decision stays behind `reach.approve`.
+  ['reach.stock', 'Reach', 'Record what is on the shelf at a shop'],
+  ['reach.kyc_collect', 'Reach', 'Collect a customer KYC document at the counter'],
+  ['reach.tag', 'Reach', 'Tag where a shop actually is'],
 ];
 
 export const requiredPermissions = {
@@ -123,7 +139,6 @@ export const requiredPermissions = {
   'buffers.manage': ['planning.read'],
   // Each import type also requires its own maintain permission, checked by the API.
   'imports.create': ['masters.read'],
-  'reach.manage': ['reach.read'],
   // Removing is a step beyond editing, so it needs both.
   'reach.delete': ['reach.read', 'reach.manage'],
   'files.upload': ['files.read'],
@@ -145,7 +160,16 @@ export const requiredPermissions = {
   // Releasing a held order and deciding a KYC document are decisions taken about somebody else's
   // account, inside the module, so both rest on reading it.
   'reach.credit': ['reach.read'],
-  'reach.kyc': ['reach.read'],
+  // Deciding a document necessarily includes collecting one, so the right that decides depends on
+  // the right that collects. That dependency is the whole reason moving the upload route to
+  // `reach.kyc_collect` takes nothing away: anyone who may verify a document may still take one
+  // at the counter, and the picker ticks it for them. What it stops is the reverse — a rep who
+  // photographs a GST certificate is not thereby allowed to approve it.
+  'reach.kyc': ['reach.read', 'reach.kyc_collect'],
+  // The same shape, for the same reason. Tagging where a shop is used to be part of maintaining
+  // field masters; it is now its own right, and `reach.manage` depends on it so that everyone who
+  // could tag a shop yesterday can still tag one today.
+  'reach.manage': ['reach.read', 'reach.tag'],
   // Granted to nobody, no invoice can be raised in this system and bills only ever arrive from an
   // ERP. Granted, this module issues its own numbers. The permission is the whole switch, which
   // is why it rests on reading the module rather than on taking orders: the person who bills is
@@ -221,6 +245,9 @@ export const livePermissionCodes = [
   'reach.expense',
   'reach.expense_approve',
   'reach.expense_finance',
+  'reach.stock',
+  'reach.kyc_collect',
+  'reach.tag',
 ];
 
 // Where a permission is actually felt: the module in the sidebar, and the screens it opens or
@@ -305,6 +332,9 @@ export const permissionScreens = {
   'reach.expense': ['Reach', 'Expenses → my claim'],
   'reach.expense_approve': ['Reach', 'Expenses → claims to pass'],
   'reach.expense_finance': ['Reach', 'Expenses → claims to approve and pay'],
+  'reach.stock': ['Reach', 'Visit → stock and display'],
+  'reach.kyc_collect': ['Reach', 'Visit → collect a KYC document'],
+  'reach.tag': ['Reach', 'Visit → tag where the shop is'],
 };
 
 // The module and screens a permission belongs to, falling back to its catalogue module.

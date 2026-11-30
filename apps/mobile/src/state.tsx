@@ -59,6 +59,27 @@ export type Price = {
   gst_pct: number;
 };
 
+// RCH-9: the shelf sheet. The same price list the order screen reads, with the rate and the tax
+// deliberately absent — a shelf audit counts nothing and charges nothing, and the server does not
+// send them unless the rep may take an order.
+export type ShelfItem = {
+  type_id: string;
+  item_id: string;
+  item: string;
+  item_name: string;
+};
+
+// RCH-9: the documents a kind of shop is asked for, so the rep knows what to photograph without
+// a network. `requirement` is the company's own letter for must-have against nice-to-have.
+export type KycAsk = {
+  id: string;
+  code: string;
+  name: string;
+  number_check: string;
+  valid_months: number | null;
+  requirement: string;
+};
+
 // A question on the check-out report, in the shape `customerForm` builds and `validateAnswers`
 // reads back. `descriptor` is the validator's own view of the field and the phone does not touch
 // it — the server validates, and a second opinion here would be a second definition.
@@ -80,6 +101,8 @@ export type Day = {
   work_types: { id: string; code: string; name: string; needs_location: boolean }[];
   stops: Stop[];
   prices: Price[];
+  shelf: ShelfItem[];
+  kyc: Record<string, KycAsk[]>;
   day: { id: string; version: number; start_time: string | null; end_time: string | null } | null;
   open_visits: {
     id: string;

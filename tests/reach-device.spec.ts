@@ -9,10 +9,12 @@
 // The app is now an installed Expo app, so a browser cannot drive it. What a browser could never
 // prove anyway is the part that matters, and that is what this spec proves instead:
 //
-//   * a phone gets in through its own Keycloak client, with Authorization Code and PKCE, exactly
-//     as `apps/mobile/src/auth.ts` does — including that the code is useless without the
-//     verifier;
-//   * a whole beat is built while there is no network at all, using the **real queue engine** and
+//   * a phone gets in through its own Keycloak client with the **direct grant**, exactly as
+//     `apps/mobile/src/auth.ts` does since RCH-10 — including that the browser path is closed on
+//     that client, that a wrong password is refused, and that the web client will not open on a
+//     password alone;
+//   * a whole beat is built while there is no network at all — RCH-9 added the shelf audit, the
+//     document collected at the counter and the tag to it — using the **real queue engine** and
 //     the **real payload builders** the app itself uses, so the field names, the ordering and the
 //     dependencies under test are the ones that ship;
 //   * the queue survives being written out and read back, which is what "close the app and open
@@ -28,6 +30,7 @@
 // for the walk through Expo Go.
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
+import { openScreen } from './helpers/nav';
 import { withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -47,9 +50,12 @@ import {
   checkOut,
   dayEnd,
   dayStart,
+  kycDocument,
   order,
   photo,
   receipt,
+  stockCheck,
+  tagOutlet,
 } from '../packages/engines/field-payloads.mjs';
 
 const env = loadTestEnvironment();
@@ -85,7 +91,7 @@ const PNG = Buffer.from(
 const base64url = (input: Buffer) =>
   input.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-test('RCH-8 the field app: a whole beat built with no network, reopened, arriving exactly once', async ({
+test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopened, arriving exactly once', async ({
   page,
   browser,
   request,
@@ -181,6 +187,19 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
       gst_pct: '18.00',
       from_date: '2020-01-01',
     });
+    // RCH-9: a document this kind of shop is asked for, so the phone has something real to
+    // photograph. Optional (`O`), because `kyc_before_order` is false above and this test is not
+    // about holds.
+    await ok('masters/kyc_types', 'POST', {
+      code: p + 'GST',
+      name: 'GST certificate',
+      number_check: 'gstin',
+    });
+    await ok('masters/kyc_rules', 'POST', {
+      type: p + 'RET',
+      kyc_type: p + 'GST',
+      requirement: 'O',
+    });
     await ok('masters/beats', 'POST', {
       code: p + 'B1',
       name: 'Field round',
@@ -226,6 +245,12 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
           'reach.visit',
           'reach.order',
           'reach.collect',
+          // RCH-9. Three acts at the counter, each its own right. Note what is NOT here:
+          // `reach.kyc`, which decides a document, and `reach.manage`, which edits every field
+          // master. A rep collects and tags; somebody else decides.
+          'reach.stock',
+          'reach.kyc_collect',
+          'reach.tag',
           // The catalogue's own rule: uploading a photo requires being able to read one back.
           'files.read',
           'files.upload',
@@ -272,61 +297,25 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
 
     // ---------- The phone gets in on its own client ----------
     //
-    // Authorization Code with PKCE, driven over HTTP because the app's redirect is `rareos://`
-    // and no browser can follow a custom scheme. Keycloak still answers with a 302 to it, and
-    // the code is in the Location header — which is exactly what the app reads.
+    // RCH-10: the sign-in is inside the app, by the company's decision, so this is the **direct
+    // grant** — the app sends the email and the password to the token endpoint itself. There is
+    // no browser, no redirect and no authorization code anywhere in this flow, which is what
+    // "the rep never leaves the app" means in practice.
     const phone = await browser.newContext();
     mobile = phone;
     const net = phone.request;
     const realm = env.AUTH_URL + '/realms/rare-os/protocol/openid-connect';
 
-    // One sign-in, start to finish, the way the app does it. An authorization code is single use
-    // — Keycloak refuses it the second time it is presented, whatever the reason the first
-    // attempt failed — so each check below starts its own sign-in rather than sharing a code.
-    async function signInForCode(challenge: string) {
-      const authorize =
-        realm +
-        '/auth?' +
-        new URLSearchParams({
-          response_type: 'code',
-          client_id: 'rare-os-mobile',
-          redirect_uri: 'rareos://auth',
-          scope: 'openid offline_access',
-          code_challenge: challenge,
-          code_challenge_method: 'S256',
-          state: randomUUID(),
-        }).toString();
-      const loginPage = await net.get(authorize);
-      expect(loginPage.ok(), 'the field app client cannot start a sign-in').toBe(true);
-      const form = /<form[^>]+action="([^"]+)"/.exec(await loginPage.text());
-      expect(form, 'Keycloak did not offer a login form to the field app client').toBeTruthy();
-      const posted = await net.post(form![1].replace(/&amp;/g, '&'), {
-        form: { username: repEmail, password: PASSWORD },
-        maxRedirects: 0,
-      });
-      const back = posted.headers()['location'] ?? '';
-      expect(back, `sign-in did not come back to the app: ${posted.status()}`).toContain(
-        'rareos://',
-      );
-      const code = new URL(back).searchParams.get('code') ?? '';
-      expect(code, 'no authorization code came back').not.toBe('');
-      return code;
-    }
-
-    const verifier = base64url(randomBytes(32));
-    const challenge = base64url(createHash('sha256').update(verifier).digest());
-    const code = await signInForCode(challenge);
-
     const exchanged = await net.post(realm + '/token', {
       form: {
-        grant_type: 'authorization_code',
+        grant_type: 'password',
         client_id: 'rare-os-mobile',
-        redirect_uri: 'rareos://auth',
-        code,
-        code_verifier: verifier,
+        username: repEmail,
+        password: PASSWORD,
+        scope: 'openid offline_access',
       },
     });
-    expect(exchanged.ok(), `the token exchange failed: ${await exchanged.text()}`).toBe(true);
+    expect(exchanged.ok(), `the sign-in failed: ${await exchanged.text()}`).toBe(true);
     const tokens = await exchanged.json();
     const deviceToken: string = tokens.access_token;
     // `offline_access` was asked for, so the phone can still send at six in the evening.
@@ -362,6 +351,26 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
     expect(dayPayload.permissions).toContain('order.place');
     const itemId = dayPayload.prices[0].item_id;
     const shopOne = dayPayload.stops[0].customer_id;
+
+    // ---------- RCH-9: what the phone needs for the three new acts ----------
+    //
+    // Both lists travel with the day for the same reason the price list does: a rep in a market
+    // with no signal cannot fetch them. The shelf sheet is the price list read without its
+    // rates, which is checked here rather than assumed — holding `reach.stock` must never
+    // disclose what a shop pays.
+    const shelfSheet = dayPayload.shelf.filter(
+      (s: any) => s.type_id === dayPayload.stops[0].type_id,
+    );
+    expect(shelfSheet.length).toBeGreaterThan(0);
+    expect(Object.keys(shelfSheet[0]).sort()).toEqual(['item', 'item_id', 'item_name', 'type_id']);
+    const askedFor = dayPayload.kyc[dayPayload.stops[0].type_id] ?? [];
+    expect(askedFor.length).toBeGreaterThan(0);
+    const kycTypeId = askedFor[0].id;
+    // A GSTIN the server's own validator accepts; a wrong one is refused, which is the point of
+    // sending it from the phone at all.
+    const GSTIN = '27AAAAA0000A1Z5';
+    for (const kind of ['stock.check', 'kyc.collect', 'outlet.tag'])
+      expect(dayPayload.permissions, `the phone is told it may ${kind}`).toContain(kind);
 
     // ---------- A whole beat, with no network at all ----------
     //
@@ -416,6 +425,36 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
       receipt({ customerId: shopOne, amount: 500, mode: 'CASH', fix }),
       'Collection',
     );
+    // RCH-9: the shelf. The only kind that waits for two things — the photo taken on arrival and
+    // the call itself — and both are still local ids at this moment.
+    add(
+      'stock.check',
+      stockCheck({
+        customerId: shopOne,
+        visitId: arrival.localId,
+        fileId: shelf.localId,
+        lines: [{ item_id: itemId, state: 'OUT' }],
+      }),
+      'Shelf',
+    );
+    // RCH-9: a document photographed at the counter, waiting on its own photo.
+    const paper = add('file.upload', photo({ purpose: 'kyc', name: 'kyc.png' }), 'Document photo');
+    add(
+      'kyc.collect',
+      kycDocument({
+        customerId: shopOne,
+        kycTypeId: kycTypeId,
+        fileId: paper.localId,
+        number: GSTIN,
+      }),
+      'KYC document',
+    );
+    // RCH-9: where the shop actually is. Waits for nothing.
+    add(
+      'outlet.tag',
+      tagOutlet({ customerId: shopOne, fix, reason: 'moved two doors down' }),
+      'Tag',
+    );
     add(
       'visit.checkout',
       checkOut({ visitId: arrival.localId, version: 1, answers: {}, fix }),
@@ -423,8 +462,8 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
     );
     add('attendance.end', dayEnd({ fix, version: 1 }), 'Day ended');
 
-    // Seven pieces of work, none of them sent, and the queue says so in the words a rep reads.
-    expect(queueSummary(queue).queued).toBe(7);
+    // Eleven pieces of work, none of them sent, and the queue says so in the words a rep reads.
+    expect(queueSummary(queue).queued).toBe(11);
     expect(queueSummary(queue).sent).toBe(0);
     expect(queueSummary(queue).blocked).toBe(0);
 
@@ -435,7 +474,7 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
     // earlier build advance one step per pass and then sit, with nothing blocked and no error.
     const reopened = JSON.parse(JSON.stringify(queue));
     expect(reopened).toEqual(queue);
-    expect(reopened.filter((i: any) => i.state === 'QUEUED').length).toBe(7);
+    expect(reopened.filter((i: any) => i.state === 'QUEUED').length).toBe(11);
 
     // ---------- The network comes back ----------
     //
@@ -497,7 +536,7 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
       .map((i: any) => `${i.kind}: ${i.lastCode} ${i.lastError}`);
     // Say why, in the message. "5 waiting" sends you back to containers that are already gone.
     expect(stopped, `the queue stopped on: ${stopped.join(' | ')}`).toEqual([]);
-    expect(queueSummary(drained).sent, `what went up: ${sent.join(', ')}`).toBe(7);
+    expect(queueSummary(drained).sent, `what went up: ${sent.join(', ')}`).toBe(11);
     expect(queueSummary(drained).queued).toBe(0);
 
     // ---------- It all arrived, and the links held ----------
@@ -536,6 +575,54 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
       sql(`SELECT started_at IS NOT NULL AND ended_at IS NOT NULL FROM attendance_days
            WHERE tenant_id='${tenantId}' AND rep_id='${repId}'`),
     ).toBe('t');
+
+    // ---------- RCH-9: the shelf, the document and the tag ----------
+    //
+    // The shelf audit is the one that proves the two-parent rule end to end: it was saved on the
+    // phone when neither the photo nor the visit had any identity on the server, and it arrived
+    // pointing at both.
+    const checkId = sql(
+      `SELECT id FROM stock_checks WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+    );
+    expect(checkId, 'the shelf audit did not arrive').toMatch(/^[0-9a-f-]{36}$/);
+    expect(
+      sql(`SELECT visit_id FROM stock_checks WHERE tenant_id='${tenantId}' AND id='${checkId}'`),
+      'the shelf audit did not find its visit',
+    ).toBe(visitId);
+    expect(
+      sql(
+        `SELECT file_id IS NOT NULL FROM stock_checks WHERE tenant_id='${tenantId}' AND id='${checkId}'`,
+      ),
+      'the shelf audit did not find its photo',
+    ).toBe('t');
+    expect(
+      sql(
+        `SELECT state FROM stock_check_items WHERE tenant_id='${tenantId}' AND check_id='${checkId}'`,
+      ),
+    ).toBe('OUT');
+
+    // The document was collected, not decided. A rep holds `reach.kyc_collect` and nothing more,
+    // so what arrives is waiting for somebody else.
+    expect(
+      sql(
+        `SELECT status FROM kyc_documents WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+      'a rep decided their own document',
+    ).toBe('PENDING');
+    expect(
+      sql(
+        `SELECT number FROM kyc_documents WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+    ).toBe(GSTIN);
+
+    // The tag arrived. Whether it applied straight away or went to the approval queue is the
+    // server's decision about distance, not this test's business — either is a real outcome.
+    expect(
+      sql(
+        `SELECT count(*) FROM customer_geo_log WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+      'the tag did not arrive',
+    ).toBe('1');
 
     // ---------- Sending the same work twice is free ----------
     //
@@ -581,8 +668,54 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
       sql(
         `SELECT count(*) FROM stored_files WHERE tenant_id='${tenantId}' AND uploaded_by='${repUserId}'`,
       ),
-      'the same photo was stored twice',
+      'a photo was stored twice',
+      // Two photos, not one: the shelf and the document. Both were sent twice.
+    ).toBe('2');
+    expect(
+      sql(
+        `SELECT count(*) FROM stock_checks WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+      'the same shelf audit arrived twice',
     ).toBe('1');
+    expect(
+      sql(
+        `SELECT count(*) FROM stock_check_items WHERE tenant_id='${tenantId}' AND check_id='${checkId}'`,
+      ),
+      'the shelf answers were written twice',
+    ).toBe('1');
+    expect(
+      sql(
+        `SELECT count(*) FROM kyc_documents WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+      'the same document arrived twice',
+    ).toBe('1');
+    expect(
+      sql(
+        `SELECT count(*) FROM customer_geo_log WHERE tenant_id='${tenantId}' AND customer_id='${shopOne}'`,
+      ),
+      'the same tag arrived twice — and a second one would have been refused as RETAG_PENDING, ' +
+        'which is why the reference is read before that rule',
+    ).toBe('1');
+
+    // ---------- RCH-9: and a manager can read it on the desk ----------
+    //
+    // The phone wrote it; this is the other end. Without this the API could be perfect and the
+    // screen could still be showing nothing, which is how a rep ends up being told their shelf
+    // audit never arrived.
+    // The sidebar's groups only exist once a module is open; this test has been living on the
+    // API side of the app until now and never opened one.
+    await page.getByRole('button', { name: 'Reach', exact: true }).click();
+    await openScreen(page, 'Shelf audits');
+    await expect(page.getByRole('heading', { name: 'Shelf audits' })).toBeVisible();
+    const audits = page.getByRole('button', { name: 'Open' });
+    await expect(audits.first()).toBeVisible();
+    await audits.first().click();
+    // Out of stock and range gaps are shown apart, which is the one thing this screen must not
+    // get wrong: they have different owners and different answers.
+    await expect(page.getByText('Out of stock', { exact: true })).toBeVisible();
+    await expect(page.getByText('Range gaps', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Every answer' })).toBeVisible();
+    await page.getByRole('button', { name: /close/i }).first().click();
 
     // ---------- The phone says what it is still carrying ----------
     const beat = await asPhone('reach/device/heartbeat', 'POST', {
@@ -595,33 +728,56 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
     expect(beat.ok(), `the heartbeat failed: ${await beat.text()}`).toBe(true);
     expect(sql(`SELECT queued FROM device_syncs WHERE rep_id='${repId}' LIMIT 1`)).toBe('0');
 
-    // ---------- A code is worthless without the verifier that started it ----------
+    // ---------- There is exactly one way in, and a wrong password is not it ----------
     //
-    // The whole point of PKCE for an app anybody can download, so it is proved rather than
-    // assumed — on a sign-in of its own, because a code is single use.
-    const spareVerifier = base64url(randomBytes(32));
-    const spareCode = await signInForCode(
-      base64url(createHash('sha256').update(spareVerifier).digest()),
+    // RCH-10 moved the sign-in inside the app. That is only safe if the browser path is closed
+    // rather than merely unused: a client that still accepts an authorization code is a second
+    // door, and a second door is the one nobody watches.
+    const authorize = await net.get(
+      realm +
+        '/auth?' +
+        new URLSearchParams({
+          response_type: 'code',
+          client_id: 'rare-os-mobile',
+          redirect_uri: 'rareos://auth',
+          scope: 'openid',
+          state: randomUUID(),
+        }).toString(),
+      { maxRedirects: 0 },
     );
-    const withoutVerifier = await net.post(realm + '/token', {
+    const offeredALoginForm =
+      authorize.ok() && /<form[^>]+action="[^"]*login-actions/.test(await authorize.text());
+    expect(
+      offeredALoginForm,
+      'the field app client still offers the browser sign-in; the standard flow should be off',
+    ).toBe(false);
+
+    // A wrong password is refused, and refused as `invalid_grant` — which is the code the app
+    // turns into "that email or password is not right" rather than a developer's sentence.
+    const wrongPassword = await net.post(realm + '/token', {
       form: {
-        grant_type: 'authorization_code',
+        grant_type: 'password',
         client_id: 'rare-os-mobile',
-        redirect_uri: 'rareos://auth',
-        code: spareCode,
+        username: repEmail,
+        password: PASSWORD + '-not-it',
+        scope: 'openid',
       },
     });
-    expect(withoutVerifier.ok(), 'a code was spent without its verifier').toBe(false);
-    const wrongVerifier = await net.post(realm + '/token', {
+    expect(wrongPassword.ok(), 'a wrong password was accepted').toBe(false);
+    expect((await wrongPassword.json()).error).toBe('invalid_grant');
+
+    // And the door is on the phone's client alone. The web client is confidential, so the same
+    // grant without its secret must not open anything.
+    const webDoor = await net.post(realm + '/token', {
       form: {
-        grant_type: 'authorization_code',
-        client_id: 'rare-os-mobile',
-        redirect_uri: 'rareos://auth',
-        code: spareCode,
-        code_verifier: base64url(randomBytes(32)),
+        grant_type: 'password',
+        client_id: 'rare-os-web',
+        username: repEmail,
+        password: PASSWORD,
+        scope: 'openid',
       },
     });
-    expect(wrongVerifier.ok(), 'a code was spent with the wrong verifier').toBe(false);
+    expect(webDoor.ok(), 'the web client accepted a password grant with no secret').toBe(false);
 
     // ---------- A device token is not a web session, and the other way round ----------
     const anonymous = await request.get(env.APP_URL + '/api/reach/device/day', {
@@ -658,6 +814,10 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
         DELETE FROM trade_order_lines WHERE tenant_id='${tenantId}' AND order_id IN (SELECT id FROM trade_orders WHERE customer_id IN (${shopList}));
         DELETE FROM trade_orders WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM trade_receipts WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
+        DELETE FROM stock_check_items WHERE tenant_id='${tenantId}' AND check_id IN (SELECT id FROM stock_checks WHERE customer_id IN (${shopList}));
+        DELETE FROM stock_checks WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
+        DELETE FROM kyc_documents WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
+        DELETE FROM customer_geo_log WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM visits WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM device_syncs WHERE tenant_id='${tenantId}' AND rep_id IN (${repList});
         DELETE FROM attendance_days WHERE tenant_id='${tenantId}' AND rep_id IN (${repList});
@@ -690,6 +850,8 @@ test('RCH-8 the field app: a whole beat built with no network, reopened, arrivin
         DELETE FROM trade_customers WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
         DELETE FROM beats WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
         DELETE FROM price_list_items WHERE tenant_id='${tenantId}' AND type_id IN (SELECT id FROM customer_types WHERE tenant_id='${tenantId}' AND code LIKE '${p}%');
+        DELETE FROM kyc_rules WHERE tenant_id='${tenantId}' AND type_id IN (SELECT id FROM customer_types WHERE tenant_id='${tenantId}' AND code LIKE '${p}%');
+        DELETE FROM kyc_types WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
         DELETE FROM customer_types WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
         DELETE FROM field_reps WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
         DELETE FROM work_types WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';

@@ -113,6 +113,45 @@ export function checkOut({ visitId, version = 1, answers = {}, fix } = {}) {
   };
 }
 
+// RCH-9. What was found on the shelf. `customer_id` is here for the path, as with an order; the
+// answers are `item_id` and `state`, and `state` is one of the four the engine allows — anything
+// else is refused by the route with the item named, not silently dropped.
+export function stockCheck({ customerId, visitId = null, fileId = null, lines = [], note } = {}) {
+  const payload = {
+    customer_id: customerId,
+    visit_id: visitId,
+    file_id: fileId,
+    lines: lines.map((l) => ({ item_id: l.item_id, state: l.state })),
+  };
+  if (note) payload.note = note;
+  return payload;
+}
+
+// RCH-9. A document collected at the counter. There is no `visit_id`: `kyc_documents` has no
+// column for one, which is the same trap the receipt route set in RCH-8.
+export function kycDocument({
+  customerId,
+  kycTypeId,
+  fileId = null,
+  number = '',
+  validTo = null,
+} = {}) {
+  return {
+    customer_id: customerId,
+    kyc_type_id: kycTypeId,
+    file_id: fileId,
+    number,
+    valid_to: validTo,
+  };
+}
+
+// RCH-9. Where the shop is. The full fix, including accuracy, because `source` is `DEVICE` —
+// the route refuses an accuracy from any other source, which is the opposite of the receipt's
+// rule and is exactly why both are written down here rather than remembered.
+export function tagOutlet({ customerId, fix, reason = '' } = {}) {
+  return { customer_id: customerId, ...place(fix), source: SOURCE, reason };
+}
+
 // One place that maps a kind to its builder, so the test can walk every kind and be sure none
 // was added to `OUTBOX_KINDS` without a shape and a check.
 export const PAYLOAD_FOR = {
@@ -121,6 +160,9 @@ export const PAYLOAD_FOR = {
   'file.upload': photo,
   'visit.checkin': checkIn,
   'order.place': order,
+  'stock.check': stockCheck,
   'receipt.collect': receipt,
+  'kyc.collect': kycDocument,
+  'outlet.tag': tagOutlet,
   'visit.checkout': checkOut,
 };

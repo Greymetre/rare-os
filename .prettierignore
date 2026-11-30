@@ -5,3 +5,5 @@ node_modules
 test-results
 playwright-report
 package-lock.json
+# Expo generates these; they are gitignored and not ours to format.
+**/.expo

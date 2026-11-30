@@ -40,6 +40,7 @@ import {
   findOrder,
   findReceipt,
   invoiceForOrder,
+  kycByClientRef,
   kycFor,
   kycRequired,
   listKyc,
@@ -307,7 +308,7 @@ export class ReachTradeController {
     @Param('id') customerId: string,
   ) {
     id(customerId);
-    const raw = body(req, ['kyc_type_id', 'file_id', 'number', 'valid_to']);
+    const raw = body(req, ['kyc_type_id', 'file_id', 'number', 'valid_to', 'client_ref']);
     const kycTypeId = id(raw.kyc_type_id);
     const fileId = raw.file_id === undefined || raw.file_id === null ? null : id(raw.file_id);
     const number = raw.number === undefined ? '' : text(raw.number, 'Number', 0, 40);
@@ -315,8 +316,24 @@ export class ReachTradeController {
       raw.valid_to === undefined || raw.valid_to === null
         ? null
         : isoDate(raw.valid_to, 'Valid until');
+    // RCH-9: the phone's own name for this document, minted before it was ever sent.
+    const clientRef = raw.client_ref === undefined ? '' : text(raw.client_ref, 'Reference', 0, 80);
 
-    return mutate(req, 'reach.kyc', async (db, actor) => {
+    // RCH-9: collecting a document is not deciding one. This was `reach.kyc`, which is the right
+    // that verifies or rejects, so a rep given it to photograph a GST certificate at the counter
+    // could also have approved their own upload — the same fault the expense rights were split to
+    // avoid. `reach.kyc` now depends on `reach.kyc_collect`, so nobody who could upload before
+    // has lost anything.
+    return mutate(req, 'reach.kyc_collect', async (db, actor) => {
+      // Answered before anything is written, inside the same transaction and tenant lock, so two
+      // retries racing each other still leave one document to decide.
+      const already = clientRef ? await kycByClientRef(db, clientRef) : null;
+      if (already)
+        return {
+          id: already.id,
+          repeat: true,
+          message: `${already.kyc_type_name} was already uploaded for ${already.customer}.`,
+        };
       const customer = await this.shop(db, customerId);
       // Only a document this customer's type actually asks for may be uploaded against it.
       const asked = await kycRequired(db, customer.type_id);
@@ -344,12 +361,13 @@ export class ReachTradeController {
         number,
         validTo,
         actorId: actor.id,
+        clientRef,
       });
       await audit(db, actor, 'kyc.uploaded', 'kyc_documents', docId, null, {
         customer: customer.code,
         kyc_type: want!.code,
       });
-      return { id: docId, message: `${want!.name} uploaded for ${customer.code}.` };
+      return { id: docId, repeat: false, message: `${want!.name} uploaded for ${customer.code}.` };
     });
   }
 

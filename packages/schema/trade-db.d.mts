@@ -140,6 +140,7 @@ export function uploadKyc(
     number?: string;
     validTo?: string | null;
     actorId?: string | null;
+    clientRef?: string;
   },
 ): Promise<string>;
 export function findKycDocument(
@@ -396,3 +397,4 @@ export function customer360(
   visits: { visits: number; last_visit: string | null; flagged: number };
   timeline: any[];
 } | null>;
+export declare function kycByClientRef(db: any, clientRef: string): Promise<any>;

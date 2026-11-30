@@ -1500,3 +1500,153 @@ chalne wala token yahan jaayaz hai.
 **Store par abhi nahi hai.** Expo Go se chalti hai. Play Store / App Store par daalne ke liye
 Apple aur Google ke developer account chahiye aur ek build service — wo apna kaam hai, is
 milestone me nahi. Internal APK bhi ek raasta hai; bataiye to wo kar denge.
+
+---
+
+## RCH-9 — Stock & display, KYC aur tag outlet (phone par)
+
+RCH-8 ne din ka dhaancha diya: din shuru, check-in, order, vasooli, check-out, din khatam. RCH-9
+usi beat me teen cheezein aur jodta hai, jo client ke design me pehle se theen par bani nahi thi:
+
+| Screen             | Kya karti hai                                                 | Kaunsa right        |
+| ------------------ | ------------------------------------------------------------- | ------------------- |
+| Stock and display  | shelf par kya hai — har item par chaar me se ek jawab + photo | `reach.stock`       |
+| Collect a document | counter par KYC ka photo + number                             | `reach.kyc_collect` |
+| Tag the shop       | dukaan asal me kahan hai                                      | `reach.tag`         |
+
+**Teeno offline chalti hain.** Ek bhi screen par ghoomta hua circle nahi aayega.
+
+### Pehle: teen rights role me daalein
+
+Field rep ke role me teen nayi rows tick karni hain (Reach module me):
+
+- `Visit → stock and display`
+- `Visit → collect a KYC document`
+- `Visit → tag where the shop is`
+
+Ye jaan boojh kar alag rights hain. Jo rep document **collect** karta hai, wo use **approve**
+nahi kar sakta — wo `reach.kyc` hai, aur wo kisi aur ke paas rehna chahiye. Isi tarah tag karna
+ab `reach.manage` (poora master edit) nahi maangta.
+
+### 1. Stock and display — airplane mode me
+
+Phone airplane mode par. Check-in kar chuke ho, visit hub khula hai.
+
+1. **Stock and display** dabao
+2. Har item par chaar pills dikhengi — **In stock / Low / Out / Not kept**. Jo chahe tap karo;
+   saari items bharna zaroori nahi
+3. **Take a shelf photo** — marzi ki cheez hai, chhod bhi sakte ho
+4. Neeche ginti dikhegi: `3 of 8 answered · 1 out of stock · 2 not kept`
+5. **Save and run the audit**
+
+Patti turant kahegi ki ek item aur line me lag gaya. **Agar photo li thi to do item lagenge** —
+photo alag se jaati hai, aur shelf audit uska intezaar karta hai.
+
+**Ye dekhne layak hai:** shelf audit **do** cheezon ka intezaar karta hai — apna photo aur wo
+check-in jisse wo juda hai. Baaki har kism ek hi cheez ka intezaar karti hai. Queue screen par
+dono abhi "waiting" dikhengi.
+
+### 2. Collect a document
+
+1. Visit hub → **Collect a document**
+2. Jo document us tarah ki dukaan se maanga jaata hai, wo pills me dikhega (GST certificate,
+   PAN card…)
+3. **Photograph the document** — ye zaroori hai. Document hi photo hai
+4. GSTIN/PAN maanga ho to number bharo. Galat number server par rukega, phone par nahi —
+   phone koi doosri raay nahi deta
+5. **Save the document**
+
+Neeche likha milega: _"Somebody else verifies it."_ Wahi baat hai jo permission me likhi hai.
+
+### 3. Tag the shop
+
+1. Visit hub → **Tag where this shop is** (ya _Re-tag this shop_, agar location pehle se hai)
+2. Chaho to ek line me wajah likho — "dukaan do makaan aage chali gayi"
+3. **Tag the shop here**
+
+Phone apna GPS fix bhejta hai, apni accuracy ke saath. **Dukaan kitni door khisak gayi**, uske
+hisaab se server khud tay karta hai ki turant lag jaye ya approval queue me jaye — wo faisla
+`reach.approve` ke peeche hai aur rep ke paas nahi.
+
+### 4. Signal wapas — sab kuch ek baar
+
+Airplane mode band karo. Patti ghat kar khaali ho jayegi.
+
+Desk par dekho:
+
+- **Reach → Field work → Shelf audits** — aaj ki audit dikhegi. **Open** dabao:
+  - `Answered 3 of 8`
+  - `Out of stock` aur `Range gaps` **alag-alag** gine hue
+  - "Not kept at this counter" ke neeche item ke naam
+- **Reach → Trade → Paperwork** — document `PENDING` me khada milega, approve ke liye
+- **Reach → Customers → Approvals** — agar dukaan door khisak gayi thi, to tag yahan waiting
+
+### 5. "Exactly once" — ise todne ki koshish karo
+
+Yahi sabse zaroori test hai. Airplane mode on karo, shelf audit save karo, **turant** airplane
+mode off-on-off karte raho jab tak patti kai baar koshish na kar le. Phir signal do.
+
+**Shelf audit ek hi baar aani chahiye, lines bhi ek hi baar.** Yahi KYC aur tag ke liye bhi.
+
+Tag me ek baat khaas hai: agar wahi tag dobara jaata hai to **ek hi tag** banta hai; lekin agar
+koi aur tag pehle se approval ka intezaar kar raha ho, to naya tag saaf mana hoga — _"decide that
+one first"_. Dono alag cheezein hain aur app dono ko alag dikhata hai.
+
+### 6. Range gap — jo kahin likha hua nahi hai
+
+Ek item par **Not kept** daal kar audit save karo. Desk par wo "range gap" me dikhega.
+
+Ab us item ko us customer type ke price list se hata do (Reach → Customer setup → price list),
+aur wahi audit dobara kholo. **Gap gayab ho jayega.**
+
+Ye bug nahi hai, yahi design hai: gap kahin **store** nahi hota, har baar jawabon me se **gina**
+jaata hai. Jo cheez company bechti hi nahi, uska gap nahi hota.
+
+### Jo RCH-9 me nahi hai
+
+- **Range Agent** — design me jo "Range Agent wants this introduced" likha hai, wo AI ka sujhav
+  hai. Yahan koi model nahi chala. Jo ginna tha wo gina gaya, bas.
+- **Margin** — design me ek item par "38-40% margin" dikhta hai. Build me margin ka koi column
+  nahi hai, to wo nahi aaya.
+- **Document approve karna phone se** — jaan boojh kar nahi. Collect aur decide alag rights hain.
+
+---
+
+## Khaali company me Reach shuru karna — ek command
+
+Nayi company me Reach ke **das masters** khaali hote hain, aur wo ek doosre par nirbhar hain. Haath
+se banane ka kram nau screens ka hai; ek galti ka natija "error" nahi, **khaali screen** hota hai.
+Isliye ek seeder hai.
+
+```sh
+docker compose run --rm --no-deps seed node scripts/demo-reach.mjs \
+  --company "<company ka naam>" --rep-login <rep@company.com> --town <shahar>
+```
+
+**Pehle ye hona chahiye:** us login ka user bana ho (Users screen se), uska role **Field rep** ho,
+aur usne **pehli baar sign in** kar liya ho. Seeder login nahi banata — login ek asli insaan ka
+account hai aur role ek faisla hai; dono screen se hote hain.
+
+Wo kya banata hai: territory, rep grade, do work types, ek field rep (login aur HQ town ke saath),
+customer type, darwaze par do sawaal, chhe dukaanein, ek beat aur uska kram, beat assignment,
+chhe item ka price list, ek KYC document, aur **is mahine + agle mahine** ka **approved** tour plan.
+
+**Har row `DM` se shuru hoti hai.** Asli data aane par ek filter se sab mil jayengi:
+
+```sql
+SELECT code FROM trade_customers WHERE code LIKE 'DM-%';
+```
+
+**Do baar chalana surakshit hai** — dusri baar kuch nahi likhta, bas `Everything was already
+present` kehta hai. Kuch bhi overwrite ya delete nahi karta.
+
+**Jo galtiyan wo saaf bolta hai:**
+
+- company ka naam galat → maujooda companies ginn kar bata deta hai
+- login nahi mila → kehta hai pehle Users screen par banao
+- wo login kisi aur rep par pehle se laga hai → us rep ka code naam le kar mana karta hai
+  (ek login, ek rep — `field_reps_user_idx`)
+
+**Ek baat jaan boojh kar:** dono work types me **location zaroori nahi** rakhi hai. Jo din
+satellite fix ke bina shuru hi na ho, wo din emulator par, tehkhane me, ya teen ki chhat wale
+bazaar me shuru nahi hoga. Zaroori karna ho to company khud screen se on kar le.

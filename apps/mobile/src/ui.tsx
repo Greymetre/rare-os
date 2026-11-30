@@ -192,13 +192,18 @@ export function Field({
   onChange,
   keyboard = 'default',
   placeholder,
+  secure,
   testID,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
-  keyboard?: 'default' | 'numeric' | 'decimal-pad';
+  keyboard?: 'default' | 'numeric' | 'decimal-pad' | 'email-address' | 'number-pad';
   placeholder?: string;
+  // RCH-10: a password field. Autocorrect and capitalisation are off as well — a keyboard that
+  // helpfully capitalises the first letter of a password is a keyboard that makes a rep think
+  // they typed it wrong.
+  secure?: boolean;
   testID?: string;
 }) {
   return (
@@ -210,6 +215,9 @@ export function Field({
         onChangeText={onChange}
         placeholder={placeholder}
         keyboardType={keyboard}
+        secureTextEntry={secure}
+        autoCapitalize="none"
+        autoCorrect={false}
         style={{
           minHeight: TOUCH,
           borderWidth: 1,

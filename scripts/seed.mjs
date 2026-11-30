@@ -75,39 +75,45 @@ let clients = await (await admin('/realms/rare-os/clients?clientId=rare-os-web')
 if (!clients.length) await admin('/realms/rare-os/clients', 'POST', client);
 else await admin('/realms/rare-os/clients/' + clients[0].id, 'PUT', client);
 
-// RCH-8: the field app's own Keycloak client.
+// RCH-8/RCH-10: the field app's own Keycloak client.
 //
 // Public, with no secret. A secret shipped inside something anybody can download is not a
-// secret, and pretending otherwise is worse than not having one — PKCE is what actually proves
-// the app asking for the token is the app that started the sign-in.
+// secret, and pretending otherwise is worse than not having one.
 //
 // It is a separate client from the web on purpose. It means a token minted for a browser cannot
 // open the device door and a device token cannot act as a web session, and it means "sign every
 // phone out" is something an administrator can do without signing out every desk.
 //
-// The app is installed, not served, so where Keycloak sends the rep back is the app's own
-// address: `rareos://auth`, from `scheme` in `apps/mobile/app.json`. There is no web origin at
-// all — a native app's requests carry no Origin header, and leaving one here would only widen
-// CORS for a browser that is no longer part of this.
+// **RCH-10: the sign-in moved inside the app, by decision.** It was Authorization Code with
+// PKCE, which opens Keycloak's own page in a browser view. The company asked for a rep never to
+// leave the app, so this client now allows the **direct access grant** instead: the app collects
+// the email and password itself and exchanges them for tokens.
 //
-// `exp://*` is added **only outside production**, because that is the address Expo Go answers on
-// while the app is being developed and its host and port change with the laptop. In production
-// it would mean any copy of Expo Go could receive an authorization code; PKCE still stops that
-// code being spent, but an unnecessary door is an unnecessary door.
-const isProduction = /^https:\/\//.test(env.APP_URL) && !/localhost|127\.0\.0\.1/.test(env.APP_URL);
-const mobileRedirects = ['rareos://*', ...(isProduction ? [] : ['exp://*'])];
+// What that costs, written here rather than discovered later:
+//
+//   * the app handles the password. It is sent once and never stored — `apps/mobile/src/auth.ts`
+//     keeps only the refresh token, in the operating system's keystore — but the app is now on
+//     the path a password takes, which it was not before;
+//   * a federated identity provider (Google, Microsoft, a customer's own SSO) cannot be used
+//     from the phone at all, because that is a browser redirect by definition;
+//   * "forgot password" is a page, so it stays on the desk app;
+//   * a one-time code still works: Keycloak accepts `totp` on this grant, and the app asks for
+//     one only when the server says it is needed.
+//
+// The standard flow is turned **off** on this client, so the browser path is not merely unused
+// but unavailable, and there is exactly one way in. With no redirect there is nothing to send a
+// rep back to, so the redirect list is empty — and so is the web origin list, because a native
+// app's requests carry no Origin header.
 const mobileClient = {
   clientId: 'rare-os-mobile',
   name: 'RARE OS Field App',
   enabled: true,
   publicClient: true,
-  standardFlowEnabled: true,
-  directAccessGrantsEnabled: false,
-  redirectUris: mobileRedirects,
+  standardFlowEnabled: false,
+  directAccessGrantsEnabled: true,
+  redirectUris: [],
   webOrigins: [],
   attributes: {
-    'pkce.code.challenge.method': 'S256',
-    'post.logout.redirect.uris': mobileRedirects.join('##'),
     'backchannel.logout.url': 'http://api:4000/api/auth/backchannel-logout',
     'backchannel.logout.session.required': 'true',
     // A rep's day is spent out of coverage; a thirty-minute idle timeout would sign the phone

@@ -15,6 +15,11 @@ const code = (path) =>
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
 
+// The same idea for SQL, where a comment starts with `--` and `code()` above leaves it alone.
+// This is the fourth time an assertion of the form "this word appears nowhere" has failed on a
+// migration that is correct and a comment that explains why.
+const ddl = (path) => read(path).replace(/--.*$/gm, '');
+
 function sourceFiles() {
   const roots = ['apps', 'packages', 'scripts', 'db', 'infra', '.github'];
   const allowed = new Set([
@@ -766,17 +771,30 @@ test('RCH-8 lets a phone in on its own token, and never twice on the same work',
   // ---- The phone's own secrets ----
 
   const clientAuth = read('apps/mobile/src/auth.ts');
-  // Authorization Code with PKCE. There is no secret in an app a rep can install, so the proof
-  // has to be the verifier this app generated.
-  assert.match(clientAuth, /usePKCE: true/);
+  // RCH-10: the sign-in is inside the app, by the company's decision, so this client uses the
+  // direct grant and not Authorization Code with PKCE. The browser path is not merely unused —
+  // the standard flow is turned off on the client, so there is exactly one way in.
+  assert.match(clientAuth, /grant_type: 'password'/);
   assert.match(clientAuth, /offline_access/);
+  const seed = read('scripts/seed.mjs');
+  assert.match(seed, /directAccessGrantsEnabled: true/);
+  assert.match(seed, /standardFlowEnabled: false/);
+  assert.match(seed, /redirectUris: \[\]/);
+  // **The one rule that makes collecting a password here defensible: it is never stored.** The
+  // password is a parameter of `signIn` and reaches one request body. Nothing writes it, so no
+  // keystore key, no database column and no log line can ever hold it.
+  const authCode = code('apps/mobile/src/auth.ts');
+  assert.doesNotMatch(authCode, /setItemAsync\([^)]*password/i);
+  assert.doesNotMatch(authCode, /PASSWORD_KEY|rare\.password|storePassword/i);
+  const signInScreen = code('apps/mobile/app/sign-in.tsx');
+  assert.doesNotMatch(signInScreen, /SecureStore|AsyncStorage|setItemAsync/);
   // The refresh token lives in the operating system's keystore, which is the one real security
   // improvement that came with leaving the browser: in the page version it had to sit in
   // IndexedDB, where any script in the page could read it.
   assert.match(clientAuth, /expo-secure-store/);
   assert.match(clientAuth, /SecureStore\.setItemAsync\(REFRESH_KEY/);
   // Signing out reaches the server, so the token is dead and not merely forgotten.
-  assert.match(clientAuth, /revokeAsync/);
+  assert.match(clientAuth, /token_type_hint: 'refresh_token'/);
   // And it must not be able to throw away work the rep has not sent. Checked at the import lines
   // rather than in prose — a regex over the whole file matches the comment that explains the
   // rule, which is how this assertion was wrong the first time it was written. The module's own
@@ -819,6 +837,65 @@ test('RCH-8 lets a phone in on its own token, and never twice on the same work',
   // The app talks to one server, named at build time, and never carries a client secret.
   const config = code('apps/mobile/src/config.ts');
   assert.doesNotMatch(config, /secret|password|client_secret/i);
+});
+
+test('RCH-9 separates collecting from deciding, and stores no verdict about a shelf', async () => {
+  const permissions = read('packages/schema/permissions.mjs');
+  const { requiredPermissions } = await import('../packages/schema/permissions.mjs');
+
+  // The three acts exist, and each is grantable.
+  for (const code of ['reach.stock', 'reach.kyc_collect', 'reach.tag'])
+    assert.match(permissions, new RegExp(`'${code.replace('.', '\\.')}'`), code);
+
+  // **The whole point of the split.** Collecting a document is not deciding one, and tagging a
+  // shop is not editing every field master. If either of these is ever reversed, a rep ends up
+  // approving their own KYC upload or holding the master-data edit.
+  const trade = read('apps/api/src/reach-trade.controller.ts');
+  assert.match(trade, /mutate\(req, 'reach\.kyc_collect'/);
+  assert.match(trade, /mutate\(req, 'reach\.kyc',[\s\S]{0,400}?decide/);
+  const customers = read('apps/api/src/reach-customers.controller.ts');
+  assert.match(customers, /mutate\(req, 'reach\.tag'/);
+
+  // Deciding depends on collecting, which is what makes the move take nothing away from anyone
+  // who could already upload or tag.
+  assert.match(permissions, /'reach\.kyc': \['reach\.read', 'reach\.kyc_collect'\]/);
+  assert.match(permissions, /'reach\.manage': \['reach\.read', 'reach\.tag'\]/);
+  // The three new rights stand alone: a rep who audits a shelf is not thereby given every other
+  // rep's round. Read from the module, not with a regex over the file — the same key appears in
+  // `permissionScreens`, and a pattern over the whole source matches that instead.
+  for (const code of ['reach.stock', 'reach.kyc_collect', 'reach.tag'])
+    assert.equal(requiredPermissions[code], undefined, `${code} must not require anything`);
+
+  // Nothing about a shelf is stored as a judgement. A `gap`, `range_gap` or `out_of_stock`
+  // column would be a verdict written down, and it would outlive the price list that made it
+  // true — the rule this whole system is built on.
+  const migration = read('db/migrations/037_reach_stock.sql');
+  assert.doesNotMatch(ddl('db/migrations/037_reach_stock.sql'), /gap|out_of_stock|range/i);
+  // Written once, read afterwards. The application may not rewrite an audit.
+  assert.match(migration, /GRANT SELECT, INSERT ON stock_checks TO rare_app;/);
+  assert.match(migration, /GRANT SELECT, INSERT ON stock_check_items TO rare_app;/);
+  assert.doesNotMatch(migration, /GRANT[^;]*UPDATE[^;]*stock_check/);
+  assert.doesNotMatch(migration, /GRANT[^;]*DELETE[^;]*stock_check/);
+  // Row-level security, like every other tenant table.
+  for (const table of ['stock_checks', 'stock_check_items'])
+    assert.match(migration, new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`), table);
+
+  // Exactly-once for all three, by a reference the device minted, with the partial index that
+  // lets every web-written row keep an empty one.
+  for (const table of ['stock_checks', 'kyc_documents', 'customer_geo_log'])
+    assert.match(
+      migration,
+      new RegExp(`${table}\\(tenant_id, client_ref\\)\\s*\\n?\\s*WHERE client_ref <> ''`),
+      `${table} needs a partial unique index on its reference`,
+    );
+
+  // The shelf sheet the phone downloads carries no price. Holding `reach.stock` must never
+  // disclose what a shop pays, which is a different right.
+  const device = read('apps/api/src/reach-device.controller.ts');
+  assert.match(device, /may\('reach\.stock'\)/);
+  const shelfBlock = /const shelf = may\('reach\.stock'\)[\s\S]*?: \[\];/.exec(device);
+  assert.ok(shelfBlock, 'the shelf sheet should be built behind reach.stock');
+  assert.doesNotMatch(shelfBlock[0], /rate|gst/i);
 });
 
 test('production gateways and images retain baseline VAPT hardening', () => {
