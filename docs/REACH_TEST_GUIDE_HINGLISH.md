@@ -1631,6 +1631,11 @@ Beat me kisi dukaan par tap karein. Upar teen bade button:
 | **Call**     | phone ka dial pad, dukaan ke number par                              |
 | **History**  | is dukaan ka pichhla record — ye ek screen hai jisko network chahiye |
 
+> Demo ke chheyon dukaan ab number rakhte hain, taaki ye button dikhe. Ye number **jaan boojh
+> kar lag nahi sakte** (`+91 00000 0000x`) — demo data LIVE par bhi jaata hai, aur rep ka
+> "Call" kisi asli aadmi ko nahi lagna chahiye. Bharat me mobile 6–9 se shuru hote hain,
+> isliye sab-zero wala number kisi ko allot ho hi nahi sakta.
+
 Niche **"Why it is on today's round"** card:
 
 - `Stop 3 of 6` aur beat ka naam

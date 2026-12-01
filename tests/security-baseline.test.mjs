@@ -979,6 +979,25 @@ test('RCH-11 records a skipped shop as a fact, judges it nowhere, and adds no ne
 
   // A rep reads their own round. Reading anybody else's needs reach.read, which is the rule the
   // visit routes already follow and the one an outlet history must not quietly break.
+  // RCH-11. The demo shops carry a number so the outlet screen's Call button can be shown, and
+  // **none of them can be dialled.** Demo data is loaded onto live systems; a rep tapping Call
+  // on a plausible number would ring a real stranger. An Indian mobile number begins with 6, 7,
+  // 8 or 9, so a subscriber number of zeroes is one nobody can be allocated.
+  const seeder = read('scripts/demo-reach.mjs');
+  const shops = /const SHOPS = \[([\s\S]*?)\];/.exec(seeder);
+  assert.ok(shops, 'the demo shops should be a list this test can read');
+  const numbers = [...shops[1].matchAll(/'(\+[0-9 ]+)'/g)].map((m) => m[1]);
+  assert.equal(numbers.length, 6, 'every demo shop needs a number, or Call cannot be shown');
+  for (const number of numbers) {
+    const dialled = number.replace(/[^0-9+]/g, '');
+    assert.match(number, /^\+91 /, `${number} should be written as an Indian number`);
+    assert.doesNotMatch(
+      dialled,
+      /^\+91[6-9]/,
+      `${number} is in India's real mobile range — a rep tapping Call would ring a stranger`,
+    );
+  }
+
   const history = /@Get\('reach\/device\/customer\/:customerId\/history'\)[\s\S]*?\n  \}/.exec(
     read('apps/api/src/reach-device.controller.ts'),
   );

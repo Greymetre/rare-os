@@ -464,9 +464,15 @@ docker compose run --rm --no-deps seed node scripts/demo-reach.mjs \
 ```
 
 It makes: territory, rep grade, two work types, a field rep (with its login and headquarters
-town), a customer type, two questions at the door, six shops, a beat and its order, the beat
-assignment, a six-item price list, one KYC document, and an **approved** tour plan for this month
-**and next**.
+town), a customer type, **three** questions at the door — one of them the outcome chips of
+RCH-11 — six shops with coordinates **and numbers**, a beat and its order, the beat assignment, a
+six-item price list, one KYC document, and an **approved** tour plan for this month **and next**.
+
+The numbers exist so the outlet screen's Call button can be shown at all, and **none of them can
+be dialled**: demo data is loaded onto live systems, and a rep tapping Call on a plausible number
+would ring a real stranger. An Indian mobile number begins with 6, 7, 8 or 9, so a subscriber
+number of zeroes is one nobody can be allocated. `tests/security-baseline.test.mjs` fails if any
+of them ever drifts into the real range.
 
 - **Every row is prefixed `DM`**, so a company can find and remove all of it when real data
   arrives.

@@ -253,24 +253,31 @@ try {
   say('check-out questions', n);
 
   // ---------- The shops, and the round they sit on ----------
+  // RCH-11 added the number, because the outlet screen's Call button only appears for a shop
+  // that has one and the demo therefore could not show it at all.
+  //
+  // **These cannot be dialled, and that is the point.** Demo data is loaded onto live systems;
+  // a rep tapping Call on a plausible-looking number would ring a real stranger. An Indian
+  // mobile number begins with 6, 7, 8 or 9, so a subscriber number of zeroes is not a number
+  // anybody can be allocated and the call fails instead of connecting.
   const SHOPS = [
-    ['DM-S1', 'Sharma Store', 28.8955, 76.6066],
-    ['DM-S2', 'Verma Kirana', 28.8962, 76.6081],
-    ['DM-S3', 'Gupta Traders', 28.8971, 76.6049],
-    ['DM-S4', 'Singh Provision', 28.8948, 76.6094],
-    ['DM-S5', 'Mittal Mart', 28.8939, 76.6058],
-    ['DM-S6', 'Bansal Home Needs', 28.8984, 76.6072],
+    ['DM-S1', 'Sharma Store', 28.8955, 76.6066, '+91 00000 00001'],
+    ['DM-S2', 'Verma Kirana', 28.8962, 76.6081, '+91 00000 00002'],
+    ['DM-S3', 'Gupta Traders', 28.8971, 76.6049, '+91 00000 00003'],
+    ['DM-S4', 'Singh Provision', 28.8948, 76.6094, '+91 00000 00004'],
+    ['DM-S5', 'Mittal Mart', 28.8939, 76.6058, '+91 00000 00005'],
+    ['DM-S6', 'Bansal Home Needs', 28.8984, 76.6072, '+91 00000 00006'],
   ];
   n = 0;
-  for (const [code, name, lat, lon] of SHOPS)
+  for (const [code, name, lat, lon, phone] of SHOPS)
     n += (
       await db.query(
         // `geo_tagged_at` is not decoration: the table insists that a shop with coordinates
         // knows when they were put there, so a location can never look fresher than it is.
-        `INSERT INTO trade_customers(id,tenant_id,code,name,type_id,territory_id,town,
+        `INSERT INTO trade_customers(id,tenant_id,code,name,type_id,territory_id,town,phone,
             latitude,longitude,geo_source,geo_tagged_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'PIN',now()) ON CONFLICT DO NOTHING`,
-        [id('shop:' + code), t, code, name, id('type'), id('territory'), TOWN, lat, lon],
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PIN',now()) ON CONFLICT DO NOTHING`,
+        [id('shop:' + code), t, code, name, id('type'), id('territory'), TOWN, phone, lat, lon],
       )
     ).rowCount;
   say('shops', n);
