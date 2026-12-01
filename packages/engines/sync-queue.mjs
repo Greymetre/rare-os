@@ -171,6 +171,22 @@ export const OUTBOX_KINDS = [
     settled: ['ALREADY_CLOSED'],
   },
   {
+    // RCH-11. A shop on the round that was not called on. It depends on nothing — nothing
+    // happened at the counter, so there is no photo and no visit to wait for — and it carries a
+    // reference because a rep may legitimately skip the same shop twice in a month and only a
+    // device-minted reference can tell that from a retry on a bad line.
+    kind: 'visit.skip',
+    title: 'Shop skipped',
+    method: 'POST',
+    path: 'reach/visits/skip',
+    // Deliberately not a right of its own. Saying "this shop was closed" is part of recording
+    // the round, not a separate power, and every new right is another thing somebody has to
+    // grant by hand on a live system before a rep can do their job.
+    permission: 'reach.visit',
+    ref: true,
+    settled: [],
+  },
+  {
     kind: 'attendance.end',
     title: 'Day ended',
     method: 'POST',

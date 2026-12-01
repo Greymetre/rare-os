@@ -14,9 +14,18 @@ So the field app keeps its own `package.json` and its own `package-lock.json`, a
 `scripts/audit.mjs` audits that tree separately — same discipline, applied to the phone. Leaving
 the workspace does not mean leaving the gate: a missing lockfile there is a failure, not a pass.
 
-Both trees are clean. The one advisory this tree would otherwise carry
-(`GHSA-g3hv-75wg-m249`, a denial of service in `minimatch`, reached through
-`@expo/fingerprint`) is **fixed** by an override to `minimatch ^11.0.9` rather than excused.
+Both trees are clean. The two advisories this tree would otherwise carry are **fixed by
+overrides rather than excused**, which is what `ACCEPTED_FIELD_APP` exists not to be used for:
+
+| Advisory              | What it is                                                                                                            | Fix                  |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| `GHSA-g3hv-75wg-m249` | denial of service in `minimatch`, through `@expo/fingerprint`                                                         | `minimatch ^11.0.9`  |
+| `GHSA-ghv9-86vm-4v8m` | **critical** command injection in `cross-spawn` 7.0.x, through `@expo/spawn-async` and `@react-native/dev-middleware` | `cross-spawn ^7.1.2` |
+
+The second one appeared in the advisory database after RCH-10 shipped, with the tree unchanged —
+the dependency gate turned red on a commit that touched none of it. That is the gate doing its
+job, and it is why `docs/` says to re-measure rather than trust an advisory count written down
+last month.
 
 ## Running it
 
@@ -39,9 +48,11 @@ the development server prints, which `scripts/seed.mjs` arranges outside product
 | `packages/engines/field-payloads.mjs` | Exactly what each kind of work sends. Checked against the routes by `tests/field-payloads.test.mjs`.                  |
 | `src/sync.ts`                         | The hands. Reads the queue, asks the engine what may go, puts it on the wire, hands the answer back. Decides nothing. |
 | `src/db.ts`                           | SQLite: the outbox and the day. Never a token.                                                                        |
-| `src/auth.ts`                         | Keycloak, Authorization Code with PKCE. The refresh token lives in the OS keystore.                                   |
+| `src/auth.ts`                         | Keycloak, the direct access grant (RCH-10). The refresh token lives in the OS keystore; the password is never stored. |
 | `src/net.ts`                          | The few screens that genuinely need a network, and say so.                                                            |
 | `packages/engines/stock.mjs`          | **Every rule** about a shelf: the four answers, what is refused, what the counts mean. Pure, 11 tests.                |
+| `packages/engines/alerts.mjs`         | The inbox. Reads the day and the queue; **stores nothing**, so no alert can go stale. Pure, 13 tests.                 |
+| `packages/engines/words.mjs`          | One catalogue of the words a rep reads, English and Hindi. The other engines' label maps are views of it.             |
 | `app/`                                | The screens, by `expo-router`.                                                                                        |
 
 The app has **no write path of its own**: it calls the same routes the desk app does. Only two
@@ -69,6 +80,43 @@ and the call it belongs to — which is why `dependsOn` takes a list and `parent
 logged is the trap. It is read out of the answers every time, against the price list of the day,
 so dropping an item from the list makes yesterday's gap stop existing — which is the truth.
 
+## RCH-11: why the rep is at this counter
+
+RCH-8 to RCH-10 built the acts. Walking the client's 73-screen prototype against the build showed
+what was still missing, and it was not another act — it was **the reason**. A rep arrived at a name
+on a list with no answer to "why this shop, what am I meant to do here, what happened last time".
+
+| Screen             | What it answers                                                             |
+| ------------------ | --------------------------------------------------------------------------- |
+| `stop/[id].tsx`    | Navigate, Call, History, the plan's objective, the stop's place, the scheme |
+| `stop/skip.tsx`    | the shop was shut — with one of six reasons, and the rep's own location     |
+| `stop/history.tsx` | this counter before: the calls, and the times nobody got in                 |
+| `inbox.tsx`        | nine alerts, read from the day and the queue, stored nowhere                |
+
+Three things are worth knowing before changing any of it.
+
+**The distance is one function.** `fenceVerdict` is what the outlet screen shows before a check-in
+and what the server writes afterwards. They cannot disagree, because there is nothing to disagree
+with.
+
+**The inbox has no table and no route.** A stored alert outlives the thing that made it true, and
+then somebody has to write the code that deletes it. `alertsFrom` reads what the phone already
+holds, so an alert that has stopped being true has stopped existing. It also means the inbox works
+with no network, which a fetched one would not.
+
+**Today's round comes from the server, not from the outbox.** The outbox keeps settled work for
+seven days, so counting check-ins out of it made yesterday's call at a shop also on today's round
+read as today's. The day carries `visited` and `skipped`; the phone adds only what it still holds.
+
+## Hindi
+
+`Me → Language`. `packages/engines/words.mjs` holds every word the app **decides** by — the shelf
+answers, the skip reasons, the alerts, the actions — in both languages, and the other engines read
+it rather than keeping copies. The explanatory prose on the screens is still English, which that
+module says plainly; `missingIn('hi')` reports what is untranslated and counts company terminology
+apart from a genuine gap. The choice belongs to the rep: `clearDay` leaves settings alone, so
+signing out does not forget it.
+
 ## What is offline and what is not
 
 The day's work — start the day, photo, check in, order, collect, check out, end the day — is
@@ -87,4 +135,6 @@ tunnel is worse than being told to try again where there is signal.
 | The payload shapes, against the real routes        | `tests/field-payloads.test.mjs` — the dry run, milliseconds |
 | The shelf's rules                                  | `tests/stock.test.mjs` — 11 tests, no phone needed          |
 | The whole beat, offline then arriving exactly once | `tests/reach-device.spec.ts` — in the regression stack      |
+| The inbox, and that nothing in it can go stale     | `tests/alerts.test.mjs` — 13 tests, no phone needed         |
+| The words, and what is still untranslated          | `tests/words.test.mjs` — 8 tests                            |
 | The screens on a real handset                      | `docs/REACH_TEST_GUIDE_HINGLISH.md`                         |

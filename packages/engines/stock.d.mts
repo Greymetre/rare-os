@@ -1,5 +1,7 @@
 export declare const STOCK_STATES: readonly string[];
 export declare const STATE_LABELS: Record<string, string>;
+// RCH-11: the same answer, in the language the rep reads.
+export declare function stateLabel(state: string, lang?: string): string;
 export declare function isStockState(state: unknown): boolean;
 export declare function reviewAnswers(
   offered: readonly any[] | null | undefined,

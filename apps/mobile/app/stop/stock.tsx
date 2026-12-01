@@ -21,18 +21,18 @@ import {
   photo as photoPayload,
   stockCheck as stockPayload,
 } from '../../../../packages/engines/field-payloads.mjs';
-import { STATE_LABELS, STOCK_STATES } from '../../../../packages/engines/stock.mjs';
+import { stateLabel, STOCK_STATES } from '../../../../packages/engines/stock.mjs';
 import { takePhoto } from '../../src/device';
 import { useField } from '../../src/state';
 import { colour, space } from '../../src/theme';
 import { Big, Body, Card, Choice, Heading, Screen, Soft, Title } from '../../src/ui';
 
-const ANSWERS = STOCK_STATES.map((id: string) => ({ id, name: STATE_LABELS[id] }));
-
 export default function Shelf() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush, openVisitFor } = useField();
+  const { day, push, flush, openVisitFor, lang, words } = useField();
+  // RCH-11: the four answers in the rep's own language, from the one catalogue.
+  const ANSWERS = STOCK_STATES.map((id: string) => ({ id, name: stateLabel(id, lang) }));
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [shot, setShot] = useState<{ uri: string; name: string; contentType: string } | null>(null);
   const [busy, setBusy] = useState(false);

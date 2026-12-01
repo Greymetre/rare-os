@@ -39,7 +39,9 @@ export const VISIT_STATUSES: VisitStatus[];
 export function fenceVerdict(input: {
   customer: { latitude?: number | string | null; longitude?: number | string | null } | null;
   at: { latitude?: number | string | null; longitude?: number | string | null } | null;
-  radius: number | string;
+  // A shop whose type sets no radius, or a caller that has none to hand, leaves the fence
+  // unmeasurable rather than breached: the function reads a non-finite limit as "no fence".
+  radius: number | string | null | undefined;
 }): { distance_m: number | null; out_of_fence: boolean; known: boolean };
 
 export function duplicateOf(input: {
@@ -76,4 +78,38 @@ export function fieldDay(input: {
   planned: number;
   unplanned: number;
   open: any | null;
+};
+
+// RCH-11: the shop that was not called on.
+export type SkipReason =
+  | 'CLOSED'
+  | 'OWNER_ABSENT'
+  | 'NO_REQUIREMENT'
+  | 'REFUSED'
+  | 'UNREACHABLE'
+  | 'OTHER';
+
+export const SKIP_REASONS: readonly string[];
+// Keyed loosely, like `STATE_LABELS` in `stock.d.mts`: a screen walks `SKIP_REASONS` and looks
+// each one up, and a narrower key type makes that ordinary loop an error.
+export const SKIP_LABELS: Record<string, string>;
+// RCH-11: the same reason, in the language the rep reads.
+export function skipLabel(reason: string, lang?: string): string;
+export function isSkipReason(reason: unknown): boolean;
+
+export function reviewSkip(input?: { reason?: unknown; note?: string }): {
+  ok: boolean;
+  problems: { field: string; reason: string }[];
+};
+
+export function roundSummary(input?: {
+  stops?: { customer_id: string }[];
+  visits?: { customer_id: string }[];
+  skips?: { customer_id: string; reason?: string }[];
+}): {
+  planned: number;
+  done: number;
+  skipped: number;
+  untouched: number;
+  by_reason: Record<string, number>;
 };

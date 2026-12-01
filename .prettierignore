@@ -7,3 +7,7 @@ playwright-report
 package-lock.json
 # Expo generates these; they are gitignored and not ours to format.
 **/.expo
+# Written by `expo` the first time the mobile tree is typechecked. It is gitignored, so it is
+# absent in CI (where format:check runs first) and present on any machine that has built the app
+# — which made `npm run format:check` fail locally and pass in CI for the same commit.
+apps/mobile/expo-env.d.ts

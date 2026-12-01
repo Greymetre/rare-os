@@ -87,6 +87,9 @@ test('every kind that can be repeated into a second record carries a reference',
     'stock.check',
     'kyc.collect',
     'outlet.tag',
+    // RCH-11. A skip is a record, and a rep may legitimately skip the same shop twice in a
+    // month, so nothing in its content tells a retry from a second skip.
+    'visit.skip',
   ];
   for (const spec of OUTBOX_KINDS)
     assert.equal(spec.ref, needRef.includes(spec.kind), `${spec.kind} reference`);

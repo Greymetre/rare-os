@@ -24,6 +24,8 @@ export type CallableCustomer = {
   type_name: string;
   checkin_radius_m: number;
   min_visit_minutes: number;
+  // RCH-11: what a counter of this kind is supposed to see in a month.
+  visit_norm_per_month: number | null;
   kyc_before_order: boolean;
 };
 
@@ -157,13 +159,22 @@ export function repDay(
   unplanned: number;
   open: any | null;
   visits: Visit[];
+  skips: VisitSkip[];
   summary: DaySummary;
+  round: RoundSummary;
 }>;
 
 export function visitBoard(
   db: Db,
   input: { workDate: string; territoryId?: string | null },
-): Promise<{ date: string; reps: any[]; summary: DaySummary }>;
+): Promise<{
+  date: string;
+  reps: any[];
+  summary: DaySummary;
+  // RCH-11: the shops nobody got into, and why, across the whole board.
+  skips: VisitSkip[];
+  skips_by_reason: Record<string, number>;
+}>;
 
 export const VISIT_COLUMNS_CSV: string[];
 export function visitCsvRows(
@@ -175,3 +186,66 @@ export function visitCsvRows(
     to?: string | null;
   },
 ): Promise<Record<string, string | number>[]>;
+
+// ---------------------------------------------------------------------------
+// RCH-11: the shop that was not called on
+// ---------------------------------------------------------------------------
+
+export type VisitSkip = {
+  id: string;
+  customer_id: string;
+  rep_id: string;
+  skipped_on: string;
+  reason: string;
+  note: string;
+  distance_m: number | null;
+  out_of_fence: boolean;
+  client_ref: string;
+  created_at: string;
+  customer: string;
+  customer_name: string;
+  town: string;
+};
+
+export type RoundSummary = {
+  planned: number;
+  done: number;
+  skipped: number;
+  untouched: number;
+  by_reason: Record<string, number>;
+};
+
+export function skipStop(
+  db: Db,
+  tenantId: string,
+  input: {
+    id: string;
+    repId: string;
+    customer: CallableCustomer;
+    workDate: string;
+    reason: string;
+    note?: string;
+    at?: {
+      latitude?: number | null;
+      longitude?: number | null;
+      accuracy_m?: number | null;
+      source?: string;
+    };
+    clientRef?: string;
+  },
+): Promise<{
+  id: string;
+  reason: string;
+  distance_m: number | null;
+  out_of_fence: boolean;
+  known: boolean;
+}>;
+
+export function skipByClientRef(db: Db, clientRef: string): Promise<VisitSkip | null>;
+
+export function skipsFor(db: Db, input: { repId: string; workDate: string }): Promise<VisitSkip[]>;
+
+export function customerHistory(
+  db: Db,
+  input: { customerId: string; from: string; limit?: number },
+): Promise<{ visits: Visit[]; skips: VisitSkip[] }>;

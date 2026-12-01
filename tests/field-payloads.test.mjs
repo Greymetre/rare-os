@@ -18,6 +18,7 @@ import { OUTBOX_KINDS, kindOf, queueItem } from '../packages/engines/sync-queue.
 import { PAYLOAD_FOR } from '../packages/engines/field-payloads.mjs';
 import { FILE_PURPOSES } from '../packages/engines/file-bytes.mjs';
 import { STOCK_STATES } from '../packages/engines/stock.mjs';
+import { SKIP_REASONS } from '../packages/engines/visit.mjs';
 
 const CONTROLLERS = [
   'apps/api/src/reach-attendance.controller.ts',
@@ -140,6 +141,13 @@ const SAMPLE = {
       answers: { shelf_share: '20' },
       fix: { latitude: 1, longitude: 2, accuracy_m: 3 },
     }),
+  'visit.skip': () =>
+    PAYLOAD_FOR['visit.skip']({
+      customerId: 'c1',
+      reason: 'CLOSED',
+      note: 'shutter down, neighbour says back Monday',
+      fix: { latitude: 1, longitude: 2, accuracy_m: 3 },
+    }),
 };
 
 describe('RCH-8 the field app sends only fields its routes accept', () => {
@@ -251,6 +259,23 @@ describe('RCH-8 the field app sends only fields its routes accept', () => {
     assert.equal(tag.accuracy_m, 3);
     assert.equal(tag.source, 'DEVICE');
     assert.equal(SAMPLE['receipt.collect']().accuracy_m, undefined);
+  });
+
+  it('RCH-11 a skip names a reason from the engine, and waits for nothing', () => {
+    const skip = SAMPLE['visit.skip']();
+    assert.ok(
+      SKIP_REASONS.includes(skip.reason),
+      `${skip.reason} is not one of ${SKIP_REASONS.join(', ')}`,
+    );
+    // Nothing happened at this counter, so there is no photo and no visit to wait for. A
+    // dependency here would hold a skip behind work the rep never did.
+    assert.equal(kindOf('visit.skip').dependsOn, undefined);
+    assert.equal(skip.visit_id, undefined);
+    assert.equal(skip.file_id, undefined);
+    // The full fix, including accuracy: where a rep stood when they said the shop was closed is
+    // the only thing that makes the statement checkable.
+    assert.equal(skip.accuracy_m, 3);
+    assert.equal(skip.source, 'DEVICE');
   });
 
   it('the location source is one the server allows', () => {

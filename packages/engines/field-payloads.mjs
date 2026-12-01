@@ -152,6 +152,15 @@ export function tagOutlet({ customerId, fix, reason = '' } = {}) {
   return { customer_id: customerId, ...place(fix), source: SOURCE, reason };
 }
 
+// RCH-11. A shop that was on the round and was not called on. There is no `visit_id` and no
+// file: nothing happened at this counter, which is the whole point of the record. It carries the
+// full fix including accuracy, like a tag and unlike a receipt, because "the shop was closed"
+// said from the shop's own doorstep is a different statement from the same words said from the
+// depot — and the server works that out with the same `fenceVerdict` a check-in uses.
+export function visitSkip({ customerId, reason, note = '', fix } = {}) {
+  return { customer_id: customerId, reason, note, ...place(fix), source: SOURCE };
+}
+
 // One place that maps a kind to its builder, so the test can walk every kind and be sure none
 // was added to `OUTBOX_KINDS` without a shape and a check.
 export const PAYLOAD_FOR = {
@@ -165,4 +174,5 @@ export const PAYLOAD_FOR = {
   'kyc.collect': kycDocument,
   'outlet.tag': tagOutlet,
   'visit.checkout': checkOut,
+  'visit.skip': visitSkip,
 };

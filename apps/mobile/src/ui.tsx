@@ -281,3 +281,31 @@ export function Choice({
 export function Money({ value }: { value: number }) {
   return <Text style={text.body}>{'₹' + value.toLocaleString('en-IN')}</Text>;
 }
+
+// RCH-11: a row of figures, which is how the client's designs show a month at a glance — one
+// big number with a quiet word under it. Three fit across a phone; a fourth would shrink the
+// numbers below what is readable outdoors, which is the whole point of them.
+export function Tiles({ tiles }: { tiles: { value: string; label: string }[] }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: space.sm }}>
+      {tiles.map((tile) => (
+        <View
+          key={tile.label}
+          style={{
+            flex: 1,
+            gap: 2,
+            paddingVertical: space.sm,
+            paddingHorizontal: space.md,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colour.line,
+            backgroundColor: colour.paper,
+          }}
+        >
+          <Text style={{ fontSize: 22, fontWeight: '700', color: colour.ink }}>{tile.value}</Text>
+          <Text style={text.tiny}>{tile.label}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}

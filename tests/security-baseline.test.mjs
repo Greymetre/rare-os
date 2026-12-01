@@ -898,6 +898,95 @@ test('RCH-9 separates collecting from deciding, and stores no verdict about a sh
   assert.doesNotMatch(shelfBlock[0], /rate|gst/i);
 });
 
+test('RCH-11 records a skipped shop as a fact, judges it nowhere, and adds no new right', async () => {
+  const { SKIP_REASONS } = await import('../packages/engines/visit.mjs');
+  const migration = read('db/migrations/038_reach_skips.sql');
+  const sql = ddl('db/migrations/038_reach_skips.sql');
+
+  // The six reasons the engine offers are exactly the six the column accepts. If these ever
+  // drift, a rep is offered a choice the database refuses, and the refusal arrives as a blocked
+  // item at the end of the day.
+  const accepted = /reason text NOT NULL CHECK \(reason IN\s*\(([^)]*)\)\)/.exec(sql);
+  assert.ok(accepted, 'the reason column should constrain itself to a fixed set');
+  const inColumn = [...accepted[1].matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(
+    inColumn.slice().sort(),
+    SKIP_REASONS.slice().sort(),
+    'the skip reasons in the engine and in the column must be the same set',
+  );
+
+  // A skip is a record, not a decision. A status, an approval or a supersession column would
+  // make it one, and then a rep's statement about a closed shop would be something a manager
+  // edits rather than something a manager reads.
+  assert.doesNotMatch(sql, /\bstatus\b/i, 'a skip has no status');
+  assert.doesNotMatch(sql, /approved|rejected|decision|superseded/i, 'a skip is not decided');
+
+  // Written once, read afterwards, exactly like a visit. Nothing may rewrite what a rep said.
+  assert.match(migration, /GRANT SELECT, INSERT ON visit_skips TO rare_app;/);
+  assert.doesNotMatch(sql, /GRANT[^;]*UPDATE[^;]*visit_skips/);
+  assert.doesNotMatch(sql, /GRANT[^;]*DELETE[^;]*visit_skips/);
+  assert.match(migration, /ALTER TABLE visit_skips FORCE ROW LEVEL SECURITY/);
+
+  // Exactly-once, by the reference the device minted, with the partial index that leaves every
+  // row written from the desk with an empty one.
+  assert.match(
+    migration,
+    /visit_skips\(tenant_id, client_ref\)\s*\n?\s*WHERE client_ref <> ''/,
+    'a skip needs a partial unique index on its reference',
+  );
+
+  // **No new right.** Saying a shop was shut is part of recording the round. A right of its own
+  // would be one more thing to grant by hand on a live system before a rep could do a job they
+  // were already allowed to do, and the last three milestones each shipped with that debt.
+  assert.doesNotMatch(sql, /INSERT INTO permissions/i, '038 must introduce no permission');
+
+  const visits = read('apps/api/src/reach-visit.controller.ts');
+  const skipRoute = /@Post\('reach\/visits\/skip'\)[\s\S]*?\n  \}/.exec(visits);
+  assert.ok(skipRoute, 'the skip route should live with the rest of the visit routes');
+  const route = skipRoute[0];
+
+  // The rep is the signed-in login, never a field in the body, so nobody records a skip in
+  // somebody else's name. The same rule as a check-in.
+  assert.match(route, /mutate\(req, 'reach\.visit'/);
+  assert.doesNotMatch(route, /'rep_id'/, 'the skip route must not read a rep id from the body');
+
+  // A skip is never refused for being far from the shop, for the same reason a check-in is not:
+  // the distance is evidence, and refusing the record loses the only account of the day there
+  // is. The route measures and stores it; it must not fail on it.
+  assert.doesNotMatch(
+    route,
+    /out_of_fence[\s\S]{0,120}?fail\(/,
+    'being out of the fence must never refuse a skip',
+  );
+  // Measured where a check-in measures it — in the database layer, by the shared engine — so a
+  // skip and a visit can never disagree about the distance between the same two points.
+  const skipWrite = /export async function skipStop\([\s\S]*?\n\}/.exec(
+    read('packages/schema/visit-db.mjs'),
+  );
+  assert.ok(skipWrite, 'a skip should be written by its own function in the visit layer');
+  assert.match(
+    skipWrite[0],
+    /fenceVerdict\(\{ customer, at, radius: customer\.checkin_radius_m \}\)/,
+  );
+  // The only refusal in the whole route: a shop already called on today, because that is the one
+  // case where the two records would contradict each other.
+  const refusals = [...route.matchAll(/fail\(\s*\d+,\s*'([A-Z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(
+    refusals.sort(),
+    ['ALREADY_VISITED', 'RECORD_NOT_FOUND'],
+    `a skip should refuse only an unknown shop and one already visited, not ${refusals.join(', ')}`,
+  );
+
+  // A rep reads their own round. Reading anybody else's needs reach.read, which is the rule the
+  // visit routes already follow and the one an outlet history must not quietly break.
+  const history = /@Get\('reach\/device\/customer\/:customerId\/history'\)[\s\S]*?\n  \}/.exec(
+    read('apps/api/src/reach-device.controller.ts'),
+  );
+  assert.ok(history, "a shop's history should be served from the device controller");
+  assert.match(history[0], /access\(req, 'reach\.visit'\)/);
+  assert.match(history[0], /repForUser|this\.me\(/, 'a history is read as the signed-in rep');
+});
+
 test('production gateways and images retain baseline VAPT hardening', () => {
   const nginx = read('infra/docker/nginx.conf');
   for (const required of [

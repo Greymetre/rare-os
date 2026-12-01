@@ -11,6 +11,8 @@ import { useEffect, useState } from 'react';
 import { useApi } from './api-client';
 import { Modal } from './modal';
 import { useLocation } from './reach-attendance';
+// RCH-11: one list of reasons, shared by the phone, the column and this screen.
+import { SKIP_LABELS } from '../../../packages/engines/visit.mjs';
 
 const STATUS_LABEL: Record<string, string> = {
   OPEN: 'In the shop',
@@ -610,7 +612,25 @@ export function VisitBoard({ csrf, refreshKey }: { csrf: string; refreshKey: num
               <span className="tile-value">{data.summary.incomplete}</span>
               <span className="tile-label">Report unfinished</span>
             </div>
+            {/* RCH-11. Without this the board says "nine calls" and leaves a manager guessing
+                whether the other three stops were a festival or an easy afternoon. */}
+            <div className="tile">
+              <span className="tile-value">{data.skips.length}</span>
+              <span className="tile-label">Not called on</span>
+            </div>
           </div>
+
+          {/* Why shops were missed across the whole board. Forty "closed" in one territory is a
+              beat being walked on the wrong day, and that is a finding, not a tally. */}
+          {Object.keys(data.skips_by_reason ?? {}).length > 0 && (
+            <p className="hint">
+              {'Not called on: ' +
+                Object.entries(data.skips_by_reason)
+                  .sort((a: any, b: any) => b[1] - a[1])
+                  .map(([reason, count]) => `${SKIP_LABELS[reason] ?? reason} ${count}`)
+                  .join(' · ')}
+            </p>
+          )}
 
           {data.reps.length === 0 ? (
             <p role="status">Nobody has called on anyone yet today.</p>
@@ -624,6 +644,7 @@ export function VisitBoard({ csrf, refreshKey }: { csrf: string; refreshKey: num
                   <th>Average</th>
                   <th>Flagged</th>
                   <th>Unfinished</th>
+                  <th>Not called on</th>
                   <th>Shops</th>
                 </tr>
               </thead>
@@ -644,6 +665,17 @@ export function VisitBoard({ csrf, refreshKey }: { csrf: string; refreshKey: num
                       )}
                     </td>
                     <td>{r.summary.incomplete || '—'}</td>
+                    <td>
+                      {r.skips.length
+                        ? r.skips
+                            .map(
+                              (s: any) =>
+                                `${s.customer} (${SKIP_LABELS[s.reason] ?? s.reason})` +
+                                (s.note ? ` — ${s.note}` : ''),
+                            )
+                            .join(', ')
+                        : '—'}
+                    </td>
                     <td>{r.visits.map((v: any) => v.customer).join(', ')}</td>
                   </tr>
                 ))}

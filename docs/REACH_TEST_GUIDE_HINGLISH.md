@@ -1612,6 +1612,156 @@ jaata hai. Jo cheez company bechti hi nahi, uska gap nahi hota.
 
 ---
 
+## RCH-11 — rep ko pata chale ki is counter par kya karna hai
+
+RCH-8 se RCH-10 tak **kaam** bane: din shuru, check-in, order, shelf, document, tag, check-out.
+Client ke apne prototype (73 screens) se milan karne par jo baaki tha wo ek aur kaam nahi tha —
+**wajah** thi. Rep ek naam par pahunchta tha aur use ye pata nahi chalta tha ki "ye dukaan kyun,
+yahan karna kya hai, aur pichhli baar kya hua tha".
+
+**Koi naya right grant nahi karna hai.** Ye jaan boojh kar hai — skip `reach.visit` ke andar hai.
+
+### 1. Outlet screen — ab wo sab hai jo design maangta hai
+
+Beat me kisi dukaan par tap karein. Upar teen bade button:
+
+| Button       | Kya hota hai                                                         |
+| ------------ | -------------------------------------------------------------------- |
+| **Navigate** | phone ka apna map khulta hai, dukaan ke coordinates par              |
+| **Call**     | phone ka dial pad, dukaan ke number par                              |
+| **History**  | is dukaan ka pichhla record — ye ek screen hai jisko network chahiye |
+
+Niche **"Why it is on today's round"** card:
+
+- `Stop 3 of 6` aur beat ka naam
+- plan ne is din ke liye jo **objective** likha tha
+- "A Retailer (demo) is planned for 4 visits a month."
+
+Agar `reach.order` hai to **"Scheme to pitch"** bhi dikhega — sirf unhi items ki jo aaj ke price
+list me hain.
+
+### 2. Check-in se pehle doori dikhti hai
+
+Pehle doori check-in ke **baad** message me milti thi. Ab check-in card me pehle se:
+
+> `42 m from the shop's saved pin · your fix is accurate to 11 m. Inside the shop's own radius.`
+
+Teen haalat dekhne layak hain:
+
+| Haalat                       | Kya likha aayega                                                           |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| dukaan tag hai, fix mil gaya | metre me doori + accuracy + fence ke andar/bahar                           |
+| dukaan tag nahi hai          | "This shop has no location on file, so the distance will not be measured." |
+| phone fix nahi de raha       | "This phone could not find your location. The call is still recorded…"     |
+
+**Yahan koi check-in roka nahi jata.** Fence ke bahar bhi check-in hota hai, flag ke saath — wahi
+RCH-4 ka niyam.
+
+> Ye wahi `fenceVerdict` function hai jo server visit likhte waqt istemal karta hai. Isliye phone
+> jo dikhata hai aur server jo likhta hai, wo **alag ho hi nahi sakte**.
+
+### 3. Skip with a reason — ye bilkul naya hai
+
+Check-in button ke niche **"Skip with a reason"**. Daba kar dekhein:
+
+1. Chhe kaaran dikhenge: dukaan band thi / malik nahi mile / aaj zaroorat nahi / milne se mana /
+   pahunch nahi sake / kuch aur.
+2. **"Kuch aur" chun kar note khaali chhod dein** → save button band rahega, aur niche likha
+   aayega ki khaali "something else" kuch record nahi karta. **Yahi test karna zaroori hai.**
+3. Koi doosra kaaran chunein (note optional) → **"Record this shop as not called on"**.
+4. App beat par wapas aa jayegi. Us dukaan par wapas jaayein — card dikhega: _"Recorded as not
+   called on — Shop closed. You can still check in if you get in later."_
+5. Ab **check-in kar lein**. Visit skip ko haraa deta hai; kuch mitaya nahi jata, dono record
+   rehte hain, aur ginti me dukaan "ho gayi" padhi jati hai.
+
+**Offline bhi chalta hai** — queue me `Shop skipped` dikhega.
+
+Jo refuse hona chahiye:
+
+| Kya karein                             | Kya hona chahiye                             |
+| -------------------------------------- | -------------------------------------------- |
+| jis dukaan par check-in ho chuka, skip | screen hi keh degi "already checked in here" |
+| "kuch aur" bina note                   | save button band                             |
+
+### 4. Alerts inbox — **isme koi table nahi hai**
+
+Today screen par **Alerts** row. Khol kar dekhein. Jo dikh sakta hai:
+
+| Alert                             | Kab                                  | Kitna zaroori   |
+| --------------------------------- | ------------------------------------ | --------------- |
+| Your day has not been started     | round hai par din shuru nahi         | **abhi karein** |
+| A call is still open              | check-in hua, check-out nahi         | **abhi karein** |
+| Work on this phone was refused    | queue me koi item ruka hai           | **abhi karein** |
+| This month's plan is not approved | plan draft/nahi hai                  | theek kar lein  |
+| Shops with nothing recorded       | na visit, na koi kaaran              | theek kar lein  |
+| Shops owe money                   | aaj ki dukaanon par baaki            | theek kar lein  |
+| Work is waiting to be sent        | network **hai** aur queue bhari hai  | jaankari        |
+| Shops with no location on file    | dukaan tag nahi hai                  | jaankari        |
+| Your day is still running         | sab dukaan nipat gayi, din khula hai | jaankari        |
+
+**Sabse ahem test:** ek dukaan ko skip karein → "Shops with nothing recorded" ki ginti **ek kam**
+ho jayegi, apne aap, kuch mark-as-read kiye bina. Alert **mit nahi raha** — wo sach hona band ho
+gaya. Isi liye koi table nahi hai.
+
+**Airplane mode me bhi inbox chalta hai** — ye sab us din se padha jata hai jo phone ne pehle se
+utar liya hai. Haan, "Work is waiting to be sent" offline par **nahi** aayega, kyunki offline me
+queue bhari hona app ka apna waada poora karna hai, koi kharaabi nahi.
+
+### 5. Today par teen tiles
+
+Today screen par "This month so far": **plan adherence %**, **outlet strike %**, **days present**.
+Niche: "4 of 12 planned outlets, to 2026-12-01."
+
+Ye wahi hisaab hai jo manager ke screen par chalta hai (`adherenceFor`, `registerFor`) — phone
+dobara apna hisaab nahi lagata. Desk par `Reach → Field work → Tour plan` me adherence se milan
+kar ke dekh lein, dono barabar aane chahiye.
+
+### 6. Hindi
+
+**Me → Language → हिन्दी**. Jo badlega:
+
+- shelf ke chaar jawab: स्टॉक में है / कम है / खत्म है / रखते ही नहीं
+- skip ke chhe kaaran: दुकान बंद थी, मालिक नहीं मिले …
+- alerts ke sheershak aur unki ahmiyat
+- Me screen ke row, send/sign-out button
+
+Jo **ab bhi English rahega**: screen ki vyakhya karne wali lambi lines, aur do kampani ke apne
+shabd — "plan adherence" aur "outlet strike". Ye jaan boojh kar hai: client ke apne shabd client
+hi degi, main andaza nahi lagaunga.
+
+**Sign out kar ke wapas sign in karein — bhasha yaad rahegi.** Bhasha rep ki hai, session ki nahi.
+
+### 7. Desk par — skip kahan dikhega
+
+`Reach → Field work → Calls today`:
+
+- upar ek naya tile: **Not called on**
+- table me ek nayi column: dukaan ka code + kaaran + note
+- table ke upar ek line: `Not called on: Shop closed 2 · Owner not available 1`
+
+Wahi line manager ke liye asli khabar hai — ek hi town me chalis baar "shop closed" ka matlab hai
+ki beat galat din par chalayi jaa rahi hai.
+
+### Check-out ka "Outcome" — code nahi, setting hai
+
+Design me check-out par chaar chips hain (Order booked / No order, follow up / Collection only /
+Counter closed). Ye **naye code se nahi** aaye — check-out ka form RCH-4 se hi har customer type
+ke hisaab se badla jaa sakta hai. Seeder ab ek `select` question daal deta hai aur phone use chips
+ki tarah khud draw kar leta hai.
+
+`Reach → Field setup → Visit form` me jaa kar paanchva outcome jod dein — koi release nahi
+chahiye. Agar client ko iski **report** chahiye (alag column, dashboard par ginti), wo ek migration
+hai aur alag faisla.
+
+### Jo RCH-11 me nahi hai
+
+- **Ask RARE** aur **voice visit report (9 bhasha)** — AI layer ke faisle ka intezaar. `stored_files`
+  me audio ka purpose aur content type hi nahi hai, to dono uske baad ek migration bhi maangte hain.
+- **Survey, Market intel, Leads, Lead detail**, aur "Me & performance" ka performance hissa — plan
+  ke page 5 ke hisaab se scope me nahi.
+
+---
+
 ## Khaali company me Reach shuru karna — ek command
 
 Nayi company me Reach ke **das masters** khaali hote hain, aur wo ek doosre par nirbhar hain. Haath

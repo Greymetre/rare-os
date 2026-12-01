@@ -78,3 +78,9 @@ export declare function tagOutlet(input?: {
   fix?: Fix;
   reason?: string;
 }): Record<string, unknown>;
+export declare function visitSkip(input?: {
+  customerId?: string;
+  reason?: string;
+  note?: string;
+  fix?: Fix;
+}): Record<string, unknown>;

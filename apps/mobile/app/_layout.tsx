@@ -29,6 +29,12 @@ export default function RootLayout() {
           <Stack.Screen name="stop/kyc" options={{ title: 'Collect a document' }} />
           <Stack.Screen name="stop/tag" options={{ title: 'Where the shop is' }} />
           <Stack.Screen name="stop/close" options={{ title: 'Check out' }} />
+          {/* RCH-11. A screen whose header reads `stop/skip` is a screen that tells a rep
+              nothing; the three RCH-9 screens shipped that way once and it was the first thing
+              anybody noticed on a handset. */}
+          <Stack.Screen name="stop/skip" options={{ title: 'Not called on' }} />
+          <Stack.Screen name="stop/history" options={{ title: 'This shop before' }} />
+          <Stack.Screen name="inbox" options={{ title: 'Alerts' }} />
           <Stack.Screen name="month" options={{ title: 'My month' }} />
           <Stack.Screen name="leave" options={{ title: 'Leave' }} />
           <Stack.Screen name="regularise" options={{ title: 'Fix a punch' }} />

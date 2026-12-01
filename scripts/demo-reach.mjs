@@ -213,17 +213,33 @@ try {
     ).rowCount,
   );
 
-  // Two questions at the door, so a check-out has something to ask.
+  // Three questions at the door, so a check-out has something to ask.
+  //
+  // RCH-11: the first of them is the client's "Outcome" chip row from `RepCheckout.html`, and it
+  // is here rather than in a migration on purpose. The check-out form is configurable per kind
+  // of shop — `visit_form_fields` and `visit_form_rules` are the same matrix the customer form
+  // uses — so a fixed set of outcome buttons needs no column, no route and no code: it is a
+  // `select` with four options, and the phone draws it as chips because that is what `Choice`
+  // does with a select. A company that wants five outcomes changes a master, not a release.
   n = 0;
-  for (const [key, label, input, order] of [
-    ['dm_shelf_share', 'Shelf share %', 'number', 1],
-    ['dm_stock_out', 'Stock out today', 'text', 2],
+  for (const [key, label, input, order, options] of [
+    [
+      'dm_outcome',
+      'How did the call go',
+      'select',
+      1,
+      // `choicesOf` splits on a pipe, which is why this is not a comma: an outcome such as
+      // "No order, follow up" has a comma in it and would otherwise become two choices.
+      'Order booked|No order, follow up|Collection only|Counter closed',
+    ],
+    ['dm_shelf_share', 'Shelf share %', 'number', 2, ''],
+    ['dm_stock_out', 'Stock out today', 'text', 3, ''],
   ]) {
     n += (
       await db.query(
-        `INSERT INTO visit_form_fields(id,tenant_id,field_key,name,input,section,display_order)
-         VALUES($1,$2,$3,$4,$5,'At the counter',$6) ON CONFLICT DO NOTHING`,
-        [id('vfield:' + key), t, key, label, input, order],
+        `INSERT INTO visit_form_fields(id,tenant_id,field_key,name,input,section,display_order,options)
+         VALUES($1,$2,$3,$4,$5,'At the counter',$6,$7) ON CONFLICT DO NOTHING`,
+        [id('vfield:' + key), t, key, label, input, order, options],
       )
     ).rowCount;
     n += (

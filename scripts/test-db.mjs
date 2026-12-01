@@ -89,6 +89,21 @@ try {
     (e) => e.code === '42501',
   );
   await db.query('ROLLBACK TO SAVEPOINT deniedrole');
+  // RCH-11. A skipped shop is a record of what a rep said, superseded by a later record and
+  // never rewritten — the same rule as a visit. The grant in migration 038 is SELECT and INSERT
+  // only, and this is that grant being what it claims to be rather than what it says.
+  for (const [label, query] of [
+    ['update', "UPDATE visit_skips SET reason='OTHER'"],
+    ['delete', 'DELETE FROM visit_skips'],
+  ]) {
+    await db.query('SAVEPOINT skipimmutable');
+    await assert.rejects(
+      () => db.query(query),
+      (e) => e.code === '42501',
+      `the application can ${label} a recorded skip`,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT skipimmutable');
+  }
   // Removing a user removes the login behind it, but one login can serve several companies and
   // row-level security hides the others. Only this function looks across them, and all it gives
   // back is a count.

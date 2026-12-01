@@ -337,7 +337,32 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     // ---------- The days behind the claim ----------
     // Three dates in the current claim period: one worked out of headquarters, one on approved
     // leave, one worked at headquarters.
-    const period = (await okRep('reach/expense/my-claim')).period;
+    // This fixture needs **three dates inside one claim period that are all in the past**: one
+    // worked away from headquarters, one on approved leave, one at home. It used to take the
+    // first three days of the current period, which is wrong on the first and second of a month
+    // — the second and third of the month are then still to come, and the API rightly refuses an
+    // expense dated in the future. It failed on 1 December with nothing in the build changed.
+    //
+    // So the period is chosen rather than assumed: the current one once three of its days have
+    // passed, and otherwise the month before, every day of which is behind us. `my-claim` takes
+    // a date and derives the period from it, which is what makes this a fixture fix and not a
+    // change to any rule.
+    const opening = await okRep('reach/expense/my-claim');
+    const dayOfMonth = Number(String(opening.today).slice(8, 10));
+    // The date whose claim period this fixture works in: today once three of the month's days
+    // have passed, and otherwise the last day of the month before.
+    const claimDate =
+      dayOfMonth >= 3
+        ? String(opening.today)
+        : new Date(Date.parse(String(opening.today).slice(0, 8) + '01T00:00:00Z') - 86400000)
+            .toISOString()
+            .slice(0, 10);
+    // **Every** read of the claim has to name that date, not just the first. Reading `my-claim`
+    // bare asks for the period containing today, which on the first of a month is a different,
+    // empty claim — and then `priced` is null and the failure points at the assertion rather
+    // than at the question that was asked.
+    const myClaim = () => okRep('reach/expense/my-claim?date=' + claimDate);
+    const period = (await myClaim()).period;
     const day = (offset: number) =>
       new Date(Date.parse(period.from + 'T00:00:00Z') + offset * 86400000)
         .toISOString()
@@ -470,7 +495,7 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     // The money is still there. A real expense is not hidden behind a missing piece of paper.
     expect(phone.allowed).toBe(320);
 
-    let mine = await okRep('reach/expense/my-claim');
+    let mine = await myClaim();
     expect(mine.priced.blocked).toBe(1);
     await rejectedRep(
       'reach/expense/my-claim/submit',
@@ -490,7 +515,7 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     });
 
     // A line typed by mistake comes off, and its record is kept.
-    mine = await okRep('reach/expense/my-claim');
+    mine = await myClaim();
     const strayLine = mine.priced.lines.find((l: any) => l.id === noRate.id);
     await okRep(`reach/expense/lines/${noRate.id}/remove`, 'PATCH', {
       reason: 'Wrong vehicle',
@@ -500,7 +525,7 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       'Wrong vehicle',
     );
 
-    mine = await okRep('reach/expense/my-claim');
+    mine = await myClaim();
     expect(mine.priced.blocked).toBe(0);
     // Asked for: 400 away + 400 on leave + 400 at home + 6000 lodging + 147 road + 180 phone.
     expect(mine.priced.claimed).toBe(7527);

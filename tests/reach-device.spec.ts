@@ -56,7 +56,10 @@ import {
   receipt,
   stockCheck,
   tagOutlet,
+  visitSkip,
 } from '../packages/engines/field-payloads.mjs';
+import { SKIP_LABELS } from '../packages/engines/visit.mjs';
+import { alertsFrom } from '../packages/engines/alerts.mjs';
 
 const env = loadTestEnvironment();
 const sql = (query: string) =>
@@ -351,6 +354,7 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
     expect(dayPayload.permissions).toContain('order.place');
     const itemId = dayPayload.prices[0].item_id;
     const shopOne = dayPayload.stops[0].customer_id;
+    const shopTwo = dayPayload.stops[1].customer_id;
 
     // ---------- RCH-9: what the phone needs for the three new acts ----------
     //
@@ -371,6 +375,35 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
     const GSTIN = '27AAAAA0000A1Z5';
     for (const kind of ['stock.check', 'kyc.collect', 'outlet.tag'])
       expect(dayPayload.permissions, `the phone is told it may ${kind}`).toContain(kind);
+
+    // ---------- RCH-11: what the outlet screen and the inbox need ----------
+    //
+    // Four columns and three keys, each answering a question the client's own designs ask and the
+    // first build could not. They are asserted here rather than trusted because every one of them
+    // is read on a screen a rep uses standing at a counter with no signal: if the day stops
+    // carrying them, the screen has nothing to fall back on.
+    expect(dayPayload.permissions, 'the phone is told it may skip a shop').toContain('visit.skip');
+    for (const key of ['phone', 'objective', 'visit_norm_per_month'])
+      expect(
+        Object.keys(dayPayload.stops[0]),
+        `the outlet screen needs ${key} and the day does not carry it`,
+      ).toContain(key);
+    // The plan behind the round, so the phone can tell "no shops today" from "nobody approved
+    // your month" — the same empty screen with two different answers.
+    expect(dayPayload.plan?.status, 'the approved plan is not reported').toBe('APPROVED');
+    // The month's three figures, worked out by the same functions the desk app reads.
+    expect(dayPayload.standing, 'the month tiles are missing').toBeTruthy();
+    expect(dayPayload.standing.month).toBe(today.slice(0, 7));
+    expect(typeof dayPayload.standing.days_present).toBe('number');
+    // Nothing has happened today yet, so both lists are empty and the inbox says the day has
+    // not been started. This is the engine the phone itself runs, on the payload it was handed.
+    expect(dayPayload.visited).toEqual([]);
+    expect(dayPayload.skipped).toEqual([]);
+    const opening = alertsFrom({ day: dayPayload, queue: { waiting: 0, blocked: 0 } });
+    expect(
+      opening.map((a: any) => a.code),
+      `the inbox opened with: ${opening.map((a: any) => a.code).join(', ')}`,
+    ).toContain('DAY_NOT_STARTED');
 
     // ---------- A whole beat, with no network at all ----------
     //
@@ -400,6 +433,19 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
     };
 
     const fix = { latitude: 28.8955, longitude: 76.6066, accuracy_m: 12 };
+
+    // RCH-11. The shops are created without coordinates, so nothing in this fixture had a pin to
+    // measure a distance against — an untagged shop leaves the distance unknown, which is the
+    // documented rule and is covered by `tests/visit.test.mjs`. What that rule cannot show is
+    // that the **route** measures when it can, so the second shop is given a pin here, at exactly
+    // the coordinates the rep will report from. The distance is then deterministically nil and
+    // inside any radius, which is what makes the assertion below mean something.
+    //
+    // `geo_tagged_at` is set with it because `trade_customers` insists a shop with coordinates
+    // also records when they were taken — the same CHECK that caught the demo seeder.
+    sql(`UPDATE trade_customers SET latitude=${fix.latitude}, longitude=${fix.longitude},
+           geo_source='PIN', geo_tagged_at=now()
+         WHERE tenant_id='${tenantId}' AND id='${shopTwo}'`);
     add(
       'attendance.start',
       dayStart({ workTypeId: dayPayload.work_types[0].id, fix }),
@@ -460,10 +506,24 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
       checkOut({ visitId: arrival.localId, version: 1, answers: {}, fix }),
       'Check-out',
     );
+    // RCH-11: the second shop on the round was shut. It waits for nothing — nothing happened at
+    // that counter, which is the whole content of the record — and it carries the full fix,
+    // because "the shop was closed" said from the doorstep and the same words said from the
+    // depot are different statements.
+    add(
+      'visit.skip',
+      visitSkip({
+        customerId: shopTwo,
+        reason: 'CLOSED',
+        note: 'shutter down, neighbour says back Monday',
+        fix,
+      }),
+      'Second shop not called on',
+    );
     add('attendance.end', dayEnd({ fix, version: 1 }), 'Day ended');
 
-    // Eleven pieces of work, none of them sent, and the queue says so in the words a rep reads.
-    expect(queueSummary(queue).queued).toBe(11);
+    // Twelve pieces of work, none of them sent, and the queue says so in the words a rep reads.
+    expect(queueSummary(queue).queued).toBe(12);
     expect(queueSummary(queue).sent).toBe(0);
     expect(queueSummary(queue).blocked).toBe(0);
 
@@ -474,7 +534,7 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
     // earlier build advance one step per pass and then sit, with nothing blocked and no error.
     const reopened = JSON.parse(JSON.stringify(queue));
     expect(reopened).toEqual(queue);
-    expect(reopened.filter((i: any) => i.state === 'QUEUED').length).toBe(11);
+    expect(reopened.filter((i: any) => i.state === 'QUEUED').length).toBe(12);
 
     // ---------- The network comes back ----------
     //
@@ -536,7 +596,7 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
       .map((i: any) => `${i.kind}: ${i.lastCode} ${i.lastError}`);
     // Say why, in the message. "5 waiting" sends you back to containers that are already gone.
     expect(stopped, `the queue stopped on: ${stopped.join(' | ')}`).toEqual([]);
-    expect(queueSummary(drained).sent, `what went up: ${sent.join(', ')}`).toBe(11);
+    expect(queueSummary(drained).sent, `what went up: ${sent.join(', ')}`).toBe(12);
     expect(queueSummary(drained).queued).toBe(0);
 
     // ---------- It all arrived, and the links held ----------
@@ -624,6 +684,92 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
       'the tag did not arrive',
     ).toBe('1');
 
+    // ---------- RCH-11: the shop that was not called on ----------
+    //
+    // The hole in the round now has a name. Three things are checked, and each one is a rule the
+    // migration and the route were written for rather than a column being echoed back.
+    const skipId = sql(
+      `SELECT id FROM visit_skips WHERE tenant_id='${tenantId}' AND customer_id='${shopTwo}'`,
+    );
+    expect(skipId, 'the skip did not arrive').toMatch(/^[0-9a-f-]{36}$/);
+    expect(
+      sql(`SELECT reason FROM visit_skips WHERE tenant_id='${tenantId}' AND id='${skipId}'`),
+    ).toBe('CLOSED');
+    // Where the rep stood is recorded, which is the only thing that makes "the shop was closed"
+    // checkable later.
+    expect(
+      sql(
+        `SELECT latitude IS NOT NULL AND source = 'DEVICE' FROM visit_skips
+           WHERE tenant_id='${tenantId}' AND id='${skipId}'`,
+      ),
+      'the skip did not record where it was taken',
+    ).toBe('t');
+    // And the distance was measured by the same engine a check-in uses. The rep reported from
+    // the shop's own pin, so it is nil and inside the fence — what matters is that it was
+    // measured at all, because an unmeasured skip is an unverifiable one.
+    expect(
+      sql(
+        `SELECT distance_m = 0 AND out_of_fence = false FROM visit_skips
+           WHERE tenant_id='${tenantId}' AND id='${skipId}'`,
+      ),
+      'the skip was stored without a measured distance',
+    ).toBe('t');
+    // The rep is the signed-in login, never a field in the body.
+    expect(
+      sql(`SELECT rep_id FROM visit_skips WHERE tenant_id='${tenantId}' AND id='${skipId}'`),
+    ).toBe(repId);
+
+    // A shop that was called on cannot also be recorded as missed. This is the only refusal the
+    // route has, and it exists because the two records would otherwise contradict each other.
+    const contradiction = await asPhone('reach/visits/skip', 'POST', {
+      customer_id: shopOne,
+      reason: 'CLOSED',
+      note: '',
+      client_ref: randomUUID(),
+      latitude: fix.latitude,
+      longitude: fix.longitude,
+      accuracy_m: fix.accuracy_m,
+      source: 'DEVICE',
+    });
+    expect(contradiction.status(), 'a visited shop was accepted as missed').toBe(409);
+    // Read the same way the drain loop above reads a refusal: this API wraps an error, so the
+    // code is under `error`, and a bare `body.code` is quietly `undefined` rather than wrong.
+    const refusal = await contradiction.json();
+    expect(refusal?.code ?? refusal?.error?.code).toBe('ALREADY_VISITED');
+
+    // "Something else" with nothing after it records that a shop was missed and nothing about
+    // why, so the engine refuses it and the route says so in words.
+    const bare = await asPhone('reach/visits/skip', 'POST', {
+      customer_id: shopTwo,
+      reason: 'OTHER',
+      note: '',
+      client_ref: randomUUID(),
+    });
+    expect(bare.status(), 'an unexplained "something else" was accepted').toBe(400);
+
+    // A reason outside the set is named, not quietly filed as OTHER.
+    const nonsense = await asPhone('reach/visits/skip', 'POST', {
+      customer_id: shopTwo,
+      reason: 'SHUTTERED',
+      note: '',
+      client_ref: randomUUID(),
+    });
+    expect(nonsense.status()).toBe(400);
+    expect(await nonsense.text()).toContain(SKIP_LABELS.CLOSED);
+
+    // ---------- RCH-11: the shop's own history, as the outlet screen reads it ----------
+    const history = await asPhone(`reach/device/customer/${shopTwo}/history`);
+    expect(history.ok(), `the history did not load: ${await history.text()}`).toBe(true);
+    const past = await history.json();
+    expect(past.customer.id).toBe(shopTwo);
+    expect(past.skips.length, 'the shop that was shut has no record of it').toBe(1);
+    expect(past.skips[0].reason).toBe('CLOSED');
+    expect(past.visits.length, 'nobody has called on the second shop').toBe(0);
+    // The shop that was called on reads the other way round.
+    const visitedHistory = await (await asPhone(`reach/device/customer/${shopOne}/history`)).json();
+    expect(visitedHistory.visits.length).toBeGreaterThan(0);
+    expect(visitedHistory.skips.length).toBe(0);
+
     // ---------- Sending the same work twice is free ----------
     //
     // This is the keystone. A retry is only safe if the server recognises a repeat, so the
@@ -696,6 +842,15 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
       'the same tag arrived twice — and a second one would have been refused as RETAG_PENDING, ' +
         'which is why the reference is read before that rule',
     ).toBe('1');
+    // RCH-11. The table deliberately allows a rep to record the same shop twice in a day — at
+    // eleven and again at four, both true — so nothing in the content tells a retry from a
+    // second attempt. Only the reference does, and this is it working.
+    expect(
+      sql(
+        `SELECT count(*) FROM visit_skips WHERE tenant_id='${tenantId}' AND customer_id='${shopTwo}'`,
+      ),
+      'the same skip arrived twice',
+    ).toBe('1');
 
     // ---------- RCH-9: and a manager can read it on the desk ----------
     //
@@ -716,6 +871,16 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
     await expect(page.getByText('Range gaps', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Every answer' })).toBeVisible();
     await page.getByRole('button', { name: /close/i }).first().click();
+
+    // ---------- RCH-11: and the hole in the round is on the desk too ----------
+    //
+    // A skip that nobody at the desk can see is a record written for nothing. The board is where
+    // a manager asks "how did each rep's day go", so that is where it has to appear — in words,
+    // with the shop named.
+    await openScreen(page, 'Calls today');
+    await expect(page.getByRole('heading', { name: 'Calls today' })).toBeVisible();
+    await expect(page.getByText('Not called on', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(new RegExp(SKIP_LABELS.CLOSED, 'i')).first()).toBeVisible();
 
     // ---------- The phone says what it is still carrying ----------
     const beat = await asPhone('reach/device/heartbeat', 'POST', {
@@ -809,6 +974,11 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
 
     const shopList = `SELECT id FROM trade_customers WHERE tenant_id='${tenantId}' AND code LIKE '${p}%'`;
     const repList = `SELECT id FROM field_reps WHERE tenant_id='${tenantId}' AND code LIKE '${p}%'`;
+    // RCH-11. visit_skips carries a foreign key to trade_customers, so leaving it out of the
+    // list below does not fail where it is missing: it fails further down, where the delete of
+    // trade_customers aborts the whole block and leaves this spec's masters behind in the shared
+    // company. The next spec then reads a fully set-up tenant and fails for no visible reason.
+    // Any spec that records a skip has to remove it here.
     tidy("remove the day's work", () =>
       sql(`
         DELETE FROM trade_order_lines WHERE tenant_id='${tenantId}' AND order_id IN (SELECT id FROM trade_orders WHERE customer_id IN (${shopList}));
@@ -819,6 +989,7 @@ test('RCH-8 and RCH-9 the field app: a whole beat built with no network, reopene
         DELETE FROM kyc_documents WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM customer_geo_log WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM visits WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
+        DELETE FROM visit_skips WHERE tenant_id='${tenantId}' AND customer_id IN (${shopList});
         DELETE FROM device_syncs WHERE tenant_id='${tenantId}' AND rep_id IN (${repList});
         DELETE FROM attendance_days WHERE tenant_id='${tenantId}' AND rep_id IN (${repList});
         DELETE FROM tour_plan_days WHERE tenant_id='${tenantId}' AND plan_id IN (SELECT id FROM tour_plans WHERE rep_id IN (${repList}));

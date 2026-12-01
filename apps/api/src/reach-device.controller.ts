@@ -16,20 +16,37 @@
 // **A way to say what it is still carrying.** Not the work itself: counts. When a rep says "I
 // did all that and it never arrived", somebody needs to be able to answer from evidence —
 // whether the phone ever reached us, when, and what it still had.
-import { Controller, Get, Post, Req } from '@nestjs/common';
+import { Controller, Get, Param, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import crypto from 'node:crypto';
 import { access, fail, scoped } from './core.js';
-import { body, mutate, text } from './access.controller.js';
+import { body, id, mutate, text } from './access.controller.js';
 import { bootstrapFor, devicesSeen, recordHeartbeat } from '../../../packages/schema/device-db.mjs';
-import { kycRequired, outstandingFor, tradeSettings } from '../../../packages/schema/trade-db.mjs';
-import { visitFormFor, visitSettings } from '../../../packages/schema/visit-db.mjs';
+import {
+  kycRequired,
+  outstandingFor,
+  schemesFor,
+  tradeSettings,
+} from '../../../packages/schema/trade-db.mjs';
+import { adherenceFor, findPlan, planSettings } from '../../../packages/schema/tour-db.mjs';
+import { monthSpan } from '../../../packages/engines/tour-plan.mjs';
+import {
+  callableCustomer,
+  customerHistory,
+  visitFormFor,
+  visitSettings,
+} from '../../../packages/schema/visit-db.mjs';
 import {
   attendanceSettings,
+  registerFor,
   repForUser,
   todayFor,
 } from '../../../packages/schema/attendance-db.mjs';
 import { OUTBOX_KINDS } from '../../../packages/engines/sync-queue.mjs';
+
+// How far back a shop's history reaches on the phone. A rep wants "when was I last here and
+// what happened", not an audit trail; a quarter covers the longest visit norm there is.
+const HISTORY_DAYS = 90;
 
 @Controller('api')
 export class ReachDeviceController {
@@ -98,10 +115,62 @@ export class ReachDeviceController {
         }
       }
 
+      // RCH-11. The scheme a rep can mention at the counter. The client's outlet screen calls it
+      // "Scheme to pitch", and it is behind `reach.order` for the same reason the price list is:
+      // a scheme is a discount, and what a shop can be offered is not something a rep who may
+      // only audit shelves should be told.
+      //
+      // Only the schemes on items this round's price lists actually carry. A company with four
+      // hundred live schemes should not send three hundred and ninety of them to a phone that
+      // will visit one kind of shop.
+      let schemes: unknown[] = [];
+      if (may('reach.order')) {
+        const onOffer = new Set(loaded!.prices.map((p: any) => String(p.item_id)));
+        schemes = (await schemesFor(db, on)).filter((s: any) => onOffer.has(String(s.item_id)));
+      }
+
+      // RCH-11. Where the rep stands this month: the three figures the client's Today screen
+      // draws as tiles. Not recomputed here — `adherenceFor` and `registerFor` are the same
+      // functions the desk app reads, so the phone cannot disagree with the manager's screen
+      // about the same rep's month. They are a month-to-date reading taken when the day was
+      // fetched, which is what the screen says.
+      let standing: Record<string, unknown> | null = null;
+      const month = on.slice(0, 7);
+      const span = monthSpan(month);
+      if (may('reach.visit') && span) {
+        const plan = await planSettings(db);
+        const [adherence, register] = await Promise.all([
+          adherenceFor(db, { repId: rep!.id, from: span.from, to: on }, plan),
+          registerFor(db, { repId: rep!.id, from: span.from, to: on }, attendance),
+        ]);
+        const totals = (register?.totals ?? {}) as Record<string, number>;
+        standing = {
+          month,
+          to: on,
+          // Of the days that counted, how many were walked as planned.
+          adherence_pct: adherence?.score ?? null,
+          // Of the outlets the plan promised, how many were actually called on. This is the
+          // design's "outlet strike".
+          coverage_pct: adherence?.coverage ?? null,
+          planned_outlets: adherence?.plannedOutlets ?? 0,
+          visited_outlets: adherence?.visitedOutlets ?? 0,
+          // A present day and a late day are both days the rep came to work.
+          days_present: (totals.PRESENT ?? 0) + (totals.LATE ?? 0),
+        };
+      }
+
+      // RCH-11. Whether there is an approved month behind today's round at all. Without this the
+      // phone cannot tell "no shops today" from "nobody approved your plan", and those are the
+      // same empty screen with two completely different answers for the rep.
+      const plan = span ? await findPlan(db, { repId: rep!.id, month }) : null;
+
       return {
         ...loaded,
         prices: may('reach.order') ? loaded!.prices : [],
         shelf,
+        schemes,
+        standing,
+        plan: plan ? { month, status: plan.status, version: plan.version } : null,
         kyc,
         forms,
         visit_settings: visits,
@@ -111,6 +180,62 @@ export class ReachDeviceController {
         permissions: OUTBOX_KINDS.filter((k) => may(k.permission)).map((k) => k.kind),
         // The server's clock, so a phone with a wrong date does not file a day against yesterday.
         server_date: on,
+      };
+    });
+  }
+
+  // ---------- RCH-11: one shop's own history ----------
+  //
+  // The client's outlet screen has a History button, and this is behind it. It is a route of its
+  // own rather than part of the day for one reason: the day has to be small enough to arrive on
+  // a weak line, and twelve shops' histories is twelve times the payload for something a rep
+  // opens at perhaps one shop in ten.
+  //
+  // It is read as the signed-in rep and bounded two ways — a window of days and a row limit —
+  // because a shop with four years of calls is not an answer on a handset.
+  @Get('reach/device/customer/:customerId/history') async history(
+    @Req() req: Request,
+    @Param('customerId') customerId: string,
+  ) {
+    id(customerId);
+    // `reach.visit` and not `reach.read`: this is a rep looking up the counter they are standing
+    // in front of, which is part of calling on it. Reading other reps' rounds is a different
+    // right and this route never offers it — there is no rep parameter to pass.
+    const actor = await access(req, 'reach.visit');
+    return scoped(actor.tenant_id, async (db) => {
+      const rep = await repForUser(db, actor.id);
+      if (!rep)
+        fail(
+          403,
+          'NOT_A_FIELD_REP',
+          'This login is not linked to a field rep, so it cannot look up a shop.',
+        );
+      const customer = await callableCustomer(db, customerId);
+      if (!customer) fail(404, 'RECORD_NOT_FOUND', 'That customer was not found.');
+
+      const settings = await visitSettings(db);
+      const today = await todayFor(db, settings);
+      const days = HISTORY_DAYS;
+      const from = new Date(Date.parse(today + 'T00:00:00Z') - days * 86400000)
+        .toISOString()
+        .slice(0, 10);
+
+      const { visits, skips } = await customerHistory(db, { customerId, from, limit: 30 });
+      return {
+        customer: {
+          id: customer!.id,
+          code: customer!.code,
+          name: customer!.name,
+          town: customer!.town,
+          type: customer!.type,
+          // What a shop of this kind is supposed to see in a month, which is what makes a count
+          // of visits mean anything. Calculated nowhere: it is the type's own norm.
+          visit_norm_per_month: customer!.visit_norm_per_month ?? null,
+        },
+        from,
+        days,
+        visits,
+        skips,
       };
     });
   }

@@ -16,11 +16,12 @@ import {
 import { takePhoto, whereAmI } from '../../src/device';
 import { useField } from '../../src/state';
 import { colour, space } from '../../src/theme';
-import { Big, Body, Card, Choice, Heading, Row, Screen, Soft, Title } from '../../src/ui';
+import { Big, Body, Card, Choice, Heading, Row, Screen, Soft, Tiles, Title } from '../../src/ui';
 
 export default function Today() {
   const router = useRouter();
-  const { day, items, push, flush, may, refreshDay } = useField();
+  const { day, items, push, flush, may, refreshDay, alerts, badge, visitsToday, skipsToday } =
+    useField();
   const [workType, setWorkType] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -49,10 +50,15 @@ export default function Today() {
       .map((i) => String(i.payload.visit_id)),
   );
   const checkedIn = items.filter((i) => i.kind === 'visit.checkin' && i.state !== 'BLOCKED');
-  const calls = checkedIn.length;
   const closed = checkedIn.filter(
     (c) => doneStops.has(c.localId) || doneStops.has(String(c.serverId)),
   ).length;
+  // RCH-11: the round as both sides know it, not as this phone's outbox remembers it. The outbox
+  // keeps settled work for seven days, so counting check-ins out of it made yesterday's call at
+  // the same shop read as today's.
+  const calls = visitsToday.length;
+  const explained = skipsToday.length;
+  const left = Math.max(0, (day.stops?.length ?? 0) - calls - explained);
 
   const startDay = async () => {
     if (!workType) return;
@@ -134,6 +140,16 @@ export default function Today() {
           {ended ? <Row title="Ended" right={day.day?.end_time ?? 'on this phone'} /> : null}
           <Row title="Shops called on" right={String(calls)} />
           <Row title="Calls closed" right={String(closed)} />
+          {explained ? (
+            <Row title="Not called on, with a reason" right={String(explained)} />
+          ) : null}
+          {left ? (
+            <Row
+              title="Nothing recorded yet"
+              note="Neither called on nor explained"
+              right={String(left)}
+            />
+          ) : null}
         </Card>
       )}
 
@@ -150,7 +166,45 @@ export default function Today() {
         </>
       ) : null}
 
-      <Card style={{ borderColor: colour.line }}>
+      {/* RCH-11: the three tiles the client's Today screen draws. Every one of them is worked
+          out by the same function the desk app reads, so this screen and a manager's screen
+          cannot disagree about the same rep's month. */}
+      {day.standing ? (
+        <Card>
+          <Heading>This month so far</Heading>
+          <Tiles
+            tiles={[
+              {
+                value: day.standing.adherence_pct === null ? '—' : `${day.standing.adherence_pct}%`,
+                label: 'plan adherence',
+              },
+              {
+                value: day.standing.coverage_pct === null ? '—' : `${day.standing.coverage_pct}%`,
+                label: 'outlet strike',
+              },
+              { value: String(day.standing.days_present), label: 'days present' },
+            ]}
+          />
+          <Soft>
+            {`${day.standing.visited_outlets} of ${day.standing.planned_outlets} planned outlets, to ${day.standing.to}. As it stood when this phone last had a network.`}
+          </Soft>
+        </Card>
+      ) : null}
+
+      <Card style={{ borderColor: badge > 0 ? colour.stopped : colour.line }}>
+        <Row
+          title="Alerts"
+          note={
+            alerts.length === 0
+              ? 'Nothing needs your attention'
+              : badge > 0
+                ? `${badge} to do now`
+                : `${alerts.length} worth a look`
+          }
+          right="Open"
+          onPress={() => router.push('/inbox')}
+          testID="open-inbox"
+        />
         <Row
           title="The queue"
           note="What is still on this phone"

@@ -215,7 +215,35 @@ export async function writeDay(key: string, value: unknown): Promise<void> {
 
 // Signing out clears the round, never the outbox. A rep who signs out with unsent work still has
 // that work when they sign back in; throwing it away to tidy up would lose real orders.
+//
+// RCH-11: nor does it clear the settings. A rep's language belongs to the rep, not to the
+// session, and making somebody choose Hindi again every time they sign in is the kind of small
+// insult that decides whether an app gets used.
 export async function clearDay(): Promise<void> {
   const db = await open();
-  await db.runAsync('DELETE FROM day');
+  await db.runAsync("DELETE FROM day WHERE key NOT LIKE 'setting:%'");
+}
+
+// ---------------------------------------------------------------------------
+// RCH-11: the few things a rep chooses about the app itself
+// ---------------------------------------------------------------------------
+//
+// The same table, under a prefix that `clearDay` leaves alone. A second table for two strings
+// would be a migration on a phone, and a migration on a phone is a thing that can go wrong in
+// somebody's pocket.
+
+export async function readSetting(name: string): Promise<string | null> {
+  const db = await open();
+  const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM day WHERE key = ?', [
+    'setting:' + name,
+  ]);
+  return row ? row.value : null;
+}
+
+export async function writeSetting(name: string, value: string): Promise<void> {
+  const db = await open();
+  await db.runAsync(
+    'INSERT INTO day (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    ['setting:' + name, value],
+  );
 }

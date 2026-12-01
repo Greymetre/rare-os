@@ -11,6 +11,12 @@
 > tag karne wale ko poora field-masters edit na mile. Dono purane rights ab naye wale par depend
 > karte hain, isliye jo pehle kar sakta tha wo aaj bhi kar sakta hai. Tafseel
 > `docs/REACH_TEST_GUIDE_HINGLISH.md` ke RCH-9 section me hai.
+>
+> **RCH-11 ne ek bhi right nahi joda — count 72 hi hai, aur LIVE par kuch grant nahi karna.**
+> Dukaan ko "nahi gaye, ye kaaran tha" likhna `reach.visit` ka hissa hai, kyunki wo round record
+> karne ka hissa hai, alag taaqat nahi. Ye jaan boojh kar hai: pichhle teen milestones me har
+> naye right ka matlab tha ki LIVE par kisi ko haath se grant karna padega, warna rep wo kaam
+> nahi kar paata jiski ijazat use pehle se thi.
 
 Role create/edit screen mein module/action matrix hai: View, Create, Edit, Delete aur Other actions. Module-wise aur column-wise selection, partial-selection indicator, search aur selected count available hain. RARE OS design retained hai. Future module permissions explicit toggle ke peeche hain.
 

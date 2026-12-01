@@ -22,6 +22,7 @@ import { access, fail, scoped } from './core.js';
 import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { toCsv } from '../../../packages/schema/imports.mjs';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
+import { reviewSkip, SKIP_LABELS } from '../../../packages/engines/visit.mjs';
 import { saveReachSettings } from '../../../packages/schema/customers-db.mjs';
 import { repForUser, findRep, todayFor } from '../../../packages/schema/attendance-db.mjs';
 import {
@@ -34,6 +35,8 @@ import {
   findVisit,
   listVisits,
   repDay,
+  skipByClientRef,
+  skipStop,
   visitBoard,
   visitCsvRows,
   visitFormFor,
@@ -250,6 +253,123 @@ export class ReachVisitController {
         message: done.out_of_fence
           ? `Checked in at ${customer!.name}, ${done.distance_m} m from the shop. It is recorded and flagged.`
           : `Checked in at ${customer!.name}.`,
+      };
+    });
+  }
+
+  // ---------- RCH-11: the shop that was not called on ----------
+  //
+  // The client's outlet screen offers this beside "Check in here", and until now there was
+  // nowhere to put the answer. Four rules, and each one mirrors a rule the check-in already has.
+  //
+  // **It is never refused for being far away.** The distance is measured by the same
+  // `fenceVerdict` and recorded the same way. A rep who reports a shutter down from fifty metres
+  // up the road has told the truth, and refusing the record would lose the only account of the
+  // day there is.
+  //
+  // **The rep is the signed-in login.** No rep id is read from the body, so nobody records a
+  // skip in anybody else's name.
+  //
+  // **A retry is the same skip.** The reference the device minted is checked first and answered
+  // with the skip that already exists, exactly as a check-in answers with its visit.
+  //
+  // **A shop already called on cannot be skipped.** That is not bookkeeping: it is the one case
+  // where the two records would contradict each other, and the rep is told which it is.
+
+  @Post('reach/visits/skip') async skip(@Req() req: Request) {
+    const raw = body(req, [
+      'customer_id',
+      'reason',
+      'note',
+      'latitude',
+      'longitude',
+      'accuracy_m',
+      'source',
+      'client_ref',
+    ]);
+    const customerId = id(raw.customer_id);
+    const at = placeOf(raw);
+    const reason = String(raw.reason ?? '');
+    const note = raw.note === undefined ? '' : text(raw.note, 'Note', 0, 300);
+    const clientRef = raw.client_ref === undefined ? '' : text(raw.client_ref, 'Reference', 0, 80);
+
+    // Which reasons exist, and that `OTHER` has to say something, are the engine's rules. The
+    // route only reports them — in the rep's own words, because a code on a phone screen at six
+    // in the evening is a support call.
+    const review = reviewSkip({ reason, note });
+    if (!review.ok) {
+      const errors = review.problems.map((problem) => ({
+        column: problem.field,
+        message:
+          problem.reason === 'NOTE_REQUIRED'
+            ? 'Tell us in a few words what happened, because "something else" on its own records nothing.'
+            : `Pick one of: ${Object.values(SKIP_LABELS).join(', ')}.`,
+      }));
+      invalid(errors);
+    }
+
+    return mutate(req, 'reach.visit', async (db, actor) => {
+      const settings = await visitSettings(db);
+      const rep = await this.me(db, actor);
+      const date = await todayFor(db, settings);
+      const customer = await callableCustomer(db, customerId);
+      if (!customer) fail(404, 'RECORD_NOT_FOUND', 'That customer was not found.');
+
+      // Checked before anything is written, so a dropped line never turns one skip into three.
+      const already = await skipByClientRef(db, clientRef);
+      if (already)
+        return {
+          id: already.id,
+          repeated: true,
+          reason: already.reason,
+          distance_m: already.distance_m,
+          out_of_fence: already.out_of_fence,
+          message: `Already recorded: ${customer!.name} was not called on.`,
+        };
+
+      // A shop that was called on today is not a shop that was skipped. This is the only refusal
+      // here, and it exists because the two records would otherwise disagree about the same
+      // morning — not because the rep did anything wrong.
+      const existing = await existingVisit(db, {
+        repId: rep.id,
+        customerId,
+        workDate: date,
+        clientRef: '',
+        settings,
+      });
+      if (existing)
+        fail(
+          409,
+          'ALREADY_VISITED',
+          `You have already checked in at ${customer!.name} today, so it cannot be recorded as missed.`,
+        );
+
+      const skipId = crypto.randomUUID();
+      const done = await skipStop(db, actor.tenant_id, {
+        id: skipId,
+        repId: rep.id,
+        customer: customer!,
+        workDate: date,
+        reason,
+        note,
+        at,
+        clientRef,
+      });
+      await audit(db, actor, 'visit.skipped', 'visit_skips', skipId, null, {
+        rep: rep.code,
+        customer: customer!.code,
+        date,
+        reason,
+        distance_m: done.distance_m,
+        out_of_fence: done.out_of_fence,
+      });
+      return {
+        id: skipId,
+        repeated: false,
+        reason,
+        distance_m: done.distance_m,
+        out_of_fence: done.out_of_fence,
+        message: `Recorded: ${customer!.name} — ${SKIP_LABELS[reason as keyof typeof SKIP_LABELS]}.`,
       };
     });
   }

@@ -38,9 +38,15 @@ export async function bootstrapFor(db, { repId, workDate }) {
 
   const stops = (
     await db.query(
-      `SELECT o.customer_id, o.sequence, c.code, c.name, c.town, c.status,
+      // RCH-11 added four of these columns, and each one answers a question the client's
+      // `RepOutlet.html` asks and the first build could not: the shop's number (Call), what the
+      // plan sent the rep here to do (Why it's on today's plan), what a counter of this kind is
+      // supposed to see in a month, and the town the plan recorded. The coordinates were
+      // already travelling, so Navigate needed nothing new at all.
+      `SELECT o.customer_id, o.sequence, c.code, c.name, c.town, c.status, c.phone,
               c.latitude, c.longitude, c.type_id, t.code AS type, t.name AS type_name,
-              t.checkin_radius_m, d.beat_id, coalesce(b.code,'') AS beat
+              t.checkin_radius_m, t.visit_norm_per_month, t.min_visit_minutes,
+              d.beat_id, d.objective, coalesce(b.code,'') AS beat
          FROM tour_plan_days d
          JOIN tour_plans p ON p.id=d.plan_id
          JOIN beats b ON b.id=d.beat_id
@@ -54,6 +60,8 @@ export async function bootstrapFor(db, { repId, workDate }) {
   ).rows.map((r) => ({
     ...r,
     checkin_radius_m: r.checkin_radius_m === null ? null : Number(r.checkin_radius_m),
+    visit_norm_per_month: r.visit_norm_per_month === null ? null : Number(r.visit_norm_per_month),
+    min_visit_minutes: r.min_visit_minutes === null ? null : Number(r.min_visit_minutes),
     latitude: r.latitude === null ? null : Number(r.latitude),
     longitude: r.longitude === null ? null : Number(r.longitude),
   }));
@@ -104,6 +112,27 @@ export async function bootstrapFor(db, { repId, workDate }) {
     )
   ).rows;
 
+  // RCH-11: what has already happened today, from the server's own records.
+  //
+  // The phone used to work this out from its own outbox alone, and that is wrong in a way that
+  // only shows up after a week of use: settled items are kept for seven days, so yesterday's
+  // check-in at a shop that is also on today's round made today's stop read as done. These two
+  // lists are the authority, and the phone adds whatever it is still carrying on top of them.
+  const visited = (
+    await db.query(`SELECT DISTINCT customer_id FROM visits WHERE rep_id=$1 AND visit_date=$2`, [
+      repId,
+      workDate,
+    ])
+  ).rows.map((r) => r.customer_id);
+
+  const skipped = (
+    await db.query(
+      `SELECT customer_id, reason FROM visit_skips WHERE rep_id=$1 AND skipped_on=$2
+        ORDER BY created_at`,
+      [repId, workDate],
+    )
+  ).rows;
+
   return {
     date: workDate,
     rep,
@@ -112,6 +141,8 @@ export async function bootstrapFor(db, { repId, workDate }) {
     prices,
     day,
     open_visits: openVisits,
+    visited,
+    skipped,
   };
 }
 

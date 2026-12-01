@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SKIP_LABELS,
+  SKIP_REASONS,
   VISIT_STATUSES,
   daySummary,
   duplicateOf,
   fenceVerdict,
   fieldDay,
+  isSkipReason,
   missingAnswers,
+  reviewSkip,
+  roundSummary,
   stayMinutes,
   visitVerdict,
 } from '../packages/engines/visit.mjs';
@@ -306,4 +311,121 @@ test('the visit permissions exist and rest only on permissions that exist', () =
   // Calling on your own shops is not a management right, so it drags nothing in with it: a rep
   // with reach.read would also get every other rep's visits.
   assert.equal(requiredPermissions['reach.visit'], undefined);
+});
+
+// ---------------------------------------------------------------------------
+// RCH-11: the shop that was not called on
+// ---------------------------------------------------------------------------
+
+test('RCH-11 every skip reason the engine offers has words a rep can read', () => {
+  // The screen draws these labels and the database stores these codes. If one grows without the
+  // other, a rep is offered a button whose answer the column refuses.
+  assert.equal(SKIP_REASONS.length, 6);
+  for (const reason of SKIP_REASONS) {
+    assert.ok(isSkipReason(reason), reason);
+    assert.ok(SKIP_LABELS[reason], `${reason} has no label`);
+  }
+  assert.deepEqual(Object.keys(SKIP_LABELS).sort(), SKIP_REASONS.slice().sort());
+  assert.equal(isSkipReason('SHUT'), false);
+});
+
+test('RCH-11 a reason outside the set is named, never quietly filed as OTHER', () => {
+  assert.deepEqual(reviewSkip({ reason: 'CLOSED' }), { ok: true, problems: [] });
+  const unknown = reviewSkip({ reason: 'SHUT' });
+  assert.equal(unknown.ok, false);
+  assert.deepEqual(unknown.problems, [{ field: 'reason', reason: 'UNKNOWN_REASON' }]);
+  const nothing = reviewSkip({});
+  assert.equal(nothing.ok, false);
+  assert.deepEqual(nothing.problems, [{ field: 'reason', reason: 'NOTHING_GIVEN' }]);
+});
+
+test('RCH-11 "something else" with nothing after it records nothing, so it is refused', () => {
+  // Every other reason says enough on its own. OTHER is the one that needs the sentence, and
+  // without this rule it becomes the button a rep presses to make the screen go away.
+  const bare = reviewSkip({ reason: 'OTHER' });
+  assert.equal(bare.ok, false);
+  assert.deepEqual(bare.problems, [{ field: 'note', reason: 'NOTE_REQUIRED' }]);
+  assert.equal(reviewSkip({ reason: 'OTHER', note: '   ' }).ok, false);
+  assert.equal(reviewSkip({ reason: 'OTHER', note: 'road dug up' }).ok, true);
+  // A reason that stands on its own needs no note.
+  assert.equal(reviewSkip({ reason: 'CLOSED', note: '' }).ok, true);
+});
+
+test('RCH-11 a round adds up to visited, skipped and nobody-said-why', () => {
+  const stops = [{ customer_id: 'a' }, { customer_id: 'b' }, { customer_id: 'c' }];
+  const summary = roundSummary({
+    stops,
+    visits: [{ customer_id: 'a' }],
+    skips: [{ customer_id: 'b', reason: 'CLOSED' }],
+  });
+  assert.equal(summary.planned, 3);
+  assert.equal(summary.done, 1);
+  assert.equal(summary.skipped, 1);
+  // The number a manager actually wants: one stop nobody did anything about and nobody explained.
+  assert.equal(summary.untouched, 1);
+  assert.deepEqual(summary.by_reason, { CLOSED: 1 });
+});
+
+test('RCH-11 a visit beats a skip, because the shop was in fact called on', () => {
+  // A rep who finds a shutter down at eleven and gets in at four has called on the shop. The
+  // skip is not withdrawn and nothing is rewritten: the two are read together, every time.
+  const summary = roundSummary({
+    stops: [{ customer_id: 'a' }],
+    visits: [{ customer_id: 'a' }],
+    skips: [{ customer_id: 'a', reason: 'CLOSED' }],
+  });
+  assert.deepEqual(summary, {
+    planned: 1,
+    done: 1,
+    skipped: 0,
+    untouched: 0,
+    by_reason: {},
+  });
+});
+
+test('RCH-11 one shop skipped twice is one shop skipped', () => {
+  // The table deliberately allows two rows: eleven o'clock and four o'clock are both true. The
+  // count must not read them as two holes in a round of one shop.
+  const summary = roundSummary({
+    stops: [{ customer_id: 'a' }],
+    visits: [],
+    skips: [
+      { customer_id: 'a', reason: 'CLOSED' },
+      { customer_id: 'a', reason: 'CLOSED' },
+    ],
+  });
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.untouched, 0);
+  assert.deepEqual(summary.by_reason, { CLOSED: 1 });
+});
+
+test('RCH-11 a skip for a shop nobody planned to see is not a hole in the round', () => {
+  // Counted over the planned round only, exactly as `fieldDay` treats an unplanned visit: it is
+  // a real record, and it cannot invent a stop that was never on the beat.
+  const summary = roundSummary({
+    stops: [{ customer_id: 'a' }],
+    visits: [],
+    skips: [{ customer_id: 'zz', reason: 'REFUSED' }],
+  });
+  assert.equal(summary.planned, 1);
+  assert.equal(summary.skipped, 0);
+  assert.equal(summary.untouched, 1);
+  assert.deepEqual(summary.by_reason, {});
+});
+
+test('RCH-11 a skip is measured by the same fence a check-in is', () => {
+  // Not a new rule, deliberately: "the shop was closed" said from the doorstep and the same
+  // words said from the depot are different statements, and this is what tells them apart.
+  const doorstep = fenceVerdict({ customer: shop, at: { ...shop }, radius: 75 });
+  assert.equal(doorstep.out_of_fence, false);
+  const depot = fenceVerdict({
+    customer: shop,
+    at: { latitude: 28.9, longitude: 76.65 },
+    radius: 75,
+  });
+  assert.equal(depot.known, true);
+  assert.equal(depot.out_of_fence, true);
+  // And a phone that got no fix leaves it unknown, which is never a breach.
+  const nofix = fenceVerdict({ customer: shop, at: { latitude: null }, radius: 75 });
+  assert.deepEqual(nofix, { distance_m: null, out_of_fence: false, known: false });
 });

@@ -20,6 +20,8 @@
 // Pure: no database, no HTTP.
 
 import { metresBetween } from './geo.mjs';
+// RCH-11: one catalogue of the words a rep reads, in the languages they read them in.
+import { say } from './words.mjs';
 
 // OPEN is checked in and not yet out. SHORT is a visit that ended sooner than the customer type
 // says a real call takes. DONE is the rest.
@@ -192,5 +194,98 @@ export function fieldDay({ stops = [], visits = [] }) {
     planned: planned.length,
     unplanned: extra.length,
     open: visits.find((v) => v.status === 'OPEN') ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// RCH-11: the shop that was not called on
+// ---------------------------------------------------------------------------
+
+// The client's Outlet screen offers "Skip with a reason" beside "Check in here", and until now
+// a skipped shop was recorded nowhere at all. That is the worst of the three possibilities: the
+// round says twelve, the visits say nine, and nothing says what happened to the other three. A
+// rep who cannot say "closed" is a rep whose adherence is wrong through no fault of their own.
+//
+// The reasons are a fixed set rather than free text, because the whole point of recording a skip
+// is to be able to count them. "Shop closed" happening forty times in a town is a beat that is
+// walked on the wrong day; the same forty as free text is nothing anybody will ever read.
+export const SKIP_REASONS = [
+  'CLOSED',
+  'OWNER_ABSENT',
+  'NO_REQUIREMENT',
+  'REFUSED',
+  'UNREACHABLE',
+  'OTHER',
+];
+
+// The words the screen uses, so the phone and the desk app name a skip the same way. A view of
+// `words.mjs` rather than a second copy of it: the English here and the Hindi a rep sees are the
+// same catalogue entry, which is what stops the two drifting apart one reword at a time.
+export const SKIP_LABELS = Object.fromEntries(
+  SKIP_REASONS.map((reason) => [reason, say(`skip.${reason}`)]),
+);
+
+// The same, in a rep's own language.
+export const skipLabel = (reason, lang = 'en') => say(`skip.${reason}`, lang);
+
+export const isSkipReason = (reason) => SKIP_REASONS.includes(reason);
+
+// What is wrong with a skip, if anything. Two rules, and both are the reason this is a function
+// rather than a CHECK constraint:
+//
+//   * a reason outside the set is named, not silently stored as OTHER;
+//   * `OTHER` without a note is refused, because "Something else" with nothing after it is a
+//     skip that records that a shop was missed and nothing about why. Every other reason says
+//     enough on its own.
+//
+// Returns the problems as a list so a route can report all of them at once, which is the same
+// shape `reviewAnswers` uses in `stock.mjs`.
+export function reviewSkip({ reason, note = '' } = {}) {
+  const problems = [];
+  const given = String(reason ?? '');
+  if (!given) problems.push({ field: 'reason', reason: 'NOTHING_GIVEN' });
+  else if (!isSkipReason(given)) problems.push({ field: 'reason', reason: 'UNKNOWN_REASON' });
+  if (given === 'OTHER' && !String(note ?? '').trim())
+    problems.push({ field: 'note', reason: 'NOTE_REQUIRED' });
+  return { ok: problems.length === 0, problems };
+}
+
+// How a planned day actually went, counting the three things that can happen to a stop: it was
+// called on, it was skipped with a reason, or nothing happened to it at all.
+//
+// Calculated, never stored — the same rule as every other verdict here. A skip that is later
+// followed by a real visit stops counting as a skip, because the shop was in fact called on, and
+// that is the truth a month's coverage should read.
+export function roundSummary({ stops = [], visits = [], skips = [] } = {}) {
+  const called = new Set(visits.map((v) => String(v.customer_id)));
+  const skipped = new Map();
+  for (const skip of skips) {
+    const key = String(skip.customer_id);
+    if (!called.has(key)) skipped.set(key, String(skip.reason ?? 'OTHER'));
+  }
+  // Counted over the planned round only. A call on a shop that was not on today's beat is a
+  // real visit and belongs in the day's totals, but it cannot make a planned stop disappear,
+  // and a skip recorded against a shop nobody planned to see is not a hole in the round.
+  const byReason = {};
+  let done = 0;
+  let skippedOnRound = 0;
+  for (const stop of stops) {
+    const key = String(stop.customer_id);
+    if (called.has(key)) {
+      done += 1;
+    } else if (skipped.has(key)) {
+      skippedOnRound += 1;
+      const reason = skipped.get(key);
+      byReason[reason] = (byReason[reason] ?? 0) + 1;
+    }
+  }
+  return {
+    planned: stops.length,
+    done,
+    skipped: skippedOnRound,
+    // The stops nobody did anything about. This is the number a manager actually wants: not
+    // "twelve planned, nine visited", but "three missed and nobody said why".
+    untouched: stops.length - done - skippedOnRound,
+    by_reason: byReason,
   };
 }

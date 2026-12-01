@@ -23,6 +23,7 @@ import {
   duplicateOf,
   fenceVerdict,
   fieldDay,
+  roundSummary,
   visitVerdict,
 } from '../engines/visit.mjs';
 
@@ -59,6 +60,10 @@ export async function callableCustomer(db, customerId) {
     await db.query(
       `SELECT c.id,c.code,c.name,c.town,c.status,c.beat_id,c.latitude,c.longitude,c.type_id,
               t.code AS type,t.name AS type_name,t.checkin_radius_m,t.min_visit_minutes,
+              -- RCH-11: what a counter of this kind is supposed to see in a month. Without it a
+              -- count of visits on the outlet screen is a number with nothing to mean anything
+              -- against.
+              t.visit_norm_per_month,
               t.kyc_before_order,b.code AS beat
        FROM trade_customers c JOIN customer_types t ON t.id=c.type_id
        LEFT JOIN beats b ON b.id=c.beat_id
@@ -71,6 +76,7 @@ export async function callableCustomer(db, customerId) {
         ...row,
         checkin_radius_m: n(row.checkin_radius_m),
         min_visit_minutes: n(row.min_visit_minutes),
+        visit_norm_per_month: n(row.visit_norm_per_month),
       }
     : null;
 }
@@ -296,12 +302,104 @@ export async function repDay(db, { repId, workDate }) {
   ).rows;
   const visits = await withVerdicts(db, rows);
   const stops = await plannedStops(db, { repId, workDate });
+  // RCH-11: the skips belong here rather than in a screen of their own. "Nine of twelve" and
+  // "nine visited, two closed, one missed" are different days, and only the second one is a fact
+  // anybody can act on.
+  const skips = await skipsFor(db, { repId, workDate });
   return {
     date: workDate,
     ...fieldDay({ stops, visits }),
     visits,
+    skips,
     summary: daySummary(visits),
+    round: roundSummary({ stops, visits, skips }),
   };
+}
+
+// ---------- RCH-11: the shop that was not called on ----------
+
+// A skip is written exactly as a check-in is, including the distance, and for the same reason:
+// "the shop was closed" is a statement, and where the rep stood when they made it is the only
+// thing that makes it checkable. Nothing here can refuse one.
+export async function skipStop(
+  db,
+  tenantId,
+  { id, repId, customer, workDate, reason, note = '', at = {}, clientRef = '' },
+) {
+  const fence = fenceVerdict({ customer, at, radius: customer.checkin_radius_m });
+  await db.query(
+    `INSERT INTO visit_skips(id,tenant_id,rep_id,customer_id,skipped_on,reason,note,
+       latitude,longitude,accuracy_m,source,distance_m,out_of_fence,client_ref)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    [
+      id,
+      tenantId,
+      repId,
+      customer.id,
+      workDate,
+      reason,
+      note ?? '',
+      at.latitude ?? null,
+      at.longitude ?? null,
+      at.accuracy_m ?? null,
+      at.latitude === null || at.latitude === undefined ? null : (at.source ?? 'DEVICE'),
+      fence.distance_m,
+      fence.out_of_fence,
+      clientRef ?? '',
+    ],
+  );
+  return { id, reason, ...fence };
+}
+
+const SKIP_COLUMNS = `s.id, s.customer_id, s.rep_id, s.skipped_on, s.reason, s.note,
+  s.distance_m, s.out_of_fence, s.client_ref, s.created_at,
+  c.code AS customer, c.name AS customer_name, c.town`;
+const SKIP_FROM = `visit_skips s JOIN trade_customers c ON c.id=s.customer_id`;
+
+// The one read that makes a retry safe. A reference the device minted is answered with the skip
+// it already wrote, so a dropped line never turns one skip into three. An empty reference matches
+// nothing, which is why every row written from the desk is unaffected.
+export async function skipByClientRef(db, clientRef) {
+  if (!clientRef) return null;
+  const found = (
+    await db.query(`SELECT ${SKIP_COLUMNS} FROM ${SKIP_FROM} WHERE s.client_ref=$1 LIMIT 1`, [
+      clientRef,
+    ])
+  ).rows[0];
+  return found ? { ...found, distance_m: n(found.distance_m) } : null;
+}
+
+export async function skipsFor(db, { repId, workDate }) {
+  return (
+    await db.query(
+      `SELECT ${SKIP_COLUMNS} FROM ${SKIP_FROM}
+       WHERE s.rep_id=$1 AND s.skipped_on=$2 ORDER BY s.created_at`,
+      [repId, workDate],
+    )
+  ).rows.map((r) => ({ ...r, distance_m: n(r.distance_m) }));
+}
+
+// One shop, as the rep standing in front of it needs to see it: what happened here last, and
+// what was said the times nobody got in. Bounded by days and by rows, because this is read on a
+// phone on a weak line and an outlet with four years of history is not an answer.
+export async function customerHistory(db, { customerId, from, limit = 30 }) {
+  const visits = (
+    await db.query(
+      `SELECT ${VISIT_COLUMNS} FROM ${VISIT_FROM}
+       WHERE v.customer_id=$1 AND v.visit_date >= $2
+       ORDER BY v.visit_date DESC, v.checked_in_at DESC LIMIT $3`,
+      [customerId, from, limit],
+    )
+  ).rows;
+  const skips = (
+    await db.query(
+      `SELECT ${SKIP_COLUMNS} FROM ${SKIP_FROM}
+       WHERE s.customer_id=$1 AND s.skipped_on >= $2
+       ORDER BY s.skipped_on DESC, s.created_at DESC LIMIT $3`,
+      [customerId, from, limit],
+    )
+  ).rows.map((r) => ({ ...r, distance_m: n(r.distance_m) }));
+  return { visits: await withVerdicts(db, visits), skips };
 }
 
 // ---------- What a manager reads ----------
@@ -334,8 +432,50 @@ export async function visitBoard(db, { workDate, territoryId = null }) {
   // The summary goes under its own key rather than being spread: `daySummary` reports a count
   // called `visits`, and spreading it would quietly replace the rep's list of visits with a
   // number.
-  const reps = [...byRep.values()].map((row) => ({ ...row, summary: daySummary(row.visits) }));
-  return { date: workDate, reps, summary: daySummary(visits) };
+  // RCH-11: the shops nobody got into. Without these the board answers "nine calls" and leaves
+  // the manager to guess whether the other three were a festival or a rep having an easy day.
+  // One query for the date, grouped the same way, so the board costs one more read and not one
+  // per rep.
+  const skipRows = (
+    await db.query(
+      `SELECT ${SKIP_COLUMNS}, r.code AS rep, r.name AS rep_name
+         FROM ${SKIP_FROM} JOIN field_reps r ON r.id=s.rep_id
+        WHERE s.skipped_on=$1 AND ($2::uuid IS NULL OR r.territory_id=$2)
+        ORDER BY lower(r.code), s.created_at`,
+      [workDate, territoryId],
+    )
+  ).rows.map((r) => ({ ...r, distance_m: n(r.distance_m) }));
+
+  for (const skip of skipRows) {
+    if (!byRep.has(skip.rep_id))
+      byRep.set(skip.rep_id, {
+        rep_id: skip.rep_id,
+        rep: skip.rep,
+        rep_name: skip.rep_name,
+        visits: [],
+      });
+    const row = byRep.get(skip.rep_id);
+    row.skips = row.skips ?? [];
+    row.skips.push(skip);
+  }
+
+  // Why shops were missed across the whole board, which is the finding: "closed" forty times in
+  // one territory is a beat being walked on the wrong day.
+  const byReason = {};
+  for (const skip of skipRows) byReason[skip.reason] = (byReason[skip.reason] ?? 0) + 1;
+
+  const reps = [...byRep.values()].map((row) => ({
+    ...row,
+    skips: row.skips ?? [],
+    summary: daySummary(row.visits),
+  }));
+  return {
+    date: workDate,
+    reps,
+    summary: daySummary(visits),
+    skips: skipRows,
+    skips_by_reason: byReason,
+  };
 }
 
 export const VISIT_COLUMNS_CSV = [

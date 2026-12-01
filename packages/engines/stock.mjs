@@ -11,18 +11,24 @@
 // still sitting in a table being reported. So `gapsIn` reads the answers every time, and a gap
 // stops existing the moment it stops being true.
 
+// RCH-11: the words themselves now live in one catalogue, so there is one place to translate.
+import { say } from './words.mjs';
+
 // The four answers the design offers, in the order it offers them. There is no fifth, and no
 // blank: `NOT_KEPT` is a rep saying this counter does not carry the item, which is the answer
 // that matters most and the one an empty cell would hide.
 export const STOCK_STATES = ['IN_STOCK', 'LOW', 'OUT', 'NOT_KEPT'];
 
-// What each answer means on a shelf, in the words the screen uses.
-export const STATE_LABELS = {
-  IN_STOCK: 'In stock',
-  LOW: 'Low',
-  OUT: 'Out',
-  NOT_KEPT: 'Not kept',
-};
+// What each answer means on a shelf, in the words the screen uses. RCH-11 moved the words
+// themselves into `words.mjs` so there is one catalogue to translate rather than one per engine;
+// this map stays because every existing caller reads it, and it is now a view of that catalogue
+// rather than a second copy of it.
+export const STATE_LABELS = Object.fromEntries(
+  STOCK_STATES.map((state) => [state, say(`stock.${state}`)]),
+);
+
+// The same, in a rep's own language.
+export const stateLabel = (state, lang = 'en') => say(`stock.${state}`, lang);
 
 export const isStockState = (state) => STOCK_STATES.includes(state);
 

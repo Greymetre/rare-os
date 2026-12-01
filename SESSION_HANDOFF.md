@@ -318,6 +318,140 @@ password comes back `invalid_grant`, and that the **web** client will not open o
 
 ---
 
+# RCH-11 — the rep knows why they are at this counter
+
+RCH-8 to RCH-10 built the acts: start the day, call on a shop, take an order, audit the shelf,
+collect a document, tag the shop, check out. Walking the client's own prototype
+(`02_Mobile_App_Prototype`, 73 screens) against the build turned up what was still missing, and
+it was not another act. It was **the reason**. A rep arrived at a name on a list with no answer to
+"why this shop, what am I meant to do here, and what happened last time".
+
+Of the 20 Field Rep screens in that prototype, 13 were complete, 2 were half, and 5 were out of
+scope by the plan's own page 5. This milestone closes the two halves and the shared screens.
+
+## Skip with a reason — the one thing with no storage at all
+
+The design has offered **"Skip with a reason"** beside "Check in here" since it was drawn, and
+there was nowhere for the answer to go. That absence was not neutral: the plan said twelve stops,
+the visits said nine, and nothing anywhere said what became of the other three. **A beat shut for
+a festival read on every screen as a rep who did not bother.**
+
+`db/migrations/038_reach_skips.sql` is that storage, and three decisions are written into it.
+
+- **The reason is a fixed set, not free text.** The whole point of recording a skip is to count
+  them: "shop closed" forty times in one town is a beat walked on the wrong day, and that is a
+  finding. The same forty as typed sentences is something nobody reads. `SKIP_REASONS` in
+  `packages/engines/visit.mjs` and the column's `CHECK` are **asserted to be the same set**, so a
+  rep is never offered a button the database will refuse.
+- **A skip is a record, never a decision.** No status, no approval, no supersession. `GRANT
+SELECT, INSERT` and nothing more — the same rule as `visits`, and `scripts/test-db.mjs` now
+  proves the application genuinely cannot update or delete one.
+- **A visit beats a skip, and that is calculated.** A rep who is turned away at eleven and gets in
+  at four has called on the shop. Nothing is withdrawn and nothing is rewritten: `roundSummary`
+  reads the two together every time.
+
+**No new right.** It sits under `reach.visit`, because saying "this shop was shut" is part of
+recording the round and every new right is one more thing somebody must grant by hand on a live
+system before a rep can do a job they were already allowed to do. The last three milestones each
+shipped with that debt.
+
+## The alerts inbox stores nothing
+
+The design has a shared **Alerts inbox**. The obvious build is a notifications table; that is the
+wrong way round here, and the reason is the rule the whole of Reach rests on — **a verdict is
+calculated, never stored.**
+
+A stored alert outlives the thing that made it true. "Three shops with nothing recorded" is still
+sitting in a table at nine the next morning after the rep closed them at five. Then somebody
+writes the code that deletes it, and that code is where inboxes go wrong: an inbox that is
+sometimes stale is an inbox a rep stops reading, and once they stop reading it the one that
+mattered goes unread too.
+
+So `packages/engines/alerts.mjs` is pure, there is **no table and no route**, and it runs on the
+phone over the day it already downloaded and the queue in its own storage. It therefore works
+with no network, which an inbox fetched from a server would not. Nine alerts, in three
+severities; the badge counts only the ones a rep must act on, because a badge that is never zero
+is a badge nobody looks at.
+
+## What needed no new data at all
+
+Four of the client's asks turned out to be columns the database already had and the day was not
+carrying, and two were functions that already existed:
+
+| Ask                          | What it needed                                                          |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| **Navigate**                 | nothing — the coordinates already travelled with the day                |
+| **Call**                     | `trade_customers.phone`, one column in the day's query                  |
+| **Why it's on today's plan** | `tour_plan_days.objective` and `customer_types.visit_norm_per_month`    |
+| **Scheme to pitch**          | `schemesFor`, already written for pricing, filtered to the round        |
+| **How far away you are**     | `fenceVerdict` — **the same function the server writes the visit with** |
+| **The three month tiles**    | `adherenceFor` and `registerFor`, which the desk app already reads      |
+
+The last two are the point. The distance a rep reads before checking in and the distance the
+server stores afterwards are **one function**, so they cannot disagree. The month's figures on the
+phone and on a manager's screen are **one calculation**, so they cannot either.
+
+## A real bug found on the way
+
+The phone worked today's round out from its own outbox. The outbox keeps settled work for seven
+days, so **yesterday's check-in at a shop that is also on today's round made today's stop read as
+done.** The day payload now carries `visited` and `skipped` from the server's own records, and the
+phone adds only what it is still holding for a shop actually on today's round.
+
+## Hindi
+
+`packages/engines/words.mjs` is one catalogue of the words a rep reads, in English and Hindi, and
+`STATE_LABELS` and `SKIP_LABELS` are now **views of it rather than second copies**. The toggle is
+on Me, as the design has it, and the choice belongs to the rep rather than the session — signing
+out does not forget it.
+
+What is deliberately **not** translated: the explanatory prose on the screens, some two hundred
+sentences of it. Turning that into keys before anybody has written the Hindi is churn that has to
+be re-read when the Hindi arrives. `missingIn('hi')` reports what is still English and tells a
+genuine gap apart from **company terminology** — "plan adherence" and "outlet strike" are phrases
+a company says its own way, and guessing them reads worse to a client than leaving them.
+
+## Check-out outcomes needed no code
+
+The design's **Outcome** chip row is a `select` question with four options in the check-out form,
+which has been configurable per kind of shop since RCH-4. `scripts/demo-reach.mjs` now seeds it.
+A company that wants five outcomes changes a master, not a release. If the client later wants to
+report on outcome as a first-class column, that is a migration and a decision — not this.
+
+## Files
+
+| File                                                            | What it is                                                                         |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `db/migrations/038_reach_skips.sql`                             | `visit_skips`: fixed reasons, the fix, `client_ref`, append-only                   |
+| `packages/engines/alerts.mjs`                                   | the inbox, pure, stores nothing                                                    |
+| `packages/engines/words.mjs`                                    | one catalogue of a rep's words, English and Hindi                                  |
+| `packages/engines/visit.mjs`                                    | `SKIP_REASONS`, `reviewSkip`, `roundSummary`                                       |
+| `apps/api/src/reach-visit.controller.ts`                        | `POST reach/visits/skip`                                                           |
+| `apps/api/src/reach-device.controller.ts`                       | the shop's history; `schemes`, `standing`, `plan`, `visited`, `skipped` on the day |
+| `apps/mobile/app/stop/[id].tsx`                                 | the outlet screen the design asks for                                              |
+| `apps/mobile/app/stop/skip.tsx`, `history.tsx`, `app/inbox.tsx` | three new screens                                                                  |
+| `apps/web/src/reach-visit.tsx`                                  | the board shows who was not called on, and why                                     |
+
+## State of the checks
+
+340 unit tests (21 new: `tests/alerts.test.mjs` 13, `tests/words.test.mjs` 8, plus skip rules in
+`visit.test.mjs` and the dry run). `tests/reach-device.spec.ts` carries **twelve** pieces of work
+through a beat with no network, and now also proves a skip survives a repeat, that a visited shop
+cannot be recorded as missed, that an unexplained "something else" is refused, that the shop's
+history reads both ways, and that the skip reaches the desk.
+
+**The dry run was written first and was red**, as RCH-8's lesson says it must be. So was the
+RCH-11 security suite, until the route existed.
+
+## Still not built
+
+Survey, Market intel, Leads, Lead detail and the performance half of "Me and performance" remain
+out of scope by the plan's own page 5. **Ask RARE** and the **voice visit report** wait on the AI
+layer decision — `stored_files` has no audio purpose and no audio content type, so both are a
+migration behind that answer as well.
+
+---
+
 # A company with no Reach data: `scripts/demo-reach.mjs`
 
 Reach has ten masters that depend on each other, and a rep whose round is missing one of them sees
