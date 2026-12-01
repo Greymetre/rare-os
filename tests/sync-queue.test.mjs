@@ -20,6 +20,7 @@ import {
   readyToSend,
   resolveLinks,
   retryDelayMs,
+  unseenByServer,
 } from '../packages/engines/sync-queue.mjs';
 
 let counter = 0;
@@ -498,4 +499,66 @@ test('the map of local ids to real ones is built only from what actually went up
   );
   const map = idMapOf(items);
   assert.deepEqual(map, { [visit]: 'visit-real' });
+});
+
+// ---------------------------------------------------------------------------
+// RCH-11: what the server cannot already know about
+// ---------------------------------------------------------------------------
+
+const madeAt = (kind, state, createdAt) => ({ kind, state, createdAt, payload: {} });
+
+test("RCH-11 settled work from an earlier day is the server's business, not the phone's", () => {
+  // The bug this exists for: the outbox keeps settled work for seven days, so on the **second
+  // day of use** yesterday's attendance.start and attendance.end were still in it. The Today
+  // screen read the whole box, showed a fresh morning as "Day closed", and offered no way to
+  // start one. A rep could not begin their day. Found by opening the app the morning after a
+  // walked beat — no test that read only one day could have caught it.
+  const answeredAt = 1_700_000_000_000;
+  const yesterday = answeredAt - 86_400_000;
+  const kept = unseenByServer(
+    [
+      madeAt('attendance.start', 'SENT', yesterday),
+      madeAt('attendance.end', 'SENT', yesterday),
+      madeAt('visit.checkin', 'SENT', yesterday),
+    ],
+    { since: answeredAt },
+  );
+  assert.deepEqual(kept, []);
+});
+
+test('RCH-11 work the server answered before is left to the server, work after is not', () => {
+  const answeredAt = 1_700_000_000_000;
+  const before = madeAt('visit.checkin', 'SENT', answeredAt - 60_000);
+  const after = madeAt('visit.checkin', 'SENT', answeredAt + 60_000);
+  const kinds = unseenByServer([before, after], { since: answeredAt });
+  // The one sent after the day was fetched is kept: that answer could not have included it, and
+  // dropping it would make a shop the rep has just called on read as untouched until the next
+  // refresh.
+  assert.equal(kinds.length, 1);
+  assert.equal(kinds[0], after);
+});
+
+test('RCH-11 work that never arrived still counts, however old it is', () => {
+  // A check-in queued yesterday on a phone with no signal lands today, and the route dates work
+  // when it arrives. Counting it for today is what the server is about to do anyway.
+  const answeredAt = 1_700_000_000_000;
+  const stale = madeAt('visit.checkin', 'QUEUED', answeredAt - 86_400_000);
+  assert.deepEqual(unseenByServer([stale], { since: answeredAt }), [stale]);
+});
+
+test('RCH-11 refused work is not work that happened', () => {
+  // BLOCKED never reached the server and will not without a person. A blocked check-in is not a
+  // visit, and must not make a shop read as called on.
+  const answeredAt = 1_700_000_000_000;
+  const refused = madeAt('visit.checkin', 'BLOCKED', answeredAt + 60_000);
+  assert.deepEqual(unseenByServer([refused], { since: answeredAt }), []);
+});
+
+test('RCH-11 with nothing to go on, nothing is lost', () => {
+  // A day saved by a version that did not record when it was answered falls back to 0, which is
+  // the behaviour this replaced: everything counts. That is the safe direction — a count that is
+  // too high is visible, and work that vanishes is not.
+  const items = [madeAt('visit.checkin', 'SENT', 10)];
+  assert.deepEqual(unseenByServer(items, {}), items);
+  assert.deepEqual(unseenByServer(), []);
 });

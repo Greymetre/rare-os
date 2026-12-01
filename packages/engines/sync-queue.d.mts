@@ -92,3 +92,7 @@ export function queueItem(options: {
 }): OutboxItem;
 
 export function idMapOf(items?: OutboxItem[]): Record<string, string>;
+
+// RCH-11: the work the server's own answer cannot already include — never arrived, or arrived
+// after that answer was given.
+export function unseenByServer(items?: OutboxItem[], opts?: { since?: number }): OutboxItem[];

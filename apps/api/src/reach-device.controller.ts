@@ -228,6 +228,9 @@ export class ReachDeviceController {
           name: customer!.name,
           town: customer!.town,
           type: customer!.type,
+          // The name, not just the code: a screen that tells a rep what a "DM-RET" is supposed
+          // to see in a month is telling them nothing.
+          type_name: customer!.type_name,
           // What a shop of this kind is supposed to see in a month, which is what makes a count
           // of visits mean anything. Calculated nowhere: it is the type's own norm.
           visit_norm_per_month: customer!.visit_norm_per_month ?? null,

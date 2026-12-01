@@ -8,7 +8,7 @@ import { Body, Card, Row, Screen, Soft, Title } from '../../src/ui';
 
 export default function Beat() {
   const router = useRouter();
-  const { day, items, openVisitFor } = useField();
+  const { day, workSinceDay, openVisitFor } = useField();
 
   if (!day)
     return (
@@ -31,12 +31,15 @@ export default function Beat() {
       </Screen>
     );
 
+  // RCH-11: read what this phone is carrying **for today**, not the whole outbox. Settled work
+  // is kept for a week, so reading all of it marked a shop as Done this morning because it was
+  // called on yesterday.
   const closedFor = (customerId: string) => {
-    const checkIn = items.find(
+    const checkIn = workSinceDay.find(
       (i) => i.kind === 'visit.checkin' && i.payload.customer_id === customerId,
     );
     if (!checkIn) return false;
-    return items.some(
+    return workSinceDay.some(
       (c) =>
         c.kind === 'visit.checkout' &&
         (c.payload.visit_id === checkIn.localId || c.payload.visit_id === checkIn.serverId),

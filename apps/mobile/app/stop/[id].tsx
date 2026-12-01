@@ -38,7 +38,7 @@ import { Big, Body, Card, Heading, Row, Screen, Soft, Title } from '../../src/ui
 export default function Stop() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, items, push, flush, may, openVisitFor, skipsToday } = useField();
+  const { day, workSinceDay, push, flush, may, openVisitFor, skipsToday } = useField();
   const [busy, setBusy] = useState(false);
   // Where the phone thinks it is. Asked for once when the screen opens, so the rep can see how
   // far from the shop they are *before* they commit to a check-in rather than reading it in a
@@ -71,7 +71,7 @@ export default function Stop() {
 
   const visit = openVisitFor(stop.customer_id);
   const owed = day.outstanding[stop.customer_id] ?? 0;
-  const closed = items.some(
+  const closed = workSinceDay.some(
     (c) =>
       c.kind === 'visit.checkout' &&
       (c.payload.visit_id === visit?.id || (visit && c.payload.visit_id === visit.id)),

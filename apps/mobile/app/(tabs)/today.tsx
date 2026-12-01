@@ -20,8 +20,19 @@ import { Big, Body, Card, Choice, Heading, Row, Screen, Soft, Tiles, Title } fro
 
 export default function Today() {
   const router = useRouter();
-  const { day, items, push, flush, may, refreshDay, alerts, badge, visitsToday, skipsToday } =
-    useField();
+  const {
+    day,
+    items,
+    push,
+    flush,
+    may,
+    refreshDay,
+    alerts,
+    badge,
+    visitsToday,
+    skipsToday,
+    workSinceDay,
+  } = useField();
   const [workType, setWorkType] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -39,17 +50,21 @@ export default function Today() {
 
   // The day as the phone understands it: what the server already had, plus anything the rep has
   // done that has not left the handset.
-  const startedOnPhone = items.some((i) => i.kind === 'attendance.start' && i.state !== 'BLOCKED');
-  const endedOnPhone = items.some((i) => i.kind === 'attendance.end' && i.state !== 'BLOCKED');
+  //
+  // RCH-11: read from `workSinceDay`, never from the whole outbox. Settled work is kept for a
+  // week, so reading the outbox meant that on the **second day of use** yesterday's day-start
+  // and day-end were still in it, this screen showed a fresh morning as "Day closed", and there
+  // was no way to start one — the rep's day simply could not begin. Found by opening the app on
+  // the day after a walked beat, which is the only way it can be found.
+  const startedOnPhone = workSinceDay.some((i) => i.kind === 'attendance.start');
+  const endedOnPhone = workSinceDay.some((i) => i.kind === 'attendance.end');
   const started = Boolean(day.day?.start_time) || startedOnPhone;
   const ended = Boolean(day.day?.end_time) || endedOnPhone;
 
   const doneStops = new Set(
-    items
-      .filter((i) => i.kind === 'visit.checkout' && i.state !== 'BLOCKED')
-      .map((i) => String(i.payload.visit_id)),
+    workSinceDay.filter((i) => i.kind === 'visit.checkout').map((i) => String(i.payload.visit_id)),
   );
-  const checkedIn = items.filter((i) => i.kind === 'visit.checkin' && i.state !== 'BLOCKED');
+  const checkedIn = workSinceDay.filter((i) => i.kind === 'visit.checkin');
   const closed = checkedIn.filter(
     (c) => doneStops.has(c.localId) || doneStops.has(String(c.serverId)),
   ).length;

@@ -14,7 +14,7 @@
 
 import * as Network from 'expo-network';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { queueItem } from '../../../packages/engines/sync-queue.mjs';
+import { queueItem, unseenByServer } from '../../../packages/engines/sync-queue.mjs';
 import { alertBadge, alertsFrom, type Alert } from '../../../packages/engines/alerts.mjs';
 import { isLanguage, say } from '../../../packages/engines/words.mjs';
 import { accessToken, isSignedIn, signOut as forgetTokens } from './auth';
@@ -189,6 +189,10 @@ type Shared = {
   skipsToday: { customer_id: string; reason: string }[];
   alerts: Alert[];
   badge: number;
+  // RCH-11. The work the server's own answer for this day cannot already include. Every screen
+  // that adds "and what this phone is still carrying" on top of the day must read this and not
+  // the whole outbox, which holds seven days of settled work.
+  workSinceDay: Queued[];
   // RCH-11. The language the rep reads in, and the one function that turns a key into a word.
   // It belongs to the rep rather than to the session, so signing out does not forget it.
   lang: string;
@@ -218,6 +222,9 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
   // the opening sequence; starting in Hindi and flipping to English would be worse than the
   // other way round.
   const [lang, setLangState] = useState('en');
+  // When the day in hand was answered by the server. Anything made after this moment is work
+  // that answer could not have known about.
+  const [dayFetchedAt, setDayFetchedAt] = useState(0);
 
   const reload = useCallback(async () => {
     setItems(await allItems());
@@ -275,14 +282,20 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
   const refreshDay = useCallback(async () => {
     const fresh = await fetchDay<Day>();
     if (fresh) {
+      const at = Date.now();
       await writeDay('today', fresh);
+      await writeDay('today.answeredAt', at);
       setDay(fresh);
+      setDayFetchedAt(at);
       return;
     }
     // No line. What is already saved is the right thing to show — a perfectly good round should
     // not be replaced by an error because a tower was busy.
     const saved = await readDay<Day>('today');
-    if (saved) setDay(saved);
+    if (saved) {
+      setDay(saved);
+      setDayFetchedAt((await readDay<number>('today.answeredAt')) ?? 0);
+    }
   }, []);
 
   const signedOut = useCallback(async () => {
@@ -300,7 +313,10 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
       const chosen = await readSetting('language');
       if (chosen && isLanguage(chosen)) setLangState(chosen);
       const saved = await readDay<Day>('today');
-      if (saved) setDay(saved);
+      if (saved) {
+        setDay(saved);
+        setDayFetchedAt((await readDay<number>('today.answeredAt')) ?? 0);
+      }
       await reload();
       const already = await isSignedIn();
       setSignedIn(already);
@@ -348,17 +364,28 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
     [day?.permissions],
   );
 
+  // Where "today" begins, as a fallback for a day saved by a version that did not record when it
+  // was answered. Work made before the day the payload is for cannot belong to it.
+  const workSinceDay = useMemo(() => {
+    const dayStart = day?.server_date ? Date.parse(day.server_date + 'T00:00:00') : 0;
+    return unseenByServer(items, { since: dayFetchedAt || dayStart || 0 }) as Queued[];
+  }, [items, dayFetchedAt, day?.server_date]);
+
   // An open visit for a shop: either one the server already knows about, or a check-in still on
   // the phone that nothing has checked out yet. The second case is what lets a rep take an order
   // at a shop whose check-in has not left the handset.
   const openVisitFor = useCallback(
     (customerId: string) => {
-      const queuedCheckIn = items.find(
+      // RCH-11: `workSinceDay`, not the whole outbox. A check-in from an earlier day is settled
+      // work the server has already accounted for; reading it here re-opened yesterday's call
+      // on this morning's round.
+      const queuedCheckIn = workSinceDay.find(
         (i) =>
           i.kind === 'visit.checkin' &&
           i.payload.customer_id === customerId &&
-          i.state !== 'BLOCKED' &&
-          !items.some((c) => c.kind === 'visit.checkout' && c.payload.visit_id === i.localId),
+          !workSinceDay.some(
+            (c) => c.kind === 'visit.checkout' && c.payload.visit_id === i.localId,
+          ),
       );
       if (queuedCheckIn)
         return {
@@ -368,7 +395,7 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
       const open = (day?.open_visits ?? []).find((v) => v.customer_id === customerId);
       return open ? { id: open.id, version: open.version } : null;
     },
-    [items, day?.open_visits],
+    [workSinceDay, day?.open_visits],
   );
 
   // ---------- RCH-11: today's round, from both sides ----------
@@ -383,24 +410,24 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
 
   const visitsToday = useMemo(() => {
     const ids = new Set(day?.visited ?? []);
-    for (const item of items)
-      if (item.kind === 'visit.checkin' && item.state !== 'BLOCKED') {
+    for (const item of workSinceDay)
+      if (item.kind === 'visit.checkin') {
         const who = String(item.payload.customer_id ?? '');
         if (onRound.has(who)) ids.add(who);
       }
     return [...ids].map((customer_id) => ({ customer_id }));
-  }, [day?.visited, items, onRound]);
+  }, [day?.visited, workSinceDay, onRound]);
 
   const skipsToday = useMemo(() => {
     const byCustomer = new Map<string, string>();
     for (const skip of day?.skipped ?? []) byCustomer.set(skip.customer_id, skip.reason);
-    for (const item of items)
-      if (item.kind === 'visit.skip' && item.state !== 'BLOCKED') {
+    for (const item of workSinceDay)
+      if (item.kind === 'visit.skip') {
         const who = String(item.payload.customer_id ?? '');
         if (onRound.has(who)) byCustomer.set(who, String(item.payload.reason ?? 'OTHER'));
       }
     return [...byCustomer].map(([customer_id, reason]) => ({ customer_id, reason }));
-  }, [day?.skipped, items, onRound]);
+  }, [day?.skipped, workSinceDay, onRound]);
 
   // The inbox. Worked out from what is already here, every time, so an alert that has stopped
   // being true has stopped existing and there is nothing to mark as read.
@@ -451,6 +478,7 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
       skipsToday,
       alerts,
       badge,
+      workSinceDay,
       lang,
       setLang,
       words,
@@ -473,6 +501,7 @@ export function FieldProvider({ children }: { children: React.ReactNode }) {
       skipsToday,
       alerts,
       badge,
+      workSinceDay,
       lang,
       setLang,
       words,

@@ -13,6 +13,16 @@ import { useField } from '../../src/state';
 import { colour } from '../../src/theme';
 import { Card, Heading, Row, Screen, Soft, Title } from '../../src/ui';
 
+// A moment, in the reader's own clock. The same thing the desk app does with a visit time — a
+// rep reading `2026-11-30T12:34:42.455Z` is reading machine output, which is what this screen
+// showed the first time it was run on a handset.
+const atTime = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+
+// A working day is a date, not a moment: Postgres sends it as midnight UTC and the time part is
+// noise that would read as an event at midnight.
+const onDay = (value: string) => String(value).slice(0, 10);
+
 type History = {
   customer: {
     id: string;
@@ -20,6 +30,7 @@ type History = {
     name: string;
     town: string;
     type: string;
+    type_name: string;
     visit_norm_per_month: number | null;
   };
   from: string;
@@ -73,9 +84,9 @@ export default function ShopHistory() {
               data.visits.map((v) => (
                 <Row
                   key={v.id}
-                  title={v.visit_date}
+                  title={onDay(v.visit_date)}
                   note={[
-                    v.checked_in_at,
+                    atTime(v.checked_in_at),
                     v.minutes === null ? null : `${v.minutes} min`,
                     v.distance_m === null ? null : `${v.distance_m} m away`,
                     v.out_of_fence ? 'flagged' : null,
@@ -89,7 +100,9 @@ export default function ShopHistory() {
             )}
             {data.customer.visit_norm_per_month ? (
               <Soft>
-                {`A ${data.customer.type} is planned for ${data.customer.visit_norm_per_month} a month.`}
+                {`A ${data.customer.type_name || data.customer.type} is planned for ${
+                  data.customer.visit_norm_per_month
+                } ${data.customer.visit_norm_per_month === 1 ? 'visit' : 'visits'} a month.`}
               </Soft>
             ) : null}
           </Card>
@@ -103,7 +116,7 @@ export default function ShopHistory() {
                 <Row
                   key={s.id}
                   title={SKIP_LABELS[s.reason as keyof typeof SKIP_LABELS] ?? s.reason}
-                  note={[s.skipped_on, s.note].filter(Boolean).join(' · ')}
+                  note={[onDay(s.skipped_on), s.note].filter(Boolean).join(' · ')}
                 />
               ))
             )}

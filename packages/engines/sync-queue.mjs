@@ -302,6 +302,35 @@ export function readyToSend(items = [], { now = Date.now(), limit = 1 } = {}) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// What the server cannot already know about
+// ---------------------------------------------------------------------------
+
+// RCH-11. The phone shows a day as the server reported it **plus** whatever it is still
+// carrying. Working out that second half from the whole outbox is wrong, and wrong in a way that
+// only appears on the second day of use: settled work is kept for seven days, so yesterday's
+// `attendance.start` and `attendance.end` were still in the box this morning and the app showed
+// a fresh day as already closed — with no way to start one. The same reading made yesterday's
+// check-in count as a call at a shop that is also on today's round.
+//
+// An item belongs in that second half only if the server's own answer cannot already include it:
+//
+//   * **QUEUED** — it has never arrived, so no report of the day can mention it. It still counts
+//     for today, because the routes date work when it lands, not when it was made.
+//   * **sent after the day was fetched** — it arrived, but after the server answered, so that
+//     answer predates it.
+//
+// Anything else is either already in the server's figures or belongs to another day. BLOCKED is
+// neither: it never arrived and will not without a person, so it is not work that happened.
+export function unseenByServer(items = [], { since = 0 } = {}) {
+  const after = Number(since) || 0;
+  return (items ?? []).filter((item) => {
+    if (item?.state === 'BLOCKED') return false;
+    if (item?.state === 'QUEUED') return true;
+    return Number(item?.createdAt ?? 0) >= after;
+  });
+}
+
 // Everything this item waits for, which for most kinds is nothing or one thing. Read from the
 // payload rather than stored beside it, so a dependency can never disagree with the request that
 // is actually sent. A field that already holds a real id is not waiting for anything, which is
