@@ -32,7 +32,7 @@ const NUMBER_HELP: Record<string, string> = {
 export default function Kyc() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush } = useField();
+  const { day, push, flush, words } = useField();
   const [kycTypeId, setKycTypeId] = useState<string | null>(null);
   const [number, setNumber] = useState('');
   const [shot, setShot] = useState<{ uri: string; name: string; contentType: string } | null>(null);
@@ -95,7 +95,7 @@ export default function Kyc() {
       ) : (
         <Card>
           <Choice
-            label="Which document"
+            label={words('field.which_document')}
             options={asked.map((a) => ({ id: a.id, name: a.name }))}
             value={kycTypeId}
             onChange={setKycTypeId}
@@ -111,7 +111,7 @@ export default function Kyc() {
               {shot ? '1 photo taken' : 'A photo is required: the document is the photo.'}
             </Soft>
             <Big
-              label={shot ? 'Take it again' : 'Photograph the document'}
+              label={shot ? words('do.photo_again') : words('do.kyc_photo')}
               onPress={() => void takePhoto('kyc.jpg').then((t) => t && setShot(t))}
               tone="quiet"
               testID="kyc-photo"
@@ -135,7 +135,7 @@ export default function Kyc() {
       ) : null}
 
       <Big
-        label={busy ? 'Saving…' : 'Save the document'}
+        label={busy ? words('busy.saving') : words('do.save_document')}
         onPress={() => void save()}
         disabled={!ok || busy}
         testID="save-kyc"

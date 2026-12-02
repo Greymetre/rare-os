@@ -14,7 +14,7 @@ import { colour, space } from '../src/theme';
 import { Big, Body, Card, Heading, Row, Screen, Soft, Title } from '../src/ui';
 
 export default function Queue() {
-  const { items, outcome, flush } = useField();
+  const { items, outcome, flush, words } = useField();
   const [busy, setBusy] = useState(false);
   const view = queueSummary(items);
 
@@ -50,7 +50,7 @@ export default function Queue() {
       ) : null}
 
       <Big
-        label={busy ? 'Sending…' : 'Send now'}
+        label={busy ? words('busy.sending') : words('do.send_now')}
         onPress={() => void sendNow()}
         disabled={busy}
         testID="send-now"

@@ -20,7 +20,7 @@ import { Big, Body, Card, Field, Soft, Title } from '../src/ui';
 
 export default function SignIn() {
   const router = useRouter();
-  const { setSignedIn, refreshDay, flush, items } = useField();
+  const { setSignedIn, refreshDay, flush, items, words } = useField();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -76,17 +76,23 @@ export default function SignIn() {
 
       <Card>
         <Field
-          label="Email"
+          label={words('field.email')}
           value={email}
           onChange={setEmail}
           keyboard="email-address"
           placeholder="you@company.com"
           testID="email"
         />
-        <Field label="Password" value={password} onChange={setPassword} secure testID="password" />
+        <Field
+          label={words('field.password')}
+          value={password}
+          onChange={setPassword}
+          secure
+          testID="password"
+        />
         {needsCode ? (
           <Field
-            label="Six-digit code"
+            label={words('field.otp')}
             value={code}
             onChange={setCode}
             keyboard="number-pad"
@@ -117,7 +123,7 @@ export default function SignIn() {
       ) : null}
 
       <Big
-        label={busy ? 'Signing in…' : 'Sign in'}
+        label={busy ? words('busy.signing_in') : words('do.sign_in')}
         onPress={() => void go()}
         disabled={!ready || busy}
         testID="sign-in"

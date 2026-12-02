@@ -32,6 +32,7 @@ export default function Today() {
     visitsToday,
     skipsToday,
     workSinceDay,
+    words,
   } = useField();
   const [workType, setWorkType] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +45,7 @@ export default function Today() {
           <Body>Your round has not reached this phone yet.</Body>
           <Soft>Connect to a network once and it will be saved here for the day.</Soft>
         </Card>
-        <Big label="Try again" onPress={() => void refreshDay()} tone="quiet" />
+        <Big label={words('do.try_again')} onPress={() => void refreshDay()} tone="quiet" />
       </Screen>
     );
 
@@ -133,13 +134,13 @@ export default function Today() {
           <Heading>Start your day</Heading>
           <Soft>Pick what you are doing today. Your location and a selfie go with it.</Soft>
           <Choice
-            label="Work type"
+            label={words('field.work_type')}
             options={day.work_types.map((w) => ({ id: w.id, name: w.name }))}
             value={workType}
             onChange={setWorkType}
           />
           <Big
-            label={busy ? 'Starting…' : 'Start my day'}
+            label={busy ? words('busy.starting') : words('do.start_day')}
             onPress={() => void startDay()}
             disabled={busy || !workType || !may('attendance.start')}
             testID="start-day"
@@ -170,9 +171,9 @@ export default function Today() {
 
       {started && !ended ? (
         <>
-          <Big label="Today's beat" onPress={() => router.push('/(tabs)/beat')} />
+          <Big label={words('do.todays_beat')} onPress={() => router.push('/(tabs)/beat')} />
           <Big
-            label={busy ? 'Ending…' : 'End my day'}
+            label={busy ? words('busy.ending') : words('do.end_day')}
             onPress={() => void endDay()}
             tone="quiet"
             disabled={busy || !may('attendance.end')}
@@ -208,7 +209,7 @@ export default function Today() {
 
       <Card style={{ borderColor: badge > 0 ? colour.stopped : colour.line }}>
         <Row
-          title="Alerts"
+          title={words('screen.alerts')}
           note={
             alerts.length === 0
               ? 'Nothing needs your attention'
@@ -221,7 +222,7 @@ export default function Today() {
           testID="open-inbox"
         />
         <Row
-          title="The queue"
+          title={words('screen.queue')}
           note="What is still on this phone"
           right="Open"
           onPress={() => router.push('/queue')}

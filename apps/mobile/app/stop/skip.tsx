@@ -27,7 +27,7 @@ import { Big, Body, Card, Choice, Field, Screen, Soft, Title } from '../../src/u
 export default function Skip() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush, openVisitFor, lang } = useField();
+  const { day, push, flush, openVisitFor, lang, words } = useField();
   const REASONS = SKIP_REASONS.map((id: string) => ({ id, name: skipLabel(id, lang) }));
   const [reason, setReason] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -92,9 +92,14 @@ export default function Skip() {
       <Soft>{[stop.code, stop.town].filter(Boolean).join(' · ')}</Soft>
 
       <Card>
-        <Choice label="What happened" options={REASONS} value={reason} onChange={setReason} />
+        <Choice
+          label={words('field.what_happened')}
+          options={REASONS}
+          value={reason}
+          onChange={setReason}
+        />
         <Field
-          label={reason === 'OTHER' ? 'What happened *' : 'Anything to add (optional)'}
+          label={reason === 'OTHER' ? words('field.what_happened') + ' *' : words('field.add_note')}
           value={note}
           onChange={setNote}
           placeholder="A few words"
@@ -117,7 +122,7 @@ export default function Skip() {
       </Card>
 
       <Big
-        label={busy ? 'Saving…' : 'Record this shop as not called on'}
+        label={busy ? words('busy.saving') : words('do.record_skip')}
         onPress={() => void save()}
         disabled={busy || !review.ok}
         testID="save-skip"

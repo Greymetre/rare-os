@@ -21,7 +21,7 @@ const MODES = [
 export default function CollectPad() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush } = useField();
+  const { day, push, flush, words } = useField();
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<string | null>('CASH');
   const [reference, setReference] = useState('');
@@ -77,17 +77,17 @@ export default function CollectPad() {
 
       <Card>
         <Field
-          label="Amount"
+          label={words('field.amount')}
           value={amount}
           onChange={setAmount}
           keyboard="decimal-pad"
           placeholder="0"
           testID="amount"
         />
-        <Choice label="How" options={MODES} value={mode} onChange={setMode} />
+        <Choice label={words('field.how')} options={MODES} value={mode} onChange={setMode} />
         {mode && mode !== 'CASH' ? (
           <Field
-            label={mode === 'CHEQUE' ? 'Cheque number' : 'Reference'}
+            label={mode === 'CHEQUE' ? words('field.cheque_number') : words('field.reference')}
             value={reference}
             onChange={setReference}
             testID="reference"
@@ -96,7 +96,7 @@ export default function CollectPad() {
       </Card>
 
       <Big
-        label={busy ? 'Saving…' : 'Save the collection'}
+        label={busy ? words('busy.saving') : words('do.save_collection')}
         onPress={() => void save()}
         disabled={!ok || busy}
         testID="save-receipt"

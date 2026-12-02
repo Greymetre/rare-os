@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { get, type Fetched } from './net';
 import { Big, Body, Card, Soft } from './ui';
 import { colour } from './theme';
+import { useField } from './state';
 
 export function useOnline<T>(path: string, query: Record<string, string> = {}) {
   const key = JSON.stringify(query);
@@ -20,6 +21,7 @@ export function useOnline<T>(path: string, query: Record<string, string> = {}) {
 }
 
 export function Waiting({ state, reload }: { state: Fetched<unknown> | null; reload: () => void }) {
+  const { words } = useField();
   if (!state)
     return (
       <Card>
@@ -31,14 +33,14 @@ export function Waiting({ state, reload }: { state: Fetched<unknown> | null; rel
       <Card style={{ borderColor: colour.waiting }}>
         <Body>This screen needs a network.</Body>
         <Soft>Your day's own work does not — it is saved on the phone and sent later.</Soft>
-        <Big label="Try again" onPress={reload} tone="quiet" />
+        <Big label={words('do.try_again')} onPress={reload} tone="quiet" />
       </Card>
     );
   if (state.error)
     return (
       <Card style={{ borderColor: colour.stopped }}>
         <Body>{state.error}</Body>
-        <Big label="Try again" onPress={reload} tone="quiet" />
+        <Big label={words('do.try_again')} onPress={reload} tone="quiet" />
       </Card>
     );
   return null;

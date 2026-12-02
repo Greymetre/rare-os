@@ -26,7 +26,7 @@ export default function Me() {
       </Card>
 
       <Big label={words('do.send_now')} onPress={() => void flush(true)} testID="send-now" />
-      <Big label="Get today's round again" onPress={() => void refreshDay()} tone="quiet" />
+      <Big label={words('do.refresh_day')} onPress={() => void refreshDay()} tone="quiet" />
 
       <Card>
         <Heading>Attendance</Heading>

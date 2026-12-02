@@ -16,7 +16,7 @@ import { Big, Body, Card, Heading, Screen, Soft, Title } from '../../src/ui';
 export default function OrderPad() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush, openVisitFor } = useField();
+  const { day, push, flush, openVisitFor, words } = useField();
   const [units, setUnits] = useState<Record<string, number>>({});
 
   const stop = day?.stops.find((s) => s.customer_id === id);
@@ -111,7 +111,7 @@ export default function OrderPad() {
       </Card>
 
       <Big
-        label="Save the order"
+        label={words('do.save_order')}
         onPress={() => void save()}
         disabled={!lines.length}
         testID="save-order"

@@ -42,7 +42,13 @@ function sourceFiles() {
   const files = [];
   function walk(path) {
     for (const entry of readdirSync(path, { withFileTypes: true })) {
-      if (['dist', 'node_modules', '.local'].includes(entry.name)) continue;
+      // `ios` and `android` are written by `expo prebuild` when somebody builds the field app
+      // natively. They are gitignored, so they are not what this test means by **tracked**
+      // source — and they carry the Hermes engine, a JavaScript interpreter whose binaries
+      // match every "dynamic evaluation" pattern here by their nature. Scanning them turns this
+      // suite red on any machine that has ever made a native build, which trains people to
+      // ignore it.
+      if (['dist', 'node_modules', '.local', 'ios', 'android'].includes(entry.name)) continue;
       const full = join(path, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile() && allowed.has(extname(entry.name))) files.push(full);

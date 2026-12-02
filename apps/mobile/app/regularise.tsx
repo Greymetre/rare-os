@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { post, today } from '../src/net';
 import { useOnline, Waiting } from '../src/online';
+import { useField } from '../src/state';
 import { Big, Body, Card, Field, Heading, Row, Screen, Soft, Title } from '../src/ui';
 
 type Corrections = {
@@ -19,6 +20,7 @@ type Corrections = {
 };
 
 export default function Regularise() {
+  const { words } = useField();
   const { state, reload } = useOnline<Corrections>('reach/attendance/corrections', {});
   const [date, setDate] = useState(today());
   const [start, setStart] = useState('');
@@ -55,30 +57,30 @@ export default function Regularise() {
       <Soft>The day you worked, and what the times should have been.</Soft>
       <Card>
         <Field
-          label="Day"
+          label={words('field.day')}
           value={date}
           onChange={setDate}
           placeholder="YYYY-MM-DD"
           testID="work-date"
         />
         <Field
-          label="Started at"
+          label={words('field.started_at')}
           value={start}
           onChange={setStart}
           placeholder="09:15"
           testID="start-time"
         />
         <Field
-          label="Ended at"
+          label={words('field.ended_at')}
           value={end}
           onChange={setEnd}
           placeholder="18:00"
           testID="end-time"
         />
-        <Field label="Why" value={reason} onChange={setReason} testID="why" />
+        <Field label={words('field.why')} value={reason} onChange={setReason} testID="why" />
         {problem ? <Soft>{problem}</Soft> : null}
         <Big
-          label={sending ? 'Sending…' : 'Ask for a correction'}
+          label={sending ? words('busy.sending') : words('do.ask_correction')}
           onPress={() => void ask()}
           disabled={sending || !reason.trim()}
           testID="ask-correction"

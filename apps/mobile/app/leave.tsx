@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { post, today } from '../src/net';
 import { useOnline, Waiting } from '../src/online';
+import { useField } from '../src/state';
 import { colour } from '../src/theme';
 import { Big, Body, Card, Choice, Field, Heading, Row, Screen, Soft, Title } from '../src/ui';
 
@@ -22,6 +23,7 @@ type LeaveList = {
 };
 
 export default function Leave() {
+  const { words } = useField();
   const { state, reload } = useOnline<LeaveList>('reach/attendance/leave', { mine: 'true' });
   const [type, setType] = useState<string | null>(null);
   const [from, setFrom] = useState(today());
@@ -75,23 +77,34 @@ export default function Leave() {
           <Card>
             <Heading>Ask for leave</Heading>
             <Choice
-              label="Type"
+              label={words('field.type')}
               options={state.data.leaveTypes.map((t) => ({ id: t.id, name: t.name }))}
               value={type}
               onChange={setType}
             />
             <Field
-              label="From"
+              label={words('field.from')}
               value={from}
               onChange={setFrom}
               placeholder="YYYY-MM-DD"
               testID="from"
             />
-            <Field label="To" value={to} onChange={setTo} placeholder="YYYY-MM-DD" testID="to" />
-            <Field label="Reason" value={reason} onChange={setReason} testID="reason" />
+            <Field
+              label={words('field.to')}
+              value={to}
+              onChange={setTo}
+              placeholder="YYYY-MM-DD"
+              testID="to"
+            />
+            <Field
+              label={words('field.reason')}
+              value={reason}
+              onChange={setReason}
+              testID="reason"
+            />
             {problem ? <Soft>{problem}</Soft> : null}
             <Big
-              label={sending ? 'Sending…' : 'Ask for leave'}
+              label={sending ? words('busy.sending') : words('do.ask_leave')}
               onPress={() => void apply()}
               disabled={sending || !type}
               testID="apply-leave"

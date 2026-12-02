@@ -60,6 +60,62 @@ export const WORDS = {
   'do.sign_out': { en: 'Sign out', hi: 'साइन आउट' },
   'do.try_again': { en: 'Try again', hi: 'फिर कोशिश करें' },
 
+  'do.save_order': { en: 'Save the order', hi: 'ऑर्डर सेव करें' },
+  'do.save_shelf': { en: 'Save and run the audit', hi: 'सेव करें और ऑडिट चलाएँ' },
+  'do.save_collection': { en: 'Save the collection', hi: 'वसूली सेव करें' },
+  'do.save_document': { en: 'Save the document', hi: 'कागज़ सेव करें' },
+  'do.record_skip': {
+    en: 'Record this shop as not called on',
+    hi: 'दर्ज करें कि यहाँ नहीं गए',
+  },
+  'do.shelf_photo': { en: 'Take a shelf photo', hi: 'शेल्फ़ की फ़ोटो लें' },
+  'do.kyc_photo': { en: 'Photograph the document', hi: 'कागज़ की फ़ोटो लें' },
+  'do.photo_again': { en: 'Take it again', hi: 'दोबारा लें' },
+  'do.tag_here': { en: 'Tag the shop here', hi: 'दुकान की जगह यहीं दर्ज करें' },
+  'do.todays_beat': { en: "Today's beat", hi: 'आज की बीट' },
+  'do.refresh_day': { en: "Get today's round again", hi: 'आज का राउंड फिर से लें' },
+  'do.go_there': { en: 'Go there', hi: 'वहाँ जाएँ' },
+  'do.sign_in': { en: 'Sign in', hi: 'साइन इन करें' },
+  'do.ask_leave': { en: 'Ask for leave', hi: 'छुट्टी माँगें' },
+  'do.ask_correction': { en: 'Ask for a correction', hi: 'सुधार माँगें' },
+  'do.send_request': { en: 'Send the request', hi: 'अनुरोध भेजें' },
+
+  // ---- While it is happening. A button that changes its own words is how this app says
+  // "working" without a spinner, so these are read as often as the actions themselves. ----
+  'busy.starting': { en: 'Starting…', hi: 'शुरू हो रहा है…' },
+  'busy.ending': { en: 'Ending…', hi: 'बंद हो रहा है…' },
+  'busy.checking_in': { en: 'Checking in…', hi: 'चेक-इन हो रहा है…' },
+  'busy.checking_out': { en: 'Checking out…', hi: 'चेक-आउट हो रहा है…' },
+  'busy.saving': { en: 'Saving…', hi: 'सेव हो रहा है…' },
+  'busy.sending': { en: 'Sending…', hi: 'भेजा जा रहा है…' },
+  'busy.signing_in': { en: 'Signing in…', hi: 'साइन इन हो रहा है…' },
+  'busy.locating': { en: 'Reading your location…', hi: 'आपकी जगह पढ़ी जा रही है…' },
+
+  // ---- What a rep is asked for. Short labels above a box, not prose: the same class of word
+  // as a button, and leaving them English beside a Hindi button is how a screen reads as
+  // half-finished. ----
+  'field.what_happened': { en: 'What happened', hi: 'क्या हुआ' },
+  'field.add_note': { en: 'Anything to add (optional)', hi: 'कुछ और बताना हो (वैकल्पिक)' },
+  'field.work_type': { en: 'Work type', hi: 'काम का प्रकार' },
+  'field.amount': { en: 'Amount', hi: 'रकम' },
+  'field.how': { en: 'How', hi: 'कैसे' },
+  'field.reference': { en: 'Reference', hi: 'संदर्भ' },
+  'field.cheque_number': { en: 'Cheque number', hi: 'चेक नंबर' },
+  'field.which_document': { en: 'Which document', hi: 'कौन सा कागज़' },
+  'field.type': { en: 'Type', hi: 'प्रकार' },
+  'field.from': { en: 'From', hi: 'से' },
+  'field.to': { en: 'To', hi: 'तक' },
+  'field.day': { en: 'Day', hi: 'दिन' },
+  'field.why': { en: 'Why', hi: 'क्यों' },
+  'field.why_optional': { en: 'Why (optional)', hi: 'क्यों (वैकल्पिक)' },
+  'field.reason': { en: 'Reason', hi: 'कारण' },
+  'field.started_at': { en: 'Started at', hi: 'शुरू किया' },
+  'field.ended_at': { en: 'Ended at', hi: 'खत्म किया' },
+  'field.asking_for': { en: 'What you are asking for', hi: 'आप क्या माँग रहे हैं' },
+  'field.email': { en: 'Email', hi: 'ईमेल' },
+  'field.password': { en: 'Password', hi: 'पासवर्ड' },
+  'field.otp': { en: 'Six-digit code', hi: 'छह अंकों का कोड' },
+
   // ---- Where a rep can be ----
   'screen.today': { en: 'Today', hi: 'आज' },
   'screen.beat': { en: 'Beat', hi: 'बीट' },
@@ -70,6 +126,12 @@ export const WORDS = {
   'screen.month': { en: 'My month', hi: 'मेरा महीना' },
   'screen.leave': { en: 'Leave', hi: 'छुट्टी' },
   'screen.regularise': { en: 'Fix a punch', hi: 'हाज़िरी सुधारें' },
+  'screen.shop': { en: 'Shop', hi: 'दुकान' },
+  'screen.collect': { en: 'Collect', hi: 'वसूली' },
+  'screen.tag': { en: 'Where the shop is', hi: 'दुकान कहाँ है' },
+  'screen.skip': { en: 'Not called on', hi: 'यहाँ नहीं गए' },
+  'screen.history': { en: 'This shop before', hi: 'इस दुकान का पिछला रिकॉर्ड' },
+  'screen.change': { en: 'Ask for a change', hi: 'बदलाव माँगें' },
 
   // ---- RCH-11: the inbox ----
   'alert.DAY_NOT_STARTED': { en: 'Your day has not been started', hi: 'आपका दिन शुरू नहीं हुआ है' },

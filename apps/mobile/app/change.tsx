@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { post, thisMonth, today } from '../src/net';
 import { useOnline, Waiting } from '../src/online';
+import { useField } from '../src/state';
 import { Big, Body, Card, Choice, Field, Heading, Row, Screen, Soft, Title } from '../src/ui';
 
 type Plan = { plan: { id: string; month: string; status: string } | null };
@@ -20,6 +21,7 @@ type Changes = {
 };
 
 export default function Change() {
+  const { words } = useField();
   const month = thisMonth();
   const plan = useOnline<Plan>('reach/tour/plan', { month });
   const changes = useOnline<Changes>('reach/tour/changes', {});
@@ -67,14 +69,14 @@ export default function Change() {
         <Card>
           <Heading>What should be different</Heading>
           <Field
-            label="Day"
+            label={words('field.day')}
             value={date}
             onChange={setDate}
             placeholder="YYYY-MM-DD"
             testID="change-date"
           />
           <Choice
-            label="What you are asking for"
+            label={words('field.asking_for')}
             options={[
               { id: 'ADD', name: 'Add a day' },
               { id: 'MOVE', name: 'Move a day' },
@@ -83,10 +85,15 @@ export default function Change() {
             value={objective}
             onChange={setObjective}
           />
-          <Field label="Why" value={reason} onChange={setReason} testID="change-why" />
+          <Field
+            label={words('field.why')}
+            value={reason}
+            onChange={setReason}
+            testID="change-why"
+          />
           {problem ? <Soft>{problem}</Soft> : null}
           <Big
-            label={sending ? 'Sending…' : 'Send the request'}
+            label={sending ? words('busy.sending') : words('do.send_request')}
             onPress={() => void ask()}
             disabled={sending || !objective || !reason.trim()}
             testID="ask-change"

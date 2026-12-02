@@ -7,6 +7,13 @@ playwright-report
 package-lock.json
 # Expo generates these; they are gitignored and not ours to format.
 **/.expo
+# Written by `expo prebuild` when somebody builds the field app natively, to run it on a
+# simulator as its own app rather than inside Expo Go. Thousands of generated files, gitignored
+# like `dist`, and not ours to format — but prettier does not read .gitignore, so without this a
+# clean tree fails `format:check` on any machine that has ever made a native build.
+apps/mobile/ios
+apps/mobile/android
+
 # Written by `expo` the first time the mobile tree is typechecked. It is gitignored, so it is
 # absent in CI (where format:check runs first) and present on any machine that has built the app
 # — which made `npm run format:check` fail locally and pass in CI for the same commit.

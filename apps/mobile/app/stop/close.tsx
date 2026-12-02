@@ -20,7 +20,7 @@ import { Big, Body, Card, Choice, Field, Heading, Screen, Soft, Title } from '..
 export default function ClosePad() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush, openVisitFor } = useField();
+  const { day, push, flush, openVisitFor, words } = useField();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
@@ -118,7 +118,7 @@ export default function ClosePad() {
       ) : null}
 
       <Big
-        label={busy ? 'Checking out…' : 'Check out'}
+        label={busy ? words('busy.checking_out') : words('do.check_out')}
         onPress={() => void save()}
         disabled={busy || missing.length > 0}
         testID="check-out"

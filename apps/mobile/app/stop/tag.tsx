@@ -23,7 +23,7 @@ import { Big, Body, Card, Field, Heading, Screen, Soft, Title } from '../../src/
 export default function Tag() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, push, flush } = useField();
+  const { day, push, flush, words } = useField();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   // Found while running this on a handset: with no fix the button did its work — nothing — and
@@ -88,7 +88,12 @@ export default function Tag() {
       </Card>
 
       <Card>
-        <Field label="Why (optional)" value={reason} onChange={setReason} testID="tag-reason" />
+        <Field
+          label={words('field.why_optional')}
+          value={reason}
+          onChange={setReason}
+          testID="tag-reason"
+        />
         <Soft>
           A sentence helps whoever decides the move — &ldquo;the shop moved two doors down&rdquo;.
         </Soft>
@@ -101,7 +106,7 @@ export default function Tag() {
       ) : null}
 
       <Big
-        label={busy ? 'Reading your location…' : 'Tag the shop here'}
+        label={busy ? words('busy.locating') : words('do.tag_here')}
         onPress={() => void save()}
         disabled={busy}
         testID="save-tag"

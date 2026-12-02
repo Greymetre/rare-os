@@ -73,7 +73,7 @@ export default function Inbox() {
             <Soft>{'₹' + Number(alert.total).toLocaleString('en-IN') + ' in all'}</Soft>
           ) : null}
           <Big
-            label="Go there"
+            label={words('do.go_there')}
             tone="quiet"
             onPress={() =>
               router.push(SCREENS[(alert.screen as keyof typeof SCREENS) ?? 'today'] ?? '/queue')

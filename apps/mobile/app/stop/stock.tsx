@@ -128,7 +128,7 @@ export default function Shelf() {
           <Heading>Display check</Heading>
           <Soft>{shot ? '1 shelf photo' : 'No photo yet. One is enough, and it is optional.'}</Soft>
           <Big
-            label={shot ? 'Take it again' : 'Take a shelf photo'}
+            label={shot ? words('do.photo_again') : words('do.shelf_photo')}
             onPress={() => void addPhoto()}
             tone="quiet"
             testID="shelf-photo"
@@ -148,7 +148,7 @@ export default function Shelf() {
       ) : null}
 
       <Big
-        label={busy ? 'Saving…' : 'Save and run the audit'}
+        label={busy ? words('busy.saving') : words('do.save_shelf')}
         onPress={() => void save()}
         disabled={!answered || busy}
         testID="save-shelf"

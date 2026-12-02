@@ -38,7 +38,7 @@ import { Big, Body, Card, Heading, Row, Screen, Soft, Title } from '../../src/ui
 export default function Stop() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { day, workSinceDay, push, flush, may, openVisitFor, skipsToday } = useField();
+  const { day, workSinceDay, push, flush, may, openVisitFor, skipsToday, words } = useField();
   const [busy, setBusy] = useState(false);
   // Where the phone thinks it is. Asked for once when the screen opens, so the rep can see how
   // far from the shop they are *before* they commit to a check-in rather than reading it in a
@@ -165,16 +165,21 @@ export default function Stop() {
       <View style={{ flexDirection: 'row', gap: space.sm }}>
         {stop.latitude !== null ? (
           <View style={{ flex: 1 }}>
-            <Big label="Navigate" onPress={navigate} tone="quiet" testID="navigate" />
+            <Big label={words('do.navigate')} onPress={navigate} tone="quiet" testID="navigate" />
           </View>
         ) : null}
         {stop.phone ? (
           <View style={{ flex: 1 }}>
-            <Big label="Call" onPress={call} tone="quiet" testID="call" />
+            <Big label={words('do.call')} onPress={call} tone="quiet" testID="call" />
           </View>
         ) : null}
         <View style={{ flex: 1 }}>
-          <Big label="History" onPress={() => go('history')} tone="quiet" testID="to-history" />
+          <Big
+            label={words('do.history')}
+            onPress={() => go('history')}
+            tone="quiet"
+            testID="to-history"
+          />
         </View>
       </View>
 
@@ -248,14 +253,14 @@ export default function Stop() {
             </Soft>
           )}
           <Big
-            label={busy ? 'Checking in…' : 'Check in here'}
+            label={busy ? words('busy.checking_in') : words('do.check_in')}
             onPress={() => void arrive()}
             disabled={busy || !may('visit.checkin')}
             testID="check-in"
           />
           {may('visit.skip') ? (
             <Big
-              label="Skip with a reason"
+              label={words('do.skip')}
               onPress={() => go('skip')}
               tone="quiet"
               testID="to-skip"
@@ -275,11 +280,11 @@ export default function Stop() {
             <Row title="What you can do here" note="Each one is saved on the phone first" />
           </Card>
           {may('order.place') ? (
-            <Big label="Take the order" onPress={() => go('order')} testID="to-order" />
+            <Big label={words('do.order')} onPress={() => go('order')} testID="to-order" />
           ) : null}
           {may('stock.check') ? (
             <Big
-              label="Stock and display"
+              label={words('do.stock')}
               onPress={() => go('stock')}
               tone="quiet"
               testID="to-stock"
@@ -287,30 +292,30 @@ export default function Stop() {
           ) : null}
           {may('receipt.collect') ? (
             <Big
-              label="Collect payment"
+              label={words('do.collect')}
               onPress={() => go('collect')}
               tone="quiet"
               testID="to-collect"
             />
           ) : null}
           {may('kyc.collect') ? (
-            <Big
-              label="Collect a document"
-              onPress={() => go('kyc')}
-              tone="quiet"
-              testID="to-kyc"
-            />
+            <Big label={words('do.kyc')} onPress={() => go('kyc')} tone="quiet" testID="to-kyc" />
           ) : null}
           {may('outlet.tag') ? (
             <Big
-              label={stop.latitude === null ? 'Tag where this shop is' : 'Re-tag this shop'}
+              label={stop.latitude === null ? words('do.tag') : words('do.retag')}
               onPress={() => go('tag')}
               tone="quiet"
               testID="to-tag"
             />
           ) : null}
           {may('visit.checkout') ? (
-            <Big label="Check out" onPress={() => go('close')} tone="quiet" testID="to-close" />
+            <Big
+              label={words('do.check_out')}
+              onPress={() => go('close')}
+              tone="quiet"
+              testID="to-close"
+            />
           ) : null}
         </>
       )}
