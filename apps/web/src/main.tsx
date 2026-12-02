@@ -67,6 +67,80 @@ function Brand() {
     </div>
   );
 }
+// The four levers the platform is named after — R·A·R·E — in the client's own words
+// (RARE_OS_Developer_Handover_27Oct2026/04_Product_Docs/RARE_OS_Orientation.md:14-20). TOC and
+// DDMRP are engines inside Availability, never levers of their own, which is why they are named
+// in its copy rather than given a lever each.
+//
+// Two of the four are not built. Saying so here is deliberate: the strip used to highlight
+// Availability alone, hardcoded since the first commit because it was the only module that
+// existed — so by the time Reach went live the page was quietly out of date, and the highlight
+// read as a selected tab that did nothing when clicked.
+const LEVERS = [
+  {
+    name: 'Range',
+    live: false,
+    lines: ['Assortment and hero-SKU concentration.', 'What to push, what to add, what to drop.'],
+  },
+  {
+    name: 'Availability',
+    live: true,
+    lines: ['Right stock, right place.', 'TOC scheduling and DDMRP buffers, in one workspace.'],
+  },
+  {
+    name: 'Reach',
+    live: true,
+    lines: ['Field force, beats and routes.', 'Secondary sales and collections, from the phone.'],
+  },
+  {
+    name: 'Engagement',
+    live: false,
+    lines: ['Dealer portal and loyalty apps.', 'A conversational channel to the end customer.'],
+  },
+];
+function Levers() {
+  const [at, setAt] = useState(0);
+  const [pinned, setPinned] = useState(false);
+  useEffect(() => {
+    // Text that rewrites itself needs a way to stop it (WCAG 2.2.2), so each lever is a real
+    // button: clicking one pins it and the rotation ends. A reader who asked for less motion is
+    // never moved at all — they get Range, and may click their way to any of the others.
+    if (pinned || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = setInterval(() => setAt((i) => (i + 1) % LEVERS.length), 5000);
+    return () => clearInterval(timer);
+  }, [pinned]);
+  const lever = LEVERS[at];
+  return (
+    <div className="levers">
+      <div className="lever-list">
+        {LEVERS.map((l, i) => (
+          <button
+            key={l.name}
+            type="button"
+            className={i === at ? 'active' : ''}
+            aria-pressed={i === at}
+            onClick={() => {
+              setAt(i);
+              setPinned(true);
+            }}
+          >
+            {l.name}
+          </button>
+        ))}
+      </div>
+      <div className="lever-copy">
+        <span className="lever-text">
+          {lever.lines[0]}
+          <br />
+          {lever.lines[1]}
+        </span>
+        <span className={'lever-state' + (lever.live ? ' live' : '')}>
+          {lever.live ? 'Live' : 'Coming'}
+        </span>
+      </div>
+    </div>
+  );
+}
 function App() {
   const [openingLogin, setOpeningLogin] = useState(false);
   useEffect(() => {
@@ -233,12 +307,7 @@ function App() {
               working day.
             </h1>
             <p>Bring people, materials and production together in one workspace.</p>
-            <div className="lever-list">
-              <span>Range</span>
-              <span className="active">Availability</span>
-              <span>Reach</span>
-              <span>Engagement</span>
-            </div>
+            <Levers />
           </div>
           <small>RARE OS · Operations workspace</small>
         </section>

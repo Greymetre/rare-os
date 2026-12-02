@@ -161,6 +161,89 @@ test('responsive dashboard and real-browser screenshots', async ({ page }) => {
   await expect(page.getByRole('link', { name: /sign in securely/i })).toBeVisible();
 });
 
+test('the four levers take turns, can be pinned, and cannot lie about what is built', async ({
+  page,
+}) => {
+  // The strip used to highlight Availability alone, hardcoded since the first commit because it
+  // was the only module there was. By the time Reach went live the login page had been out of
+  // date for weeks and nobody noticed, because nothing asserted it. This is that assertion.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const lit = page.locator('.lever-list .active');
+  const copy = page.locator('.lever-text');
+  const state = page.locator('.lever-state');
+
+  // It begins at the first lever and moves on by itself.
+  await expect(lit).toHaveText('Range');
+  await expect.poll(async () => lit.innerText(), { timeout: 9000 }).toBe('Availability');
+
+  // Clicking one stops the rotation: text that rewrites itself needs a way to stop it.
+  await page.getByRole('button', { name: 'Reach', exact: true }).click();
+  await expect(lit).toHaveText('Reach');
+  await expect(page.getByRole('button', { name: 'Reach', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.waitForTimeout(6000);
+  await expect(lit).toHaveText('Reach');
+
+  // Each lever says something of its own, in two lines, and claims Live or Coming.
+  const claims = new Map<string, string>();
+  const said = new Set<string>();
+  for (const name of ['Range', 'Availability', 'Reach', 'Engagement']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(lit).toHaveText(name);
+    const text = await copy.innerText();
+    expect(text.split('\n').filter(Boolean).length, `${name} should describe itself`).toBe(2);
+    said.add(text);
+    // `innerText` is the rendered text, and the pill is uppercased by CSS, so this reads "LIVE".
+    claims.set(name, (await state.innerText()).trim().toLowerCase());
+  }
+  expect(said.size, 'every lever needs its own copy, not a shared line').toBe(4);
+
+  // The same strip is on every Keycloak page, from a template of its own, so the words exist
+  // twice: in the app's bundle and in template.ftl. They have to say the same thing. The strip
+  // was wrong for weeks in both places at once; two copies is how it would now go wrong in one.
+  await page.getByRole('link', { name: /sign in securely/i }).click();
+  await page.waitForURL(/\/realms\/rare-os\//, { timeout: 20000 });
+  const kcStrip = page.locator('.rare-levers');
+  await expect(kcStrip).toBeVisible();
+  for (const [name, claim] of claims) {
+    await kcStrip.getByRole('button', { name, exact: true }).click();
+    await expect(kcStrip.locator('.rare-lever-list button.active')).toHaveText(name);
+    expect(
+      (await kcStrip.locator('.rare-lever-state').innerText()).trim().toLowerCase(),
+      `the sign-in page calls ${name} something the app does not`,
+    ).toBe(claim);
+    expect(said.has(await kcStrip.locator('.rare-lever-text').innerText())).toBe(true);
+  }
+  // Keycloak reaches the password page through the same shared template, and there is no point
+  // fixing the sign-in page alone — the client found this one on the forgot-password screen.
+  await page.getByRole('link', { name: /forgot password/i }).click();
+  await expect(page.locator('.rare-levers')).toBeVisible();
+
+  // The claim has to match the build. A lever marked Live must be a module an administrator can
+  // actually open; one marked Coming must not be. When Range or Engagement ships, this fails
+  // until both pages are told — which is the whole point of checking it here.
+  await login(page);
+  const rail = await page.locator('aside nav > button').evaluateAll((els) =>
+    els.map((el) =>
+      Array.from(el.childNodes)
+        .filter((n) => !(n instanceof HTMLElement && n.getAttribute('aria-hidden') === 'true'))
+        .map((n) => n.textContent ?? '')
+        .join('')
+        .trim(),
+    ),
+  );
+  for (const [name, claim] of claims)
+    expect(
+      rail.includes(name),
+      `${name} is marked "${claim}" but the rail ${
+        rail.includes(name) ? 'does' : 'does not'
+      } offer it`,
+    ).toBe(claim === 'live');
+});
+
 test('gateway outage explains retry and recovers', async ({ page }) => {
   await page.route('**/api/me', (route) =>
     route.fulfill({ status: 502, contentType: 'text/html', body: 'Bad Gateway' }),

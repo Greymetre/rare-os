@@ -106,7 +106,38 @@
   <div class="rare-story-copy"><span class="rare-eyebrow">YOUR OPERATIONS, CONNECTED</span>
     <h1>Clarity for every<br />working day.</h1>
     <p>Bring people, materials and production together in one workspace.</p>
-    <div class="rare-levers"><span>Range</span><span class="active">Availability</span><span>Reach</span><span>Engagement</span></div>
+    <#-- The four levers the platform is named after, in the client's own words, taking turns five
+         seconds each. The words live here rather than in js/rare-levers.js so this page holds one
+         copy of them; tests/foundation.spec.ts checks they still match the app's own landing page,
+         which is the only other place they appear. Range and Engagement are not built yet and say
+         so: this strip used to light Availability alone and went on saying that for weeks after
+         Reach went live, because nothing on either page ever checked it. -->
+    <div class="rare-levers">
+      <div class="rare-lever-list">
+        <button type="button" class="active" aria-pressed="true"
+                data-line1="Assortment and hero-SKU concentration."
+                data-line2="What to push, what to add, what to drop."
+                data-state="Coming">Range</button>
+        <button type="button" aria-pressed="false"
+                data-line1="Right stock, right place."
+                data-line2="TOC scheduling and DDMRP buffers, in one workspace."
+                data-state="Live">Availability</button>
+        <button type="button" aria-pressed="false"
+                data-line1="Field force, beats and routes."
+                data-line2="Secondary sales and collections, from the phone."
+                data-state="Live">Reach</button>
+        <button type="button" aria-pressed="false"
+                data-line1="Dealer portal and loyalty apps."
+                data-line2="A conversational channel to the end customer."
+                data-state="Coming">Engagement</button>
+      </div>
+      <#-- Rendered for the first lever already, so the strip reads correctly before the script
+           runs and still reads correctly if it never does. -->
+      <div class="rare-lever-copy">
+        <span class="rare-lever-text">Assortment and hero-SKU concentration.<br />What to push, what to add, what to drop.</span>
+        <span class="rare-lever-state">Coming</span>
+      </div>
+    </div>
   </div>
   <small>RARE OS · Operations workspace</small>
 </section>

@@ -196,18 +196,81 @@ p {
   color: #8991ae;
   font-size: 11px;
 }
+.levers {
+  margin-top: 38px;
+}
 .lever-list {
   display: flex;
   gap: 18px;
-  margin-top: 38px;
   flex-wrap: wrap;
   font-size: 11px;
   color: #9ca5c1;
 }
+/* Every lever carries the underline's space and its own transparent border, so the strip does not
+   jump sideways or downwards each time the light moves to the next one. */
+.lever-list button {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0 0 8px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    color 220ms ease,
+    border-color 220ms ease;
+}
+.lever-list button:hover {
+  color: #e4e9f4;
+}
 .lever-list .active {
   color: #f8c099;
-  border-bottom: 2px solid #d96f2b;
-  padding-bottom: 8px;
+  border-bottom-color: #d96f2b;
+}
+.lever-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 16px;
+  /* Holds two lines of copy, so nothing below it shifts as the text changes. */
+  min-height: 44px;
+}
+/* Wraps where the paragraph above it wraps, so the pill lands beside the copy rather than
+   floating off at the edge of an invisible box. */
+/* A fixed basis, not a max-width: sized to its own text, the block is a different width for each
+   lever and the pill beside it slides left and right every five seconds. It may still shrink,
+   because this strip stays on screen down to 760px. */
+.lever-text {
+  flex: 0 1 385px;
+  /* A flex item will not shrink below its longest word unless told to. Without this, "A
+     conversational channel…" holds a wider floor than "Assortment…" on a narrow screen, so the
+     four blocks come out different widths and the pill beside them slides as they rotate. */
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #aab3ca;
+}
+/* Both words are given the same width. "COMING" is wider than "LIVE", and since the pill takes
+   its share of the row first, a wider word left less room for the copy beside it — so the whole
+   block was ~20px narrower every second lever and the pill visibly stepped left and right. */
+.lever-state {
+  flex: none;
+  min-width: 64px;
+  text-align: center;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #3f4765;
+  color: #8f98b2;
+  white-space: nowrap;
+}
+.lever-state.live {
+  border-color: #2f6f4f;
+  background: #16331f;
+  color: #7fd3a0;
 }
 .login-panel {
   display: grid;
@@ -830,6 +893,11 @@ footer span {
   }
 }
 @media (max-width: 1100px) {
+  /* Narrow enough that the longest lever's copy takes a third line. Room is kept for it at every
+     width, so the block is the same height whichever lever has the light. */
+  .lever-copy {
+    min-height: 64px;
+  }
   .stats {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -945,7 +1013,7 @@ footer span {
     margin: 24px 0 13px;
   }
   .login-story .eyebrow,
-  .lever-list {
+  .levers {
     display: none;
   }
   .login-story p {
@@ -2537,7 +2605,7 @@ table.schedule-table tr.late td {
   position: absolute;
   z-index: 4;
   transform: translate(12px, 14px);
-  max-width: 330px;
+  max-width: 385px;
   padding: 8px 10px;
   background: #fff;
   border: 1px solid var(--line);
