@@ -131,3 +131,21 @@ test('unreadable packaged source fails preflight before downtime and migration',
   assert.equal(r.successful, false);
   assert.doesNotMatch(r.events, /docker compose (stop|up)/);
 });
+
+test('a theme edit can actually reach a browser after the deploy restarts Keycloak', () => {
+  // Keycloak keeps gzip copies of theme resources under data/tmp, named after the server's
+  // resource version rather than the file's contents. Every browser asks for gzip, so once that
+  // copy exists a theme edit is invisible to all of them. `restart` does not clear it, and the
+  // theme arrives by bind mount rather than in the image, so `up -d --no-build` — which is what
+  // the deploy runs — reuses the container and never clears it either. The strip on the sign-in
+  // page stayed a month out of date exactly this way, while the page's markup and script were new.
+  const compose = readFileSync('compose.yaml', 'utf8');
+  assert.match(
+    compose,
+    /tmpfs:\s*\['\/opt\/keycloak\/data\/tmp/,
+    'Keycloak needs data/tmp on a tmpfs, or its gzip cache outlives every theme change',
+  );
+  // The deploy reuses containers by design, which is why the tmpfs above has to do the work.
+  const deploy = readFileSync('scripts/deploy/vps-deploy.sh', 'utf8');
+  assert.match(deploy, /docker compose up -d --no-build/);
+});

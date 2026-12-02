@@ -83,6 +83,14 @@ services:
       JAVA_OPTS_KC_HEAP: '-Xms128m -Xmx512m'
     volumes:
       - ./infra/keycloak/themes/rare-os:/opt/keycloak/themes/rare-os:ro
+    # Keycloak keeps gzip copies of theme resources under data/tmp, named after the server's
+    # resource version rather than the file's contents. Every browser asks for gzip, so after a
+    # theme edit the stale copy is what they all receive — `restart` does not clear it, and the
+    # theme arrives by bind mount, so the image never changes to force a recreate either. On
+    # 2 Dec 2026 that cost an hour: the page carried the new markup and the new script while the
+    # stylesheet stayed a month old, and `curl` reported it fixed because curl does not ask for
+    # gzip. A tmpfs is empty on every start, which is what "tmp" was supposed to mean.
+    tmpfs: ['/opt/keycloak/data/tmp:mode=1777']
     ports: ['127.0.0.1:${KEYCLOAK_PORT:-4311}:8080']
     depends_on:
       migrate: { condition: service_completed_successfully }
