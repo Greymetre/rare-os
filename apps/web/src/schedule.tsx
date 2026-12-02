@@ -1193,7 +1193,7 @@ export function Scheduler({
     <>
       <Messages error={error} notice={notice} />
       {focus !== 'decisions' && (
-        <section className="panel planning-status">
+        <section className="panel">
           <div className="panel-heading">
             <div>
               <h2>Scheduler</h2>

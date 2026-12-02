@@ -672,7 +672,7 @@ export function BufferBoard({
   return (
     <>
       <Messages error={error || board.error} notice={notice} />
-      <section className="panel planning-status">
+      <section className="panel">
         <div className="panel-heading">
           <div>
             <h2>Buffer board</h2>

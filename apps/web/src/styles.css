@@ -245,8 +245,12 @@ hr {
   border-top: 1px solid #dcdedc;
   margin: 28px 0;
 }
+/* A descriptive line under a heading. It only ever set a size, so it read as body text in the
+ * full ink colour — the same fault `.hint` had, in five more places. */
 .small {
+  color: var(--muted);
   font-size: 12px;
+  line-height: 1.55;
 }
 .shell {
   display: flex;
@@ -583,6 +587,10 @@ header {
 }
 .panel-heading h2 {
   font-size: 16px;
+  /* Everything after the title hugs the right. `space-between` alone spreads three children
+   * evenly, which is why a panel with two badges — Orders has a count and a value — left the
+   * first one floating in the middle of the bar with nothing to belong to. */
+  margin-inline-end: auto;
 }
 .badge {
   display: inline-block;
@@ -966,6 +974,91 @@ footer span {
 .access-dialog::backdrop {
   background: #151c38a8;
 }
+
+/* ---------------------------------------------------------------------------
+ * Dialogs that were never given a body
+ *
+ * The Access module wraps its dialog content in `.modal-body` and marks each label `.field`.
+ * Twenty-seven of the thirty-one dialogs in this app do neither — every one in Reach. A bare
+ * `<label>` is inline, so "Leave type", its dropdown, "From", its date, the half-day checkbox
+ * and "Reason" all ran onto one line, touching, flush against the edge of the dialog, with the
+ * submit button wedged in beside them.
+ *
+ * Fixing it in the markup means editing 117 labels across seven screens, which is a large diff
+ * and a lot of chances to break something. Fixing it here means the rule is stated once and
+ * holds for the next dialog somebody writes as well. The screens that already do it properly
+ * are excluded rather than overridden.
+ * ------------------------------------------------------------------------ */
+
+.access-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* Only for dialogs that did not lay themselves out.
+ *
+ * `button` is excluded on purpose: padding on a button is the space inside it, so padding-inline
+ * here would fatten the button and leave it sitting against the edge rather than lined up with
+ * the fields above it. A control is moved with margin; a container is moved with padding. */
+.access-dialog:not(:has(.modal-body)) > *:not(.modal-title):not(.modal-actions):not(button) {
+  padding-inline: 24px;
+}
+.access-dialog:not(:has(.modal-body))
+  > *:not(.modal-title):not(.modal-actions):not(button):first-of-type {
+  padding-top: 20px;
+}
+.access-dialog:not(:has(.modal-body)) > *:last-child:not(button) {
+  padding-bottom: 24px;
+}
+
+/* A label in a dialog stacks, exactly as `.field` does. A label that wraps a checkbox is a row
+ * — the box belongs beside its words, not above them. */
+.access-dialog label:not(.inline-field):not(:has(> input[type='checkbox'])) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.access-dialog label:has(> input[type='checkbox']) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.access-dialog label:has(> input[type='checkbox']) input {
+  width: auto;
+  margin: 0;
+}
+.access-dialog label > input,
+.access-dialog label > select,
+.access-dialog label > textarea {
+  width: 100%;
+  padding: 11px 12px;
+  background: white;
+  border: 1px solid #d7dce5;
+  border-radius: 6px;
+  color: #29344a;
+  font-size: 13px;
+  font-weight: 400;
+}
+.access-dialog label > textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+/* The submit button of a body-less dialog is the last thing in it, and it was sitting against
+ * the field above. It gets room, and it does not stretch across the dialog. */
+.access-dialog:not(:has(.modal-body)) > button,
+.access-dialog:not(:has(.modal-body)) form > button {
+  align-self: flex-start;
+  margin: 4px 24px 24px;
+}
 .modal-title {
   position: sticky;
   top: 0;
@@ -1081,26 +1174,185 @@ footer span {
   margin-top: 20px;
 }
 /* RCH-1: the numbers above the customer register — what the reader should look at first. */
+/* A row of figures: one big number with a quiet word under it.
+ *
+ * `.tiles` is the name every screen actually writes, and for a long time it was the one name
+ * this file did not define — so fourteen tile rows across seven Reach screens rendered as a
+ * stack of small blue text with the number welded to its label ("0Reps out"). `.tile-row` was
+ * defined instead and used nowhere. The two spans had the same fault: `.tile-value` and
+ * `.tile-label` were never written here, so both inherited `.tile span` and sat inline.
+ *
+ * `.tile-row` is kept as an alias because it costs one selector and removing a public class
+ * name is not what fixing a layout should also do. */
+.tiles,
 .tile-row {
   display: flex;
   flex-wrap: wrap;
   gap: 1px;
   background: var(--line);
+  border-block: 1px solid var(--line);
 }
 .tile {
   flex: 1 1 140px;
   background: white;
   padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
-.tile strong {
+/* The number. `strong` is the older markup and still appears in four places. */
+.tile strong,
+.tile .tile-value {
   display: block;
   font-size: 22px;
+  font-weight: 700;
   line-height: 1.2;
+  color: var(--ink);
 }
-.tile span {
+/* The word under it. Wrapping is allowed: a label that reads "Days started, of 4" must not be
+ * cut off, and a tile is free to be two lines tall. */
+.tile span,
+.tile .tile-label {
+  display: block;
   color: #566d9e;
   font-size: 12px;
+  line-height: 1.35;
 }
+/* ---------------------------------------------------------------------------
+ * Four classes the screens have always written and this file never defined
+ *
+ * Found by listing every class name used in `apps/web/src/*.tsx` and subtracting the ones this
+ * stylesheet declares. `.hint` was the worst of them: **94 uses, no rule at all**, so every
+ * explanatory line in the app rendered as ordinary body text. `.panel` carries no padding of
+ * its own — the gutter was always meant to come from `.panel-body`, which 30 places asked for
+ * and none received, so panel content sat flush against the border.
+ * ------------------------------------------------------------------------ */
+
+/* The quiet line under a heading, beside a figure, or in a cell: context, never the content. */
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+p.hint {
+  margin: 6px 0 0;
+}
+
+/* A panel's own gutter. `.panel` deliberately has none so a table can run edge to edge. */
+.panel-body {
+  padding: 20px 24px 24px;
+}
+p.panel-body {
+  margin: 0;
+}
+/* A paragraph dropped straight into a panel gets the same gutter rather than touching the
+ * border — an empty state and a status line are the common cases. */
+/* `.company-form` pads the whole panel itself, so it must be left out of this or the gutter is
+ * applied twice — which is the same double-padding fault as the heading above, introduced by
+ * the rule that fixed the first one. */
+.panel:not(.company-form) > p {
+  margin: 0;
+  padding: 16px 24px;
+}
+
+/* A notice or an error has its own rounded box and its own padding, so it needs room around it
+ * rather than inside it. Dropped straight into a panel it stretched edge to edge and the panel's
+ * `overflow: hidden` sliced its corners off — which is how "Order … sent to NONE." came out as
+ * a blue band welded to both sides of the card. */
+.panel:not(.company-form) > .notice,
+.panel:not(.company-form) > .error,
+.access-dialog:not(:has(.modal-body)) > .notice,
+.access-dialog:not(:has(.modal-body)) > .error {
+  margin: 16px 24px;
+  padding-inline: 16px;
+}
+
+/* The toolbar above a table: a date, a range, a rep. A row, and inline, because each control
+ * reads as "label: value" and stacking them would take four lines to say four words. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 20px;
+  padding: 16px 24px;
+  border-bottom: 1px solid #eff0f2;
+}
+.filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.filters input,
+.filters select {
+  /* A date input carries the browser's own calendar button and a select its own arrow, so the
+   * two end up different heights unless one is named. They sit side by side in every toolbar
+   * in the app; a row of controls that do not line up is the first thing an eye catches. */
+  min-height: 36px;
+  padding: 7px 10px;
+  background: white;
+  border: 1px solid #d7dce5;
+  border-radius: 6px;
+  color: #29344a;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* What is wrong with one field. Red, and small enough to sit under the control it belongs to
+ * rather than shouting over the form. */
+.field-error {
+  display: block;
+  color: #9b2c2c;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 6px;
+}
+
+/* A column of controls or rows, with room between them. `.check-row` and `.field` bring their
+ * own spacing; this is the container that was never written. */
+.stack,
+.checklist {
+  display: flex;
+  flex-direction: column;
+}
+.stack {
+  gap: 14px;
+  padding: 20px 24px 24px;
+  /* Children size to their content. A flex column stretches by default, which turned "Start my
+   * day" into a button eleven hundred pixels wide — a primary action should look like a button,
+   * not a banner. A control that wants the full width can still ask for it. */
+  align-items: flex-start;
+}
+.stack > label,
+.stack > .field {
+  width: 100%;
+}
+
+/* A note the reader is meant to read once: why a thing cannot be turned off, what a screen is
+ * for. Quiet, but not as quiet as a hint — it earns a left rule and a tint. */
+.info {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  background: #f1f4f8;
+  border-left: 3px solid #b8c4d8;
+  border-radius: 0 6px 6px 0;
+  color: #4a5366;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* The materials behind one order, inside a dialog that has no body of its own. */
+.order-materials {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 /* A filter that sits in a toolbar beside the search box rather than stacked in a form. */
 .inline-field {
   display: inline-flex;
@@ -1259,9 +1511,33 @@ footer span {
   padding: 24px;
   margin-bottom: 24px;
 }
+/* A panel that is also a form pads itself, and `.panel-heading` pads again — so the title sat
+ * 24px further in than every field under it, with the rule beneath it already at the content
+ * edge. One gutter, not two. */
+.panel.company-form > .panel-heading {
+  padding-inline: 0;
+}
 .company-form label {
   display: block;
   margin: 16px 0;
+}
+/* The help line under a field. It is a bare `<small>` inside the label in 26 places, so it
+ * inherits the label's weight and comes out as bold as the question it is explaining. */
+.company-form label > small,
+.field > small,
+form label > small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+/* Except the one that is a complaint rather than a note. */
+.company-form label > small.warning,
+form label > small.warning {
+  color: #9b2c2c;
+  font-weight: 600;
 }
 .company-form input,
 .company-form select {
@@ -1555,6 +1831,53 @@ footer span {
   background: #fdf3e2;
   color: #a06a12;
 }
+
+/* Reach builds its pills as `status-pill tour-followed`, `attendance-absent`, `visit-done` and
+ * so on, from the engines' own status sets. Only `visit-open` was ever given a colour, so every
+ * other state — a missed day, an absent rep, a rejected request — came out the same neutral
+ * grey as a holiday. A pill that cannot be told from its neighbour is decoration.
+ *
+ * Three tones and a default, matching the ones already used above: settled is green, something
+ * to act on is amber, something wrong is red, and anything the company did not ask anyone to do
+ * (a holiday, a week off, approved leave) stays neutral on purpose — it is not a failure. */
+.status-pill.attendance-present,
+.status-pill.tour-followed,
+.status-pill.plan-approved,
+.status-pill.visit-done {
+  background: #e7f4ed;
+  color: #2c7a58;
+}
+.status-pill.attendance-late,
+.status-pill.attendance-half_day,
+.status-pill.attendance-open,
+.status-pill.tour-partial,
+.status-pill.tour-unplanned,
+.status-pill.plan-submitted,
+.status-pill.plan-sent_back,
+.status-pill.visit-short {
+  background: #fdf3e2;
+  color: #a06a12;
+}
+.status-pill.attendance-absent,
+.status-pill.tour-deviated,
+.status-pill.tour-missed {
+  background: #fbeceb;
+  color: #b3413a;
+}
+/* Said plainly rather than left to the default, so that adding a status later is a decision
+ * somebody makes here instead of a pill that silently goes grey. */
+.status-pill.attendance-holiday,
+.status-pill.attendance-week_off,
+.status-pill.attendance-leave,
+.status-pill.tour-holiday,
+.status-pill.tour-week_off,
+.status-pill.tour-leave,
+.status-pill.tour-not_planned,
+.status-pill.plan-draft {
+  background: #f1f4f8;
+  color: #5b6577;
+}
+
 .readiness-row + .readiness-row {
   border-top: 1px solid #eff0f2;
 }
