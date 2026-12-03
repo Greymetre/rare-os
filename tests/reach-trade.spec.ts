@@ -609,6 +609,70 @@ test('RCH-5 Customer 360: the held order, both kinds of bill, collections and th
     owing = await ok(`reach/trade/customer/${shop}/outstanding`);
     expect(owing.outstanding).toBe(15080);
 
+    // ---------- Every collection, not one shop's ----------
+    // Customer 360 answers what this shop has paid. The register answers what came in, which is
+    // the question the back office asks at the end of a day. Read here because the shop now has
+    // exactly the pair that makes the totals worth checking: one live receipt and one reversed.
+    const dayOf = (shift: number) =>
+      new Date(Date.now() + shift * 86400000).toISOString().slice(0, 10);
+    const span = `from=${dayOf(-1)}&to=${dayOf(1)}`;
+
+    const register = await ok(`reach/trade/receipts?${span}&customer=${shop}`);
+    expect(register.items.some((r: any) => r.id === part.id && r.status === 'CANCELLED')).toBe(
+      true,
+    );
+    // A reversed receipt stays on the page and counts for nothing: the only CASH one was the
+    // bounced cheque, so CASH is zero while the row is still there to be asked about.
+    expect(register.summary.cancelled).toBe(1);
+    expect(register.summary.byMode.CASH).toEqual({ count: 0, amount: 0 });
+    expect(register.summary.byMode.UPI).toEqual({ count: 1, amount: 2000 });
+    expect(register.summary.collected).toBe(2000);
+    // Nothing here was an adjustment, so every rupee collected is a rupee to find at the bank.
+    expect(register.summary.banked).toBe(2000);
+    // Every mode is named even where nobody used one, so the reader need not know the list.
+    expect(Object.keys(register.summary.byMode)).toEqual(register.modes);
+    expect(register.summary.byMode.CHEQUE).toEqual({ count: 0, amount: 0 });
+
+    const upiOnly = await ok(`reach/trade/receipts?${span}&customer=${shop}&mode=UPI`);
+    expect(upiOnly.items.every((r: any) => r.mode === 'UPI')).toBe(true);
+    expect(upiOnly.summary.collected).toBe(2000);
+    await rejected(`reach/trade/receipts?${span}&mode=BARTER`, 'GET', undefined, 400, /Mode must/);
+    await rejected(`reach/trade/receipts?${span}&status=SORT_OF`, 'GET', undefined, 400, /Status/);
+    // A year is the most that may be asked for at once, here as everywhere else in this module.
+    await rejected(
+      `reach/trade/receipts?from=${dayOf(-800)}&to=${dayOf(1)}`,
+      'GET',
+      undefined,
+      400,
+      /at most/,
+    );
+
+    // The rep holds reach.collect and not reach.read, so the register shows the money they
+    // banked and nobody else's, and naming another rep is refused rather than quietly answered
+    // with their own.
+    const mine = await okRep(`reach/trade/receipts?${span}`);
+    expect(mine.items.length).toBeGreaterThan(0);
+    expect(mine.items.every((r: any) => r.rep === p + 'R')).toBe(true);
+    await rejectedRep(
+      `reach/trade/receipts?${span}&rep=${randomUUID()}`,
+      'GET',
+      undefined,
+      403,
+      /your own collections/,
+    );
+
+    // The file is the same reading as the screen, and a rep may pull their own.
+    const file = await asRep(`reach/trade/collections.csv?${span}`);
+    expect(file.status()).toBe(200);
+    expect(file.headers()['content-type']).toMatch(/text\/csv/);
+    expect(file.headers()['content-disposition']).toMatch(/attachment; filename="collections-/);
+    const csvText = await file.text();
+    const [header, ...lines] = csvText.trim().split('\n');
+    expect(header).toContain('receipt_no');
+    expect(header).toContain('amount');
+    expect(lines.length).toBe(mine.total);
+    expect(csvText).toContain('UPI');
+
     // ---------- The whole screen, read from the evidence ----------
     view = await ok(`reach/trade/customer/${shop}`);
     expect(view.outstanding.outstanding).toBe(15080);

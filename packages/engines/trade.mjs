@@ -454,3 +454,54 @@ export function timeline(events = [], limit = 100) {
     )
     .slice(0, limit);
 }
+
+// ---------- What a span of collections adds up to ----------
+
+// The register's own arithmetic, kept here rather than in the query that fetches the rows, so the
+// screen and the CSV cannot disagree about a total — they read this, not each other.
+//
+// Two rules, and they are the whole function:
+//
+//   * **A cancelled receipt counts for nothing.** It is kept because money that was taken and
+//     then unwound is a thing a shop can ask about, so it stays visible and stays at zero. Any
+//     total that included it would overstate what was banked.
+//   * **Every mode is reported, including the ones nobody used.** A register read for
+//     reconciliation is read against a bank statement, and a mode silently missing from the list
+//     reads as "none came in that way" only if you already know the list. Zero says it plainly.
+//
+// ADJUSTMENT is money in the arithmetic and not money at the bank — a write-off or a credit note
+// settles a bill without anything being paid in. It is summed like the rest and named separately,
+// because the figure to tally against a bank statement is `banked`, not `collected`.
+// An entry is one receipt, or a whole group of them already added up by the database: `count`
+// says how many it stands for and defaults to one. That is the only reason this takes `count` at
+// all — a register's totals must cover the entire date range, not the page of rows on screen, so
+// the database groups the span and hands the groups here. Both callers get the same two rules
+// from the same lines, which is the point: the rule is not restated in SQL.
+export function collectionSummary(entries = []) {
+  const live = (entries ?? []).filter((r) => r && r.status !== 'CANCELLED');
+  const countOf = (r) => {
+    const n = Number(r.count ?? 1);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  const byMode = Object.fromEntries(PAYMENT_MODES.map((m) => [m, { count: 0, amount: 0 }]));
+  let receipts = 0;
+  for (const r of live) {
+    receipts += countOf(r);
+    const slot = byMode[r.mode];
+    if (!slot) continue;
+    slot.count += countOf(r);
+    slot.amount = money(slot.amount + money(r.amount));
+  }
+  const collected = money(PAYMENT_MODES.reduce((t, m) => t + byMode[m].amount, 0));
+  return {
+    receipts,
+    cancelled: (entries ?? []).reduce(
+      (t, r) => t + (r?.status === 'CANCELLED' ? countOf(r) : 0),
+      0,
+    ),
+    collected,
+    banked: money(collected - byMode.ADJUSTMENT.amount),
+    adjusted: byMode.ADJUSTMENT.amount,
+    byMode,
+  };
+}

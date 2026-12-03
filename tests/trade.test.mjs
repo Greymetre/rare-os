@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   AGEING_BUCKETS,
   HOLD_REASONS,
+  PAYMENT_MODES,
   ageing,
   applyReceipts,
+  collectionSummary,
   creditState,
   dso,
   financialYearStart,
@@ -452,4 +454,80 @@ test('the Customer 360 permissions exist and rest only on permissions that exist
   assert.deepEqual(requiredPermissions['reach.kyc'], ['reach.read', 'reach.kyc_collect']);
   assert.equal(requiredPermissions['reach.kyc_collect'], undefined);
   assert.ok(codes.has('reach.kyc_collect'));
+});
+
+// ---------- What a span of collections adds up to ----------
+
+test('a cancelled receipt stays visible and counts for nothing', () => {
+  const s = collectionSummary([
+    { status: 'RECORDED', mode: 'CASH', amount: 1000 },
+    { status: 'CANCELLED', mode: 'CASH', amount: 99999 },
+  ]);
+  assert.equal(s.receipts, 1);
+  assert.equal(s.cancelled, 1);
+  assert.equal(s.collected, 1000);
+  assert.equal(s.byMode.CASH.count, 1, 'the cancelled one must not be counted either');
+});
+
+test('every mode is reported, including the ones nobody used', () => {
+  const s = collectionSummary([{ status: 'RECORDED', mode: 'UPI', amount: 50 }]);
+  assert.deepEqual(Object.keys(s.byMode), PAYMENT_MODES);
+  // A missing mode reads as "none came in that way" only to somebody who knows the list already.
+  assert.deepEqual(s.byMode.CHEQUE, { count: 0, amount: 0 });
+});
+
+test('banked is what reconciles against a bank statement; an adjustment never reached it', () => {
+  const s = collectionSummary([
+    { status: 'RECORDED', mode: 'NEFT', amount: 7000 },
+    { status: 'RECORDED', mode: 'ADJUSTMENT', amount: 250 },
+  ]);
+  assert.equal(s.collected, 7250, 'the shop owes 7250 less than it did');
+  assert.equal(s.banked, 7000, 'but only 7000 arrived at the bank');
+  assert.equal(s.adjusted, 250);
+});
+
+test('the total is the sum of its modes, to the paisa', () => {
+  const s = collectionSummary([
+    { status: 'RECORDED', mode: 'CASH', amount: 0.1 },
+    { status: 'RECORDED', mode: 'CASH', amount: 0.2 },
+    { status: 'RECORDED', mode: 'UPI', amount: 0.1 },
+  ]);
+  // 0.1 + 0.2 is 0.30000000000000004 in binary floating point; money() is why it is not here.
+  assert.equal(s.byMode.CASH.amount, 0.3);
+  assert.equal(s.collected, 0.4);
+  assert.equal(s.collected, s.byMode.CASH.amount + s.byMode.UPI.amount);
+});
+
+test('nothing, and rubbish, add up to nothing rather than throwing', () => {
+  for (const input of [undefined, [], null, [null, { status: 'RECORDED', mode: 'BARTER' }]]) {
+    const s = collectionSummary(input ?? undefined);
+    assert.equal(s.collected, 0);
+    assert.equal(s.banked, 0);
+  }
+  // An unknown mode is dropped from the arithmetic rather than inventing a column for it.
+  assert.equal(collectionSummary([{ status: 'RECORDED', mode: 'BARTER', amount: 5 }]).receipts, 1);
+});
+
+test('a group the database already added up counts for all the receipts in it', () => {
+  // The register totals the whole date range, so the database groups the span and the engine
+  // reads the groups. One receipt and a group of one must give the same answer.
+  const loose = collectionSummary([
+    { status: 'RECORDED', mode: 'CASH', amount: 100 },
+    { status: 'RECORDED', mode: 'CASH', amount: 200 },
+    { status: 'RECORDED', mode: 'UPI', amount: 50 },
+    { status: 'CANCELLED', mode: 'CASH', amount: 900 },
+  ]);
+  const grouped = collectionSummary([
+    { status: 'RECORDED', mode: 'CASH', amount: 300, count: 2 },
+    { status: 'RECORDED', mode: 'UPI', amount: 50, count: 1 },
+    { status: 'CANCELLED', mode: 'CASH', amount: 900, count: 1 },
+  ]);
+  assert.deepEqual(
+    grouped,
+    loose,
+    'grouped and loose rows must agree, or a total depends on how it was fetched',
+  );
+  assert.equal(grouped.receipts, 3);
+  assert.equal(grouped.cancelled, 1);
+  assert.equal(grouped.byMode.CASH.count, 2);
 });

@@ -1098,3 +1098,48 @@ test('API bootstrap keeps bounded parsing, secure sessions, CSRF and strict toke
     assert.ok(api.includes(required), `API bootstrap is missing ${required}`);
   assert.doesNotMatch(api, /console\.error\([^)]*(?:password|token|secret)/i);
 });
+
+test('the collections register adds no right, and shows a rep nobody else’s money', () => {
+  const trade = read('apps/api/src/reach-trade.controller.ts');
+
+  // **No new right.** Reading back what you banked is part of banking it. A right of its own
+  // would be one more thing to grant by hand on a live system, and there are sixteen waiting
+  // already.
+  const perms = read('packages/schema/permissions.mjs');
+  assert.doesNotMatch(perms, /reach\.collect_read|reach\.collections/, 'no new collections right');
+
+  const list = /@Get\('reach\/trade\/receipts'\)[\s\S]*?\n  \}/.exec(trade);
+  assert.ok(list, 'the collections list should live with the rest of the trade routes');
+  assert.match(list[0], /access\(req, 'reach\.collect'\)/, 'gated on the right that records one');
+
+  const csv = /@Get\('reach\/trade\/collections\.csv'\)[\s\S]*?\n  \}/.exec(trade);
+  assert.ok(csv, 'the collections file should live beside the list it is built from');
+  assert.match(csv[0], /access\(req, 'reach\.collect'\)/, 'the file is gated like the list');
+
+  // Both read the same rule about whose money they may see, and the rule itself refuses a rep
+  // who names somebody else rather than quietly answering with their own.
+  for (const [name, route] of [
+    ['list', list[0]],
+    ['csv', csv[0]],
+  ])
+    assert.match(route, /readableRep\(db, actor, wanted, '/, `the ${name} must narrow by rep`);
+  const narrow = /async function readableRep\([\s\S]*?\n\}/.exec(trade);
+  assert.ok(narrow, 'the narrowing rule should be written once');
+  assert.match(narrow[0], /actor\.permissions\.includes\('reach\.read'\)/);
+  assert.match(narrow[0], /wanted !== own\?\.id\) fail\(403/, 'asking for another rep is refused');
+
+  // The file is the whole span or none of it. A quietly shortened CSV reconciled against a bank
+  // statement is a wrong answer that looks like a right one.
+  assert.match(csv[0], /limit: MAX_CSV_ROWS/, 'the file must not take the default page size');
+  assert.match(csv[0], /total > MAX_CSV_ROWS[\s\S]{0,160}?fail\(/, 'too many rows must refuse');
+
+  // The totals come from the database grouping the whole span, not from the rows on the page,
+  // and the two rules that make them (cancelled counts for nothing, every mode is named) live
+  // in the engine so the screen and the file cannot each have their own arithmetic.
+  const listFn = /export async function listReceipts\([\s\S]*?\n\}/.exec(
+    read('packages/schema/trade-db.mjs'),
+  );
+  assert.ok(listFn, 'collections should be listed by their own function in the trade layer');
+  assert.match(listFn[0], /GROUP BY r\.status, r\.mode/, 'totals are grouped over the span');
+  assert.match(listFn[0], /collectionSummary\(groups\)/, 'and shaped by the engine, not by SQL');
+});

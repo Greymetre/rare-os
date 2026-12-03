@@ -190,3 +190,14 @@ export function timeline(
   events?: { at: string; kind?: string; [key: string]: unknown }[],
   limit?: number,
 ): { at: string; kind?: string; [key: string]: unknown }[];
+
+export function collectionSummary(
+  receipts?: { status?: string; mode?: string; amount?: number }[],
+): {
+  receipts: number;
+  cancelled: number;
+  collected: number;
+  banked: number;
+  adjusted: number;
+  byMode: Record<PaymentMode, { count: number; amount: number }>;
+};

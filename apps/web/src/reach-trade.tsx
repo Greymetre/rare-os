@@ -14,7 +14,7 @@
 // A held order is never a refusal. The screen says what the hold is for and leaves the order
 // where it is: a rep told "no" with no record of why stops trusting the app.
 import { useEffect, useMemo, useState } from 'react';
-import { useApi } from './api-client';
+import { useApi, download } from './api-client';
 import { Modal } from './modal';
 import { useLocation } from './reach-attendance';
 import { scaleDown } from './reach';
@@ -2062,6 +2062,208 @@ function RaiseInvoiceDialog({
 // ---------------------------------------------------------------------------
 // The KYC queue
 // ---------------------------------------------------------------------------
+
+// ---------- Every collection, not one shop's ----------
+
+// Customer 360 answers "what has this shop paid". This answers "what came in", which is what the
+// back office reconciles against a bank statement at the end of a day or a month.
+//
+// Two things it is careful about, both because the figure is read against a bank:
+//
+//   * **The totals cover the whole date range, not the rows on screen.** The server groups the
+//     span; the table is the first page of it. Where there are more, the table says so, because
+//     a figure that looks complete and is not is worse than one that admits what it shows.
+//   * **Banked and collected are different numbers.** An adjustment settles a bill without any
+//     money arriving, so it is in `collected` and not in `banked`. The bank statement is `banked`.
+export function CollectionList({
+  csrf,
+  permissions,
+  refreshKey,
+}: {
+  csrf: string;
+  permissions: string[];
+  refreshKey: number;
+}) {
+  const call = useApi(csrf);
+  const canReadAll = permissions.includes('reach.read');
+  const [from, setFrom] = useState(monthStart(today()));
+  const [to, setTo] = useState(today());
+  const [mode, setMode] = useState('');
+  const [status, setStatus] = useState('');
+  const [rep, setRep] = useState('');
+  const [reps, setReps] = useState<any[]>([]);
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!canReadAll) return;
+    let live = true;
+    call('masters/field_reps?limit=100')
+      .then((d) => live && setReps(d.items ?? []))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [refreshKey]);
+
+  useEffect(() => {
+    let live = true;
+    setError('');
+    setData(null);
+    const query =
+      `from=${from}&to=${to}` +
+      (mode ? '&mode=' + mode : '') +
+      (status ? '&status=' + status : '') +
+      (rep ? '&rep=' + rep : '');
+    call(`reach/trade/receipts?${query}`)
+      .then((d) => live && setData(d))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [from, to, mode, status, rep, refreshKey]);
+
+  const summary = data?.summary;
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <h2>Collections</h2>
+        {summary && <span className="badge">{summary.receipts} receipts</span>}
+        {summary && <span className="badge">{rupees(summary.banked)} banked</span>}
+        <button
+          className="button"
+          onClick={() =>
+            download(
+              `reach/trade/collections.csv?from=${from}&to=${to}` + (rep ? '&rep=' + rep : ''),
+              `rare-os-collections-${from}-to-${to}.csv`,
+            ).catch((e) => setError(e.message))
+          }
+        >
+          Download CSV
+        </button>
+      </div>
+
+      <div className="filters">
+        <label>
+          From
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </label>
+        <label>
+          To
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </label>
+        <label>
+          Mode
+          <select value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="">All</option>
+            {PAYMENT_MODES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Status
+          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">All</option>
+            <option value="RECORDED">RECORDED</option>
+            <option value="CANCELLED">CANCELLED</option>
+          </select>
+        </label>
+        {canReadAll && (
+          <label>
+            Rep
+            <select value={rep} onChange={(e) => setRep(e.target.value)}>
+              <option value="">Everyone</option>
+              {reps.map((r: any) => (
+                <option key={r.id} value={r.id}>
+                  {r.code} · {r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+
+      <Banner error={error} />
+      {!data && !error && <p role="status">Reading what came in…</p>}
+
+      {summary && (
+        <div className="tiles">
+          {PAYMENT_MODES.map((m) => (
+            <div className="tile" key={m}>
+              <span className="tile-value">{rupees(summary.byMode[m].amount)}</span>
+              <span className="tile-label">
+                {m} · {summary.byMode[m].count}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {summary && (
+        <p className="hint">
+          {rupees(summary.collected)} collected in this window, of which {rupees(summary.adjusted)}{' '}
+          was an adjustment rather than money received, leaving {rupees(summary.banked)} to find on
+          a bank statement.
+          {summary.cancelled > 0 &&
+            ` ${summary.cancelled} cancelled receipt${summary.cancelled === 1 ? '' : 's'} count for nothing.`}
+        </p>
+      )}
+
+      {data && data.items.length === 0 && (
+        <p role="status">Nothing was collected in this window.</p>
+      )}
+
+      {data && data.items.length > 0 && (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Receipt</th>
+                <th>Customer</th>
+                <th>Rep</th>
+                <th>Mode</th>
+                <th>Reference</th>
+                <th className="num">Amount</th>
+                <th>Against</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((r: any) => (
+                <tr key={r.id} data-status={r.status}>
+                  <td>{r.received_on}</td>
+                  <td>{r.receipt_no}</td>
+                  <td>
+                    {r.customer} · {r.customer_name}
+                  </td>
+                  <td>{r.rep || '—'}</td>
+                  <td>{r.mode}</td>
+                  <td>{r.reference || '—'}</td>
+                  <td className="num">{rupees(r.amount)}</td>
+                  <td>{r.invoice_no || 'Oldest bill first'}</td>
+                  <td>
+                    <span className={'status-pill ' + (r.status === 'CANCELLED' ? 'off' : 'ok')}>
+                      {r.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {data.total > data.items.length && (
+            <p className="hint">
+              Showing the {data.items.length} most recent of {data.total}. The totals above cover
+              all {data.total}. Narrow the dates, or the rep, to see the rest.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 export function KycQueue({
   csrf,

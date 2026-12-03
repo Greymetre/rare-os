@@ -248,6 +248,54 @@ export function listOrders(
   },
 ): Promise<{ items: OrderRow[]; total: number; value: number }>;
 
+export interface ReceiptRow {
+  id: string;
+  version: number;
+  receipt_no: string;
+  amount: number;
+  mode: string;
+  reference: string;
+  status: string;
+  cancel_reason: string;
+  note: string;
+  file_id: string | null;
+  invoice_id: string | null;
+  invoice_no: string;
+  received_on: string;
+  recorded_at: string;
+  customer_id: string;
+  customer: string;
+  customer_name: string;
+  town: string;
+  rep_id: string | null;
+  rep: string;
+  rep_name: string;
+}
+
+export function listReceipts(
+  db: Db,
+  filters: {
+    customerId?: string | null;
+    repId?: string | null;
+    mode?: string | null;
+    from?: string | null;
+    to?: string | null;
+    status?: string | null;
+    limit?: number;
+  },
+): Promise<{
+  items: ReceiptRow[];
+  total: number;
+  summary: {
+    receipts: number;
+    cancelled: number;
+    collected: number;
+    banked: number;
+    adjusted: number;
+    byMode: Record<string, { count: number; amount: number }>;
+  };
+}>;
+
 export function nextInvoiceNo(
   db: Db,
   tenantId: string,

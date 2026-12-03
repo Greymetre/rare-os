@@ -22,7 +22,14 @@ import {
 import { Adherence, MyPlan, PlanBoard, PlanChanges, TourSetup } from './reach-tour';
 import { FieldApp, VisitBoard, VisitList, VisitSetup } from './reach-visit';
 import { StockAudits } from './reach-stock';
-import { Customer360, KycQueue, OrderList, TakeOrder, TradeSetup } from './reach-trade';
+import {
+  CollectionList,
+  Customer360,
+  KycQueue,
+  OrderList,
+  TakeOrder,
+  TradeSetup,
+} from './reach-trade';
 import { ExpenseClaims, ExpenseRegister, ExpenseSetup, MyExpenses } from './reach-expense';
 import {
   ReachAudit,
@@ -323,6 +330,8 @@ export function reachMenu(permissions: string[], kinds: KindInfo[]) {
     ['Customer 360', 'reach.read'],
     ['Take order', 'reach.order'],
     ['Orders', 'reach.order'],
+    // Under the right that records one, like Orders: a rep reads their own, a manager reads all.
+    ['Collections', 'reach.collect'],
     ['Paperwork', 'reach.read'],
   ];
   // What a rep spent on the road. Making a claim is a rep's own right, like marking their own
@@ -529,6 +538,9 @@ export function Reach({
       {tab === 'Take order' && <TakeOrder csrf={csrf} refreshKey={refreshKey + revision} />}
       {tab === 'Orders' && (
         <OrderList csrf={csrf} permissions={permissions} refreshKey={refreshKey + revision} />
+      )}
+      {tab === 'Collections' && (
+        <CollectionList csrf={csrf} permissions={permissions} refreshKey={refreshKey + revision} />
       )}
       {tab === 'Paperwork' && (
         <KycQueue csrf={csrf} permissions={permissions} refreshKey={refreshKey + revision} />

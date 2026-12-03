@@ -18,14 +18,15 @@
 //
 // **The rep is the signed-in login.** A rep id in a request body is never read, so nobody takes
 // an order or banks a collection in somebody else's name.
-import { Controller, Get, Param, Patch, Post, Put, Req } from '@nestjs/common';
+import { Controller, Get, Param, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import { HttpException } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { access, fail, scoped } from './core.js';
 import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
 import { financialYearStart, money, PAYMENT_MODES } from '../../../packages/engines/trade.mjs';
 import { saveReachSettings } from '../../../packages/schema/customers-db.mjs';
+import { toCsv } from '../../../packages/schema/imports.mjs';
 import { repForUser, findRep, todayFor } from '../../../packages/schema/attendance-db.mjs';
 import {
   cancelInvoice,
@@ -45,6 +46,7 @@ import {
   kycRequired,
   listKyc,
   listOrders,
+  listReceipts,
   nextInvoiceNo,
   outstandingFor,
   priceBasket,
@@ -64,6 +66,27 @@ import {
 } from '../../../packages/schema/trade-db.mjs';
 
 const KYC_DECISIONS = ['VERIFIED', 'REJECTED'];
+// A collections file is pulled to reconcile against a bank statement, so it must be the whole
+// span or nothing. Rather than hand back a quietly shortened file, a span with more rows than
+// this is refused and the reader is told to narrow it — `paging.mjs` refuses an oversized page
+// for the same reason, and a truncated CSV is harder to notice than a refused one.
+const MAX_CSV_ROWS = 5000;
+const COLLECTION_COLUMNS = [
+  'received_on',
+  'receipt_no',
+  'customer',
+  'customer_name',
+  'town',
+  'rep',
+  'rep_name',
+  'mode',
+  'reference',
+  'amount',
+  'invoice_no',
+  'status',
+  'cancel_reason',
+  'recorded_at',
+];
 const INVOICE_SOURCES = ['MANUAL', 'IMPORT', 'ERP'];
 // One request may ask for a year of trade and no more.
 const MAX_SPAN_DAYS = 366;
@@ -82,6 +105,22 @@ function isoDate(value: unknown, label: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || datesBetween(v, v).length !== 1)
     fail(400, 'VALIDATION_ERROR', `${label} must be a date written as YYYY-MM-DD.`);
   return v;
+}
+
+// Who the reader may read. `reach.read` sees everybody; without it a person sees their own work
+// and nobody else's, and asking for somebody else's by id is refused rather than quietly
+// answered with their own. Written once because the orders list and the collections list must
+// not drift apart on who is allowed to see what.
+async function readableRep(db: any, actor: any, wanted: string | null, noun: string) {
+  if (actor.permissions.includes('reach.read')) {
+    if (wanted && !(await findRep(db, wanted)))
+      fail(404, 'RECORD_NOT_FOUND', 'That field rep was not found.');
+    return wanted;
+  }
+  const own = await repForUser(db, actor.id);
+  if (wanted && wanted !== own?.id) fail(403, 'FORBIDDEN', `You may only read your own ${noun}.`);
+  if (!own?.id) fail(403, 'NOT_A_FIELD_REP', 'This login is not linked to a field rep.');
+  return own!.id as string;
 }
 
 function spanOf(req: Request) {
@@ -557,18 +596,7 @@ export class ReachTradeController {
     const customerId = req.query.customer === undefined ? null : id(req.query.customer);
     const wanted = req.query.rep === undefined ? null : id(req.query.rep);
     return scoped(actor.tenant_id, async (db) => {
-      // Without reach.read a person sees the orders they took and nobody else's.
-      let repId = wanted;
-      if (!actor.permissions.includes('reach.read')) {
-        const own = await repForUser(db, actor.id);
-        if (wanted && wanted !== own?.id)
-          fail(403, 'FORBIDDEN', 'You may only read your own orders.');
-        repId = own?.id ?? null;
-        if (!repId) fail(403, 'NOT_A_FIELD_REP', 'This login is not linked to a field rep.');
-      } else if (wanted) {
-        if (!(await findRep(db, wanted)))
-          fail(404, 'RECORD_NOT_FOUND', 'That field rep was not found.');
-      }
+      const repId = await readableRep(db, actor, wanted, 'orders');
       return {
         ...(await listOrders(db, { customerId, repId, status: status || null, from, to })),
         canRelease: actor.permissions.includes('reach.credit'),
@@ -995,6 +1023,65 @@ export class ReachTradeController {
       });
       return { message: `Receipt ${receipt!.receipt_no} cancelled. The amount is owed again.` };
     });
+  }
+
+  // ---------- Every collection, not one shop's ----------
+
+  // Customer 360 answers "what has this shop paid". This answers "what came in", which is the
+  // question finance asks at the end of a day or a month and the only one the per-customer view
+  // could never answer.
+  //
+  // Gated on `reach.collect`, the right that records one — and narrowed exactly as the orders
+  // list is: without `reach.read` a person sees the collections they banked and nobody else's.
+  // No new permission, so nothing has to be granted by hand for this to work.
+  @Get('reach/trade/receipts') async receipts(@Req() req: Request) {
+    const actor = await access(req, 'reach.collect');
+    const { from, to } = spanOf(req);
+    const customerId = req.query.customer === undefined ? null : id(req.query.customer);
+    const wanted = req.query.rep === undefined ? null : id(req.query.rep);
+    const mode = req.query.mode === undefined ? null : text(req.query.mode, 'Mode', 1, 20);
+    const status = req.query.status === undefined ? null : text(req.query.status, 'Status', 1, 20);
+    if (mode && !PAYMENT_MODES.includes(mode as any))
+      fail(400, 'VALIDATION_ERROR', `Mode must be one of ${PAYMENT_MODES.join(', ')}.`);
+    if (status && !['RECORDED', 'CANCELLED'].includes(status))
+      fail(400, 'VALIDATION_ERROR', 'Status must be RECORDED or CANCELLED.');
+    return scoped(actor.tenant_id, async (db) => {
+      const repId = await readableRep(db, actor, wanted, 'collections');
+      return {
+        ...(await listReceipts(db, { customerId, repId, mode, status, from, to })),
+        modes: PAYMENT_MODES,
+      };
+    });
+  }
+
+  // The file reads the same function the screen reads, so the two can never disagree about what
+  // was collected.
+  @Get('reach/trade/collections.csv') async collectionsFile(
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const actor = await access(req, 'reach.collect');
+    const { from, to } = spanOf(req);
+    const wanted = req.query.rep === undefined ? null : id(req.query.rep);
+    const rows = await scoped(actor.tenant_id, async (db) => {
+      const repId = await readableRep(db, actor, wanted, 'collections');
+      const page = await listReceipts(db, { repId, from, to, limit: MAX_CSV_ROWS });
+      if (page.total > MAX_CSV_ROWS)
+        fail(
+          400,
+          'RANGE_TOO_WIDE',
+          `That range holds ${page.total} collections. Ask for at most ${MAX_CSV_ROWS} at a time.`,
+        );
+      return page.items;
+    });
+    const csv = toCsv([
+      COLLECTION_COLUMNS,
+      ...rows.map((r: any) => COLLECTION_COLUMNS.map((c) => String(r[c] ?? ''))),
+    ]);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename="collections-${from}-to-${to}.csv"`);
+    res.send(csv);
   }
 
   // ---------- Setup ----------

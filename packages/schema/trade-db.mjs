@@ -18,6 +18,7 @@ import { countRows, DEFAULT_PAGE_SIZE } from './paging.mjs';
 import { reachSettings } from './customers-db.mjs';
 import {
   ageing,
+  collectionSummary,
   creditState,
   dso,
   kycState,
@@ -568,6 +569,71 @@ export async function listOrders(
   ).rows.map(asOrder);
   const value = items.reduce((sum, o) => sum + (o.status === 'CANCELLED' ? 0 : o.total), 0);
   return { items, total, value: Math.round(value * 100) / 100 };
+}
+
+// ---------- Every collection, not one shop's ----------
+
+// `receiptsFor` answers "what has this shop paid"; this answers "what came in", which is the
+// question finance asks and the one the register and the CSV are built on. Same shape as
+// `listOrders` above, down to the parameter order, because they are read side by side.
+const RECEIPTS_WHERE = `($1::uuid IS NULL OR r.customer_id=$1)
+  AND ($2::uuid IS NULL OR r.rep_id=$2)
+  AND ($3::text IS NULL OR r.mode=$3)
+  AND ($4::date IS NULL OR r.received_on >= $4)
+  AND ($5::date IS NULL OR r.received_on <= $5)
+  AND ($6::text IS NULL OR r.status=$6)`;
+
+const RECEIPT_COLUMNS = `
+  r.id, r.version, r.receipt_no, r.amount, r.mode, r.reference, r.status, r.cancel_reason,
+  r.note, r.file_id, r.invoice_id,
+  to_char(r.received_on,'YYYY-MM-DD') AS received_on,
+  to_char(r.created_at,'YYYY-MM-DD HH24:MI') AS recorded_at,
+  r.customer_id, c.code AS customer, c.name AS customer_name, c.town,
+  r.rep_id, coalesce(f.code,'') AS rep, coalesce(f.name,'') AS rep_name,
+  coalesce(i.invoice_no,'') AS invoice_no`;
+
+const RECEIPT_FROM = `trade_receipts r
+  JOIN trade_customers c ON c.id=r.customer_id
+  LEFT JOIN field_reps f ON f.id=r.rep_id
+  LEFT JOIN trade_invoices i ON i.id=r.invoice_id`;
+
+export async function listReceipts(
+  db,
+  {
+    customerId = null,
+    repId = null,
+    mode = null,
+    from = null,
+    to = null,
+    status = null,
+    limit = DEFAULT_PAGE_SIZE,
+  },
+) {
+  const params = [customerId, repId, mode, from, to, status];
+  const total = await countRows(db, RECEIPT_FROM, RECEIPTS_WHERE, params);
+  const items = (
+    await db.query(
+      `SELECT ${RECEIPT_COLUMNS} FROM ${RECEIPT_FROM} WHERE ${RECEIPTS_WHERE}
+       ORDER BY r.received_on DESC, lower(r.receipt_no) DESC LIMIT $7`,
+      [...params, limit],
+    )
+  ).rows.map((row) => ({
+    ...row,
+    version: Number(row.version),
+    amount: Number(row.amount),
+  }));
+  // The totals cover the **whole span**, not the page. A collections register is read against a
+  // bank statement, so "the first 25 of 300" is not a smaller answer, it is a wrong one. The
+  // database groups the span and the engine applies the rules to the groups, so the figure never
+  // depends on how many rows the screen happens to be showing.
+  const groups = (
+    await db.query(
+      `SELECT r.status, r.mode, count(*)::int AS count, sum(r.amount) AS amount
+       FROM ${RECEIPT_FROM} WHERE ${RECEIPTS_WHERE} GROUP BY r.status, r.mode`,
+      params,
+    )
+  ).rows.map((g) => ({ ...g, amount: Number(g.amount) }));
+  return { items, total, summary: collectionSummary(groups) };
 }
 
 // ---------- Bills and collections ----------
