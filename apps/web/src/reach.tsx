@@ -269,7 +269,8 @@ function RepPhoto({
 // The module's own menu, drawn by the shell in the sidebar. Pure, and gated by the permission each
 // screen needs, so the menu never offers what a person cannot open.
 export function reachMenu(permissions: string[], kinds: KindInfo[]) {
-  const has = (p: string) => permissions.includes(p);
+  // `a|b` means either will do, as it does on the module rail and in the API's own gate.
+  const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
   const labelsOf = (order: string[]) =>
     order
       .map((kind) => kinds.find((x) => x.kind === kind)?.label ?? '')
@@ -329,9 +330,13 @@ export function reachMenu(permissions: string[], kinds: KindInfo[]) {
   const TRADE: [string, string][] = [
     ['Customer 360', 'reach.read'],
     ['Take order', 'reach.order'],
-    ['Orders', 'reach.order'],
-    // Under the right that records one, like Orders: a rep reads their own, a manager reads all.
-    ['Collections', 'reach.collect'],
+    // A register is read by two jobs. The rep who took the order or banked the money looks back
+    // over their own; the back office reads everybody's to reconcile. Gated on the right that
+    // records one OR the right to read the module, because holding only `reach.read` — which is
+    // what Finance and a Field manager hold — used to leave both screens invisible to exactly
+    // the people the registers are for.
+    ['Orders', 'reach.order|reach.read'],
+    ['Collections', 'reach.collect|reach.read'],
     ['Paperwork', 'reach.read'],
   ];
   // What a rep spent on the road. Making a claim is a rep's own right, like marking their own

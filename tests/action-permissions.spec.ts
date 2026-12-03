@@ -278,6 +278,33 @@ test('independent role actions, user-sensitive actions and plant scope enforced 
     expect((await act('plants/' + siteId, 'PATCH', edit)).ok()).toBe(true);
     const visible = await (await act('plants')).json();
     expect(visible.items.map((p: any) => p.id)).toEqual([siteId]);
+
+    // ---------- A register is read by two different jobs ----------
+    // The rep who banked the money looks back over their own; the back office reads everybody's
+    // to reconcile. Those are different rights, so both Orders and Collections accept either.
+    // Gated on the recording right alone, both screens were invisible to whoever held only
+    // `reach.read` — which on the live company is Finance and the Field manager, the only people
+    // a register is for.
+    const window = 'from=2026-01-01&to=2026-12-31';
+    await grants(['reach.read']);
+    expect((await act('reach/trade/receipts?' + window)).status()).toBe(200);
+    expect((await act('reach/trade/orders?' + window)).status()).toBe(200);
+
+    // Reading one never buys the right to record one. The gate refuses before it reads a body,
+    // so a shop that does not exist still answers 403 rather than 404.
+    expect(
+      (
+        await act('reach/trade/customer/' + randomUUID() + '/receipt', 'POST', {
+          amount: 100,
+          mode: 'CASH',
+        })
+      ).status(),
+    ).toBe(403);
+
+    // And it is two named rights, not an open door: holding neither still refuses.
+    await grants([]);
+    expect((await act('reach/trade/receipts?' + window)).status()).toBe(403);
+    expect((await act('reach/trade/orders?' + window)).status()).toBe(403);
   } finally {
     await context?.close();
     if (identityId)

@@ -120,6 +120,16 @@ async function access(req: Request, permission: string) {
     return accessDb(db, req, permission);
   });
 }
+// A route names one right, or two with a `|` between them meaning either will do. The sidebar
+// has always written an alternative that way (apps/web/src/main.tsx names seven for the Reach
+// module), and a register read by two different jobs needs the same: the collections register is
+// the back office's to reconcile and the rep's to look back over, and those are not the same
+// right. This widens nothing by itself — every name in the list is still a right the person has
+// to actually hold, and a route that names one right behaves exactly as it did.
+const anyOf = (permission: string) => permission.split('|');
+const holds = (held: string[], permission: string) =>
+  anyOf(permission).some((one) => held.includes(one));
+
 async function accessDb(db: PoolClient, req: Request, permission: string) {
   const who = await whoIs(req);
   if (who.platformCompanyVersion !== undefined) {
@@ -135,7 +145,7 @@ async function accessDb(db: PoolClient, req: Request, permission: string) {
     const permissions = (await db.query('SELECT code FROM permissions')).rows.map(
       (p) => p.code as string,
     );
-    if (!permissions.includes(permission))
+    if (!holds(permissions, permission))
       fail(403, 'PERMISSION_DENIED', 'Permission is unavailable.');
     return {
       id: null,
@@ -171,7 +181,7 @@ async function accessDb(db: PoolClient, req: Request, permission: string) {
     [r.rows[0].role_id, r.rows[0].tenant_id],
   );
   const permissions = p.rows.map((x) => x.permission_code as string);
-  if (!permissions.includes(permission))
+  if (!holds(permissions, permission))
     fail(
       403,
       'PERMISSION_DENIED',

@@ -591,7 +591,7 @@ export class ReachTradeController {
   }
 
   @Get('reach/trade/orders') async orders(@Req() req: Request) {
-    const actor = await access(req, 'reach.order');
+    const actor = await access(req, 'reach.order|reach.read');
     const { from, to } = spanOf(req);
     const status = req.query.status === undefined ? null : text(req.query.status, 'Status', 0, 20);
     const customerId = req.query.customer === undefined ? null : id(req.query.customer);
@@ -621,7 +621,7 @@ export class ReachTradeController {
 
   @Get('reach/trade/orders/:id') async oneOrder(@Req() req: Request, @Param('id') orderId: string) {
     id(orderId);
-    const actor = await access(req, 'reach.order');
+    const actor = await access(req, 'reach.order|reach.read');
     return scoped(actor.tenant_id, async (db) => {
       const order = await findOrder(db, orderId);
       if (!order) fail(404, 'RECORD_NOT_FOUND', 'That order was not found.');
@@ -1049,7 +1049,7 @@ export class ReachTradeController {
   // list is: without `reach.read` a person sees the collections they banked and nobody else's.
   // No new permission, so nothing has to be granted by hand for this to work.
   @Get('reach/trade/receipts') async receipts(@Req() req: Request) {
-    const actor = await access(req, 'reach.collect');
+    const actor = await access(req, 'reach.collect|reach.read');
     const { from, to } = spanOf(req);
     const customerId = req.query.customer === undefined ? null : id(req.query.customer);
     const wanted = req.query.rep === undefined ? null : id(req.query.rep);
@@ -1088,7 +1088,7 @@ export class ReachTradeController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const actor = await access(req, 'reach.collect');
+    const actor = await access(req, 'reach.collect|reach.read');
     const { from, to } = spanOf(req);
     const wanted = req.query.rep === undefined ? null : id(req.query.rep);
     const rows = await scoped(actor.tenant_id, async (db) => {

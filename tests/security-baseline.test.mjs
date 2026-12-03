@@ -1110,11 +1110,44 @@ test('the collections register adds no right, and shows a rep nobody else’s mo
 
   const list = /@Get\('reach\/trade\/receipts'\)[\s\S]*?\n  \}/.exec(trade);
   assert.ok(list, 'the collections list should live with the rest of the trade routes');
-  assert.match(list[0], /access\(req, 'reach\.collect'\)/, 'gated on the right that records one');
-
   const csv = /@Get\('reach\/trade\/collections\.csv'\)[\s\S]*?\n  \}/.exec(trade);
   assert.ok(csv, 'the collections file should live beside the list it is built from');
-  assert.match(csv[0], /access\(req, 'reach\.collect'\)/, 'the file is gated like the list');
+
+  // A register is read by two jobs: the rep who banked the money looks back over their own, and
+  // the back office reads everybody's to reconcile. Those are different rights, so both routes
+  // name both. Gated on `reach.collect` alone, the screen was invisible to Finance and to a
+  // Field manager — the only people it was built for.
+  for (const [name, route] of [
+    ['list', list[0]],
+    ['file', csv[0]],
+  ])
+    assert.match(
+      route,
+      /access\(req, 'reach\.collect\|reach\.read'\)/,
+      `the ${name} must be readable by whoever banks a collection and whoever reads the module`,
+    );
+
+  // **Reading is what widened, not recording.** Banking money stays on `reach.collect` alone,
+  // and `reach.read` must never buy its way into a write. This is the assertion that matters:
+  // the one above is a convenience, this one is the boundary.
+  const record = /@Post\('reach\/trade\/customer\/:id\/receipt'\)[\s\S]*?\n  \}/.exec(trade);
+  assert.ok(record, 'recording a collection should still have its own route');
+  assert.match(record[0], /mutate\(req, 'reach\.collect'/, 'recording stays on reach.collect');
+  assert.doesNotMatch(
+    record[0],
+    /reach\.collect\|/,
+    'reading a register must never widen the right to record one',
+  );
+
+  // The gate reads an alternative itself rather than each caller doing it by hand, and nothing
+  // is left comparing a whole `a|b` string against one code — which would silently refuse both.
+  const core = read('apps/api/src/core.ts');
+  assert.match(core, /const anyOf = \(permission\) =>|anyOf = \(permission: string\)/);
+  assert.doesNotMatch(
+    core,
+    /permissions\.includes\(permission\)/,
+    'the gate must compare each alternative, not the whole string',
+  );
 
   // Both read the same rule about whose money they may see, and the rule itself refuses a rep
   // who names somebody else rather than quietly answering with their own.
