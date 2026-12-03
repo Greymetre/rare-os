@@ -126,9 +126,34 @@ function CustomerForm({
   editing: boolean;
   onChange: (next: any) => void;
 }) {
-  const set = (key: string, value: unknown) => onChange({ ...form, [key]: value });
+  // Updated from the latest form, never from the copy this render closed over. Choosing a
+  // customer type fetches that type's questions, and anything typed while that request is in
+  // flight used to write the whole stale form back — putting `type` back to the one the reader
+  // had just changed away from, while the questions on screen were the new type's. The two then
+  // disagreed, and a save validated against a type whose fields were nowhere on the page: the
+  // server named a field, the screen had no box to put the message in, and the reader got
+  // "Fix the highlighted fields" with nothing highlighted and no way forward.
+  // Every key this form can show a message against: the fixed columns, and the questions the
+  // chosen type actually asks.
+  const boxed = new Set([
+    'code',
+    'name',
+    'territory',
+    'beat',
+    'town',
+    'phone',
+    'rep',
+    'buys_from',
+    'sales_customer',
+    ...sections.flatMap((s) => s.fields.map((f) => f.field_key)),
+  ]);
+  const set = (key: string, value: unknown) =>
+    onChange((current: any) => ({ ...current, [key]: value }));
   const setAnswer = (key: string, value: unknown) =>
-    onChange({ ...form, answers: { ...form.answers, [key]: value } });
+    onChange((current: any) => ({
+      ...current,
+      answers: { ...current.answers, [key]: value },
+    }));
   return (
     <>
       <label>
@@ -180,6 +205,7 @@ function CustomerForm({
           maxLength={80}
           onChange={(e) => set('town', e.target.value)}
         />
+        {fieldErrors.town && <small className="warning">{fieldErrors.town}</small>}
       </label>
       <label>
         Phone
@@ -240,6 +266,16 @@ function CustomerForm({
           ))}
         </fieldset>
       ))}
+      {/* Whatever the server refused that this form has no box for. There should never be any,
+          and when there is, the reader is told rather than left with a banner pointing at
+          nothing — which is how a form that disagreed with itself used to end the job. */}
+      {Object.entries(fieldErrors)
+        .filter(([key]) => !boxed.has(key))
+        .map(([key, message]) => (
+          <small className="warning" key={key}>
+            {message}
+          </small>
+        ))}
     </>
   );
 }

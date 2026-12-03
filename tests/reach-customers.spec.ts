@@ -734,6 +734,43 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
     await page.getByLabel('Shop type').selectOption('Exclusive');
     await page.getByRole('button', { name: 'Save customer' }).click();
     await expect(page.getByText(new RegExp(`${p}UI1 created and added to beat`))).toBeVisible();
+
+    // Choosing a type fetches that type's questions, and the reader does not wait for it: they
+    // carry on typing. The form used to write back the copy it had when the keystroke began,
+    // which put the type back to the one they had just changed away from while the questions on
+    // screen stayed the new type's. A save then validated against a type whose fields were
+    // nowhere on the page — the server named a field, the form had no box for the message, and
+    // the reader was told to fix highlighted fields with nothing highlighted.
+    //
+    // Held open deliberately rather than hoped for: the real failure only appeared on a fast
+    // machine, where the typing beat the response.
+    // `times` rather than unroute: the handler sleeps, and removing the route while one is still
+    // inside it makes the resumed call report "Route is already handled". Two is exactly the
+    // number of fetches this block causes — opening the form, then changing the type.
+    await page.route(
+      '**/api/reach/customer-form/**',
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await route.continue();
+      },
+      { times: 2 },
+    );
+    await page.getByRole('button', { name: 'Create customer' }).click();
+    await page.getByLabel('Customer type *').selectOption(p + 'RET');
+    // Every one of these lands while the new type's questions are still being fetched.
+    await page.getByLabel('Customer code *').fill(p + 'UI2');
+    await page.getByLabel('Name *', { exact: true }).fill('Typed while it loaded');
+    await page.getByLabel('Territory code *').fill(p + 'T1');
+    await page.getByLabel('Beat code').fill(p + 'B1');
+    // The type the reader chose, and that type's questions. Not one of each.
+    await expect(page.getByLabel('Customer type *')).toHaveValue(p + 'RET');
+    await expect(page.getByLabel('Trade name *')).toBeVisible();
+    await expect(page.getByLabel('Customer code *')).toHaveValue(p + 'UI2');
+    // And because they agree, a refusal lands on a field that is on the screen.
+    await page.getByRole('button', { name: 'Save customer' }).click();
+    await expect(page.locator('small.warning').first()).toContainText('Trade name is required');
+    await page.getByRole('button', { name: 'Cancel' }).click();
+
     // The round shows the stops in order and can be re-arranged.
     await openScreen(page, 'Beat round');
     await expect(page.getByRole('heading', { name: new RegExp(`${p}B1`) })).toBeVisible();
