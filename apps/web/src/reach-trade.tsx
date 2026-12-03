@@ -15,6 +15,7 @@
 // where it is: a rep told "no" with no record of why stops trusting the app.
 import { useEffect, useMemo, useState } from 'react';
 import { useApi, download } from './api-client';
+import { Pager, usePaging } from './pager';
 import { Modal } from './modal';
 import { useLocation } from './reach-attendance';
 import { scaleDown } from './reach';
@@ -1663,6 +1664,12 @@ export function OrderList({
   const [rep, setRep] = useState('');
   const [reps, setReps] = useState<any[]>([]);
   const [data, setData] = useState<any>(null);
+  const page = usePaging();
+  // A changed filter is a different list, so the pages already walked mean nothing: start again.
+  const refiltered = (set: (value: string) => void) => (value: string) => {
+    page.setCursors([]);
+    set(value);
+  };
   const [open, setOpen] = useState<any>(null);
   const [acting, setActing] = useState('');
   const [error, setError] = useState('');
@@ -1686,14 +1693,19 @@ export function OrderList({
     let live = true;
     setError('');
     setData(null);
-    const query = `from=${from}&to=${to}${status ? '&status=' + status : ''}${rep ? '&rep=' + rep : ''}`;
+    const query =
+      `from=${from}&to=${to}` +
+      (status ? '&status=' + status : '') +
+      (rep ? '&rep=' + rep : '') +
+      `&limit=${page.size}` +
+      (page.cursor ? '&cursor=' + page.cursor : '');
     call(`reach/trade/orders?${query}`)
       .then((d) => live && setData(d))
       .catch((e) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [from, to, status, rep, revision, refreshKey]);
+  }, [from, to, status, rep, page.cursor, page.size, revision, refreshKey]);
 
   function reload(message: string) {
     setNotice(message);
@@ -1717,22 +1729,22 @@ export function OrderList({
       <section className="panel">
         <div className="panel-heading">
           <h2>Orders</h2>
-          {data && <span className="badge">{data.total}</span>}
-          {data && <span className="badge">{rupees(data.value)}</span>}
+          {data && <span className="badge">{data.total} orders</span>}
+          {data && <span className="badge">{rupees(data.value)} in this window</span>}
         </div>
 
         <div className="filters">
           <label>
             From
-            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <input type="date" value={from} onChange={(e) => refiltered(setFrom)(e.target.value)} />
           </label>
           <label>
             To
-            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            <input type="date" value={to} onChange={(e) => refiltered(setTo)(e.target.value)} />
           </label>
           <label>
             Status
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select value={status} onChange={(e) => refiltered(setStatus)(e.target.value)}>
               <option value="">All</option>
               {ORDER_STATUSES.map((s) => (
                 <option key={s} value={s}>
@@ -1744,7 +1756,7 @@ export function OrderList({
           {canReadAll && (
             <label>
               Rep
-              <select value={rep} onChange={(e) => setRep(e.target.value)}>
+              <select value={rep} onChange={(e) => refiltered(setRep)(e.target.value)}>
                 <option value="">Everyone</option>
                 {reps.map((r: any) => (
                   <option key={r.id} value={r.id}>
@@ -1809,6 +1821,15 @@ export function OrderList({
               ))}
             </tbody>
           </table>
+        )}
+        {data && (
+          <Pager
+            page={page}
+            next={data.nextCursor}
+            total={data.total}
+            shown={data.items.length}
+            noun="orders"
+          />
         )}
       </section>
 
@@ -2094,6 +2115,12 @@ export function CollectionList({
   const [reps, setReps] = useState<any[]>([]);
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState('');
+  const page = usePaging();
+  // A changed filter is a different list, so the pages already walked mean nothing: start again.
+  const refiltered = (set: (value: string) => void) => (value: string) => {
+    page.setCursors([]);
+    set(value);
+  };
 
   useEffect(() => {
     if (!canReadAll) return;
@@ -2114,14 +2141,16 @@ export function CollectionList({
       `from=${from}&to=${to}` +
       (mode ? '&mode=' + mode : '') +
       (status ? '&status=' + status : '') +
-      (rep ? '&rep=' + rep : '');
+      (rep ? '&rep=' + rep : '') +
+      `&limit=${page.size}` +
+      (page.cursor ? '&cursor=' + page.cursor : '');
     call(`reach/trade/receipts?${query}`)
       .then((d) => live && setData(d))
       .catch((e) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [from, to, mode, status, rep, refreshKey]);
+  }, [from, to, mode, status, rep, page.cursor, page.size, refreshKey]);
 
   const summary = data?.summary;
   return (
@@ -2146,15 +2175,15 @@ export function CollectionList({
       <div className="filters">
         <label>
           From
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <input type="date" value={from} onChange={(e) => refiltered(setFrom)(e.target.value)} />
         </label>
         <label>
           To
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <input type="date" value={to} onChange={(e) => refiltered(setTo)(e.target.value)} />
         </label>
         <label>
           Mode
-          <select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <select value={mode} onChange={(e) => refiltered(setMode)(e.target.value)}>
             <option value="">All</option>
             {PAYMENT_MODES.map((m) => (
               <option key={m} value={m}>
@@ -2165,7 +2194,7 @@ export function CollectionList({
         </label>
         <label>
           Status
-          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+          <select value={status} onChange={(e) => refiltered(setStatus)(e.target.value)}>
             <option value="">All</option>
             <option value="RECORDED">RECORDED</option>
             <option value="CANCELLED">CANCELLED</option>
@@ -2174,7 +2203,7 @@ export function CollectionList({
         {canReadAll && (
           <label>
             Rep
-            <select value={rep} onChange={(e) => setRep(e.target.value)}>
+            <select value={rep} onChange={(e) => refiltered(setRep)(e.target.value)}>
               <option value="">Everyone</option>
               {reps.map((r: any) => (
                 <option key={r.id} value={r.id}>
@@ -2253,13 +2282,16 @@ export function CollectionList({
               ))}
             </tbody>
           </table>
-          {data.total > data.items.length && (
-            <p className="hint">
-              Showing the {data.items.length} most recent of {data.total}. The totals above cover
-              all {data.total}. Narrow the dates, or the rep, to see the rest.
-            </p>
-          )}
         </>
+      )}
+      {data && (
+        <Pager
+          page={page}
+          next={data.nextCursor}
+          total={data.total}
+          shown={data.items.length}
+          noun="receipts"
+        />
       )}
     </section>
   );

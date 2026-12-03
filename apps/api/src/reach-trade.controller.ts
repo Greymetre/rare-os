@@ -21,7 +21,8 @@
 import { Controller, Get, Param, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import { HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { access, fail, scoped } from './core.js';
+import { access, fail, limitOf, scoped } from './core.js';
+import { cursorOf, encode } from './plant-model.controller.js';
 import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
 import { financialYearStart, money, PAYMENT_MODES } from '../../../packages/engines/trade.mjs';
@@ -595,10 +596,23 @@ export class ReachTradeController {
     const status = req.query.status === undefined ? null : text(req.query.status, 'Status', 0, 20);
     const customerId = req.query.customer === undefined ? null : id(req.query.customer);
     const wanted = req.query.rep === undefined ? null : id(req.query.rep);
+    const cursor = cursorOf(req, 2);
+    const limit = limitOf(req);
     return scoped(actor.tenant_id, async (db) => {
       const repId = await readableRep(db, actor, wanted, 'orders');
+      const page = await listOrders(db, {
+        customerId,
+        repId,
+        status: status || null,
+        from,
+        to,
+        cursor,
+        limit,
+      });
       return {
-        ...(await listOrders(db, { customerId, repId, status: status || null, from, to })),
+        ...page,
+        nextCursor: encode(page.nextCursor),
+        pageSize: limit,
         canRelease: actor.permissions.includes('reach.credit'),
         canInvoice: actor.permissions.includes('reach.invoice'),
       };
@@ -1045,10 +1059,24 @@ export class ReachTradeController {
       fail(400, 'VALIDATION_ERROR', `Mode must be one of ${PAYMENT_MODES.join(', ')}.`);
     if (status && !['RECORDED', 'CANCELLED'].includes(status))
       fail(400, 'VALIDATION_ERROR', 'Status must be RECORDED or CANCELLED.');
+    const cursor = cursorOf(req, 2);
+    const limit = limitOf(req);
     return scoped(actor.tenant_id, async (db) => {
       const repId = await readableRep(db, actor, wanted, 'collections');
+      const page = await listReceipts(db, {
+        customerId,
+        repId,
+        mode,
+        status,
+        from,
+        to,
+        cursor,
+        limit,
+      });
       return {
-        ...(await listReceipts(db, { customerId, repId, mode, status, from, to })),
+        ...page,
+        nextCursor: encode(page.nextCursor),
+        pageSize: limit,
         modes: PAYMENT_MODES,
       };
     });
@@ -1065,6 +1093,7 @@ export class ReachTradeController {
     const wanted = req.query.rep === undefined ? null : id(req.query.rep);
     const rows = await scoped(actor.tenant_id, async (db) => {
       const repId = await readableRep(db, actor, wanted, 'collections');
+      // No cursor: the file is the span, not a page of it.
       const page = await listReceipts(db, { repId, from, to, limit: MAX_CSV_ROWS });
       if (page.total > MAX_CSV_ROWS)
         fail(

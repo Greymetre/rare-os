@@ -661,6 +661,52 @@ test('RCH-5 Customer 360: the held order, both kinds of bill, collections and th
       /your own collections/,
     );
 
+    // ---------- Pages ----------
+    // The list is read a page at a time, by cursor. Two things have to hold or a reader cannot
+    // trust what is in front of them: no row may be skipped or shown twice as the pages turn,
+    // and the totals must stay the span's rather than the page's — a collections figure is read
+    // against a bank statement, so one that changes when you turn a page is a wrong one.
+    const firstPage = await ok(`reach/trade/receipts?${span}&customer=${shop}&limit=1`);
+    expect(firstPage.items.length).toBe(1);
+    expect(firstPage.total).toBe(2);
+    expect(firstPage.pageSize).toBe(1);
+    expect(firstPage.nextCursor).not.toBeNull();
+    // Unchanged by the page size: this is the whole window, both receipts, one of them reversed.
+    expect(firstPage.summary).toEqual(register.summary);
+
+    const secondPage = await ok(
+      `reach/trade/receipts?${span}&customer=${shop}&limit=1&cursor=${firstPage.nextCursor}`,
+    );
+    expect(secondPage.items.length).toBe(1);
+    expect(secondPage.total).toBe(2);
+    expect(secondPage.summary).toEqual(register.summary);
+    expect(secondPage.nextCursor).toBeNull();
+    // Together the two pages are the register, each row once.
+    const walked = [...firstPage.items, ...secondPage.items].map((r: any) => r.id).sort();
+    expect(walked).toEqual(register.items.map((r: any) => r.id).sort());
+    expect(new Set(walked).size).toBe(2);
+
+    // A cursor that was not issued here is refused rather than quietly read as page one.
+    await rejected(
+      `reach/trade/receipts?${span}&cursor=not-a-cursor`,
+      'GET',
+      undefined,
+      400,
+      /page link is invalid/,
+    );
+    await rejected(`reach/trade/receipts?${span}&limit=5000`, 'GET', undefined, 400, /Page size/);
+
+    // Orders are read the same way, and their value is the window's, not the page's — it used to
+    // be the sum of whatever rows happened to be on screen, shown beside the window's count.
+    const allOrders = await ok(`reach/trade/orders?${span}&customer=${shop}`);
+    expect(allOrders.total, 'paging is only worth asserting on more than one row').toBeGreaterThan(
+      1,
+    );
+    const onePerPage = await ok(`reach/trade/orders?${span}&customer=${shop}&limit=1`);
+    expect(onePerPage.items.length).toBe(1);
+    expect(onePerPage.total).toBe(allOrders.total);
+    expect(onePerPage.value).toBe(allOrders.value);
+
     // The file is the same reading as the screen, and a rep may pull their own.
     const file = await asRep(`reach/trade/collections.csv?${span}`);
     expect(file.status()).toBe(200);

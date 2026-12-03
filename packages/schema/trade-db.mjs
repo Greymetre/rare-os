@@ -555,20 +555,50 @@ export async function listOrders(
     status = null,
     from = null,
     to = null,
+    cursor = null,
     limit = DEFAULT_PAGE_SIZE,
   },
 ) {
   const params = [customerId, repId, status, from, to];
   const total = await countRows(db, ORDER_FROM, ORDERS_WHERE, params);
-  const items = (
+  // Ordered by date then number, newest first, and `lower(order_no)` is unique per company, so
+  // that pair names one row exactly — which is what a cursor needs to resume from without
+  // skipping a row or showing one twice.
+  const args = [...params];
+  let after = '';
+  if (cursor) {
+    args.push(cursor[0], cursor[1]);
+    after = ` AND (o.order_date, lower(o.order_no)) < ($${args.length - 1}::date,$${args.length}::text)`;
+  }
+  args.push(limit + 1);
+  const rows = (
     await db.query(
-      `SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${ORDERS_WHERE}
-       ORDER BY o.order_date DESC, lower(o.order_no) DESC LIMIT $6`,
-      [...params, limit],
+      `SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${ORDERS_WHERE}${after}
+       ORDER BY o.order_date DESC, lower(o.order_no) DESC LIMIT $${args.length}`,
+      args,
     )
   ).rows.map(asOrder);
-  const value = items.reduce((sum, o) => sum + (o.status === 'CANCELLED' ? 0 : o.total), 0);
-  return { items, total, value: Math.round(value * 100) / 100 };
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
+  // Totalled over the whole span by the database, not over the rows on this page. It used to be
+  // the page's sum shown beside the span's count, which reads as the value of all of them; with
+  // pages to turn, it would have changed under the reader every time they turned one.
+  const value = Number(
+    (
+      await db.query(
+        `SELECT coalesce(sum(o.total) FILTER (WHERE o.status <> 'CANCELLED'),0) AS value
+         FROM ${ORDER_FROM} WHERE ${ORDERS_WHERE}`,
+        params,
+      )
+    ).rows[0].value,
+  );
+  return {
+    items,
+    total,
+    value: Math.round(value * 100) / 100,
+    nextCursor:
+      rows.length > limit ? [String(last.order_date), String(last.order_no).toLowerCase()] : null,
+  };
 }
 
 // ---------- Every collection, not one shop's ----------
@@ -606,22 +636,34 @@ export async function listReceipts(
     from = null,
     to = null,
     status = null,
+    cursor = null,
     limit = DEFAULT_PAGE_SIZE,
   },
 ) {
   const params = [customerId, repId, mode, from, to, status];
   const total = await countRows(db, RECEIPT_FROM, RECEIPTS_WHERE, params);
-  const items = (
+  // Date then receipt number, newest first; `lower(receipt_no)` is unique per company, so the
+  // pair names one row and a page can resume from it.
+  const args = [...params];
+  let after = '';
+  if (cursor) {
+    args.push(cursor[0], cursor[1]);
+    after = ` AND (r.received_on, lower(r.receipt_no)) < ($${args.length - 1}::date,$${args.length}::text)`;
+  }
+  args.push(limit + 1);
+  const rows = (
     await db.query(
-      `SELECT ${RECEIPT_COLUMNS} FROM ${RECEIPT_FROM} WHERE ${RECEIPTS_WHERE}
-       ORDER BY r.received_on DESC, lower(r.receipt_no) DESC LIMIT $7`,
-      [...params, limit],
+      `SELECT ${RECEIPT_COLUMNS} FROM ${RECEIPT_FROM} WHERE ${RECEIPTS_WHERE}${after}
+       ORDER BY r.received_on DESC, lower(r.receipt_no) DESC LIMIT $${args.length}`,
+      args,
     )
   ).rows.map((row) => ({
     ...row,
     version: Number(row.version),
     amount: Number(row.amount),
   }));
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
   // The totals cover the **whole span**, not the page. A collections register is read against a
   // bank statement, so "the first 25 of 300" is not a smaller answer, it is a wrong one. The
   // database groups the span and the engine applies the rules to the groups, so the figure never
@@ -633,7 +675,15 @@ export async function listReceipts(
       params,
     )
   ).rows.map((g) => ({ ...g, amount: Number(g.amount) }));
-  return { items, total, summary: collectionSummary(groups) };
+  return {
+    items,
+    total,
+    summary: collectionSummary(groups),
+    nextCursor:
+      rows.length > limit
+        ? [String(last.received_on), String(last.receipt_no).toLowerCase()]
+        : null,
+  };
 }
 
 // ---------- Bills and collections ----------

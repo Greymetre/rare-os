@@ -244,9 +244,15 @@ export function listOrders(
     status?: string | null;
     from?: string | null;
     to?: string | null;
+    cursor?: string[] | null;
     limit?: number;
   },
-): Promise<{ items: OrderRow[]; total: number; value: number }>;
+): Promise<{
+  items: OrderRow[];
+  total: number;
+  value: number;
+  nextCursor: string[] | null;
+}>;
 
 export interface ReceiptRow {
   id: string;
@@ -281,11 +287,13 @@ export function listReceipts(
     from?: string | null;
     to?: string | null;
     status?: string | null;
+    cursor?: string[] | null;
     limit?: number;
   },
 ): Promise<{
   items: ReceiptRow[];
   total: number;
+  nextCursor: string[] | null;
   summary: {
     receipts: number;
     cancelled: number;
