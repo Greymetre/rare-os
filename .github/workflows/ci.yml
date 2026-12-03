@@ -8,7 +8,12 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Must stay above the browser suite's own guard in scripts/regression.mjs (45 minutes), so
+    # that guard is what stops a runaway run and prints a verdict, rather than GitHub cancelling
+    # the job with no report uploaded. At 35 it was below that guard, and on 2 Dec 2026 it killed
+    # a healthy run at 35m16s with nothing to read. This whole job is install, two vulnerability
+    # scans and the regression together; the regression alone was 33m53s the run before.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

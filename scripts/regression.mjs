@@ -218,12 +218,21 @@ try {
   // 38 specs green and the last one never run, which reads like a pass to anybody skimming. It
   // gets its own, longer guard; when this one is reached as well, the suite needs splitting
   // rather than another number.
+  //
+  // That guard was 75 minutes and never once fired, because `verify` in ci.yml was capped at 35
+  // for the whole job — install, two vulnerability scans and this run together. On 2 Dec 2026 the
+  // suite finally crossed it and GitHub cancelled the job at 35m16s: no verdict line, no report
+  // uploaded, nothing to read. Exactly the silent truncation this guard exists to prevent, caused
+  // by the guard being larger than the cap above it. The job now allows 60 minutes and this step
+  // 45, so the inner one is reached first and says so. The sentence above still stands: when 45
+  // is reached, split the suite rather than raise it again. For the record, the runs either side
+  // of the cliff were 32m04s (#39), 33m53s (#40) and >35m (#41).
   await step(
     'Browser and API regression suite',
     process.execPath,
     [join(root, 'node_modules/@playwright/test/cli.js'), 'test', ...process.argv.slice(2)],
     workspace,
-    75 * 60 * 1000,
+    45 * 60 * 1000,
   );
   await step('Database isolation, privileges and indexed audit query', 'docker', [
     'compose',

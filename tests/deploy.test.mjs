@@ -149,3 +149,26 @@ test('a theme edit can actually reach a browser after the deploy restarts Keyclo
   const deploy = readFileSync('scripts/deploy/vps-deploy.sh', 'utf8');
   assert.match(deploy, /docker compose up -d --no-build/);
 });
+
+test('the CI job outlives the regression guard that is supposed to stop it', () => {
+  // scripts/regression.mjs caps the browser suite so a runaway run is killed with a verdict and
+  // a report. That only works if the job around it lives longer. It did not: `verify` was capped
+  // at 35 minutes while the inner guard was 75, so on 2 Dec 2026 GitHub cancelled a healthy run
+  // at 35m16s — no PASSED/FAILED line, and "No files were found" where the report should be. The
+  // inner guard had never once been the thing that fired.
+  const inner = Number(
+    readFileSync('scripts/regression.mjs', 'utf8').match(/\n\s*(\d+) \* 60 \* 1000,\n\s*\);/)?.[1],
+  );
+  const job = Number(
+    readFileSync('.github/workflows/ci.yml', 'utf8').match(
+      /verify:[\s\S]*?timeout-minutes: (\d+)/,
+    )?.[1],
+  );
+  assert.ok(inner > 0, 'the browser suite should carry its own timeout');
+  assert.ok(job > 0, 'the verify job should carry a timeout');
+  assert.ok(
+    job > inner,
+    `verify is capped at ${job}m but the browser suite may run ${inner}m, so GitHub kills the ` +
+      'run before the guard can report it',
+  );
+});
