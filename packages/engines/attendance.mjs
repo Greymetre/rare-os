@@ -12,6 +12,10 @@
 export const WEEK_DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
 export const DAY_STATUSES = [
+  // Not a verdict on how somebody worked: it says the company had not hired them yet. It is
+  // first because it outranks every other reading of the day — a date before a rep joined is
+  // not a holiday they took, a week off they were owed, or an absence they have to explain.
+  'NOT_ON_ROSTER',
   'HOLIDAY',
   'WEEK_OFF',
   'LEAVE',
@@ -20,6 +24,11 @@ export const DAY_STATUSES = [
   'HALF_DAY',
   'OPEN',
   'ABSENT',
+  // A date that has not arrived. Last because it is the weakest reading of a day: a future
+  // holiday is still a holiday and a future Sunday is still a week off. It exists because the
+  // only other thing an empty future day could be read as is an absence, and nobody can be
+  // absent from a day that has not happened.
+  'TO_COME',
 ];
 
 // Minutes since midnight. Accepts 'HH:MM' and the 'HH:MM:SS' Postgres hands back for a time.
@@ -73,7 +82,15 @@ const offDays = (shift) =>
 // week-off is not an absence, approved leave settles the day without asking about a punch, and
 // only then does the punch decide. A rep who is both late and short is marked for the shortfall,
 // the more serious of the two, but `late` still reports the arrival so the day board can say so.
-export function dayStatus({ date, punch = null, shift = null, holiday = null, leave = null }) {
+export function dayStatus({
+  date,
+  punch = null,
+  shift = null,
+  holiday = null,
+  leave = null,
+  joinedOn = null,
+  today = null,
+}) {
   const base = {
     date,
     status: 'ABSENT',
@@ -82,6 +99,20 @@ export function dayStatus({ date, punch = null, shift = null, holiday = null, le
     holiday: null,
     leave: null,
   };
+
+  // Before the rep joined there is nothing to judge. Counting those days as absences is how a
+  // rep who started on the fifteenth reads as fourteen days of absence in their first month,
+  // and the number is wrong in the direction that costs somebody their pay.
+  //
+  // A joining date nobody has filled in means the rule is off, not that everybody joined today.
+  // A punch dated before it is a master-data problem; the minutes are still carried so the day
+  // detail can show the work rather than swallow it, but the day is not scored.
+  if (joinedOn && String(date) < String(joinedOn))
+    return {
+      ...base,
+      status: 'NOT_ON_ROSTER',
+      workedMinutes: punch ? workedMinutes(punch.start_time, punch.end_time) : null,
+    };
 
   if (holiday) return { ...base, status: 'HOLIDAY', holiday: holiday.name ?? '' };
 
@@ -95,7 +126,20 @@ export function dayStatus({ date, punch = null, shift = null, holiday = null, le
       leave: leave.leave_type ?? '',
     };
 
-  if (!punch || !punch.start_time) return base;
+  // Nothing happened on this day. That is an absence only if the day is behind us.
+  //
+  // The cut is *after* today, not from today, and the difference is the whole point of the day
+  // board: today with no punch yet is exactly what "who has not come" means, and the board's
+  // own reminder timer decides when that becomes worth chasing. Tomorrow with no punch is not a
+  // reading of anything. Left as ABSENT it put twenty-four absences on a rep's phone on the
+  // seventh of the month and inflated the `absent` column of any payroll run asked for a span
+  // that had not finished.
+  //
+  // A holiday, a week off and approved leave are all settled above and keep outranking this: a
+  // date already known to be off work is better described as that than as a blank. Only a plain
+  // working day with nothing on it reaches here.
+  if (!punch || !punch.start_time)
+    return today && String(date) > String(today) ? { ...base, status: 'TO_COME' } : base;
 
   // A work type that does not count as attendance records the day without crediting it.
   if (punch.counts_present === false)
@@ -125,6 +169,27 @@ export function dayStatus({ date, punch = null, shift = null, holiday = null, le
   else if (late) status = 'LATE';
 
   return { ...base, status, late, workedMinutes: worked };
+}
+
+// ---------- What a spell of leave actually costs ----------
+
+// A rep who takes Friday to Monday off, with Sunday a week off, has spent three days of leave,
+// not four. The register has always read it that way — `dayStatus` settles a holiday and a week
+// off *before* it looks at the leave — so counting plain calendar days against the balance made
+// the two disagree about the same spell. This is the register's own rule, written once so the
+// balance cannot drift from it again.
+//
+// A half day is half a day whatever the calendar says; it is only ever a single date, which the
+// route checks before the spell is stored.
+export function leaveDays({ from, to, halfDay = false, shift = null, holidays = [] }) {
+  const dates = datesBetween(from, to);
+  if (!dates.length) return 0;
+  if (halfDay) return 0.5;
+  const holidayOn = new Set(
+    (holidays ?? []).map((h) => String(h?.holiday_date ?? h?.date ?? h ?? '')),
+  );
+  const off = offDays(shift);
+  return dates.filter((date) => !holidayOn.has(date) && !off.includes(weekdayOf(date))).length;
 }
 
 // Every ISO date from `from` to `to`, inclusive.
@@ -161,6 +226,8 @@ export function monthlyRegister({
   shift = null,
   holidays = [],
   leaves = [],
+  joinedOn = null,
+  today = null,
 }) {
   const punchOn = byDate(punches);
   const holidayOn = byDate(holidays, 'holiday_date');
@@ -172,6 +239,8 @@ export function monthlyRegister({
       shift,
       holiday: holidayOn.get(date) ?? null,
       leave: leaveOn(leaves, date),
+      joinedOn,
+      today,
     }),
   );
 

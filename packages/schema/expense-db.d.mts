@@ -5,6 +5,8 @@ type Db = { query(text: string, params?: unknown[]): Promise<{ rows: any[]; rowC
 export type ExpenseSettings = {
   expense_fortnightly: boolean;
   expense_window_days: number;
+  // numeric(18,2): pg hands it back as a string, so read it through the engine's `money`.
+  expense_finance_above: number | string;
   timezone: string;
   version: number;
   [key: string]: unknown;
@@ -27,6 +29,7 @@ export type PolicyRow = {
   active: boolean;
   version: number;
   effective_from: string;
+  da_half_share: number;
   rates?: number;
 };
 
@@ -88,6 +91,7 @@ export function createPolicy(
     name: string;
     effectiveFrom: string;
     note?: string;
+    daHalfShare?: number;
     actorId?: string | null;
   },
 ): Promise<string>;
@@ -100,6 +104,7 @@ export function updatePolicy(
     effectiveFrom: string;
     note?: string;
     active?: boolean;
+    daHalfShare?: number;
   },
 ): Promise<boolean>;
 export function savePolicyRates(
@@ -112,6 +117,7 @@ export function savePolicyRates(
     rate?: number | null;
     cap?: number | null;
     period_cap?: number | null;
+    period_cap_scope?: 'CLAIM' | 'MONTH' | string | null;
   }[],
 ): Promise<number>;
 export function policyInForce(
@@ -131,6 +137,16 @@ export function openClaim(
   tenantId: string,
   input: { repId: string; date: string; settings: unknown },
 ): Promise<ClaimRow | null>;
+export function monthLinesElsewhere(
+  db: Db,
+  input: {
+    claimId: string;
+    repId: string;
+    from: string;
+    to: string;
+    categoryIds?: string[];
+  },
+): Promise<any[]>;
 export function claimLines(db: Db, claimId: string): Promise<any[]>;
 export function addLine(
   db: Db,
@@ -194,6 +210,7 @@ export function decideClaim(
     approve: boolean;
     note?: string;
     reason?: string;
+    toFinance?: boolean;
   },
 ): Promise<boolean>;
 export function reopenClaim(db: Db, input: { id: string; version: number }): Promise<boolean>;

@@ -649,6 +649,65 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
     expect(month.totals.HOLIDAY).toBe(1);
     expect(month.totals.WEEK_OFF).toBe(5);
     expect(month.score).toBeGreaterThan(0);
+    // The month above is March 2026 and safely behind us, which is exactly why it could not
+    // show the next thing: every day in it has finished.
+    expect(month.today).toBeTruthy();
+
+    // ---------- A day that has not finished is not a day anybody missed ----------
+    // The handover counts adherence up to yesterday. Until now a planned round the rep had not
+    // walked yet read MISSED from the moment its date arrived, so every rep's score sagged each
+    // morning and climbed back through the day — and the rest of the month was missed in
+    // advance. A manager reading a plan on the first of the month saw a failed month.
+    const todayIso = month.today;
+
+    // The day is **chosen, not assumed**. A Sunday or a holiday is settled before the plan is
+    // ever read and would be a different — and correct — answer, so this asks for the next ten
+    // days and takes one the company actually expects work on. Fixing a weekday by hand is how
+    // this suite has been caught out before.
+    //
+    // `NOT_PLANNED` is exactly that day: nothing settled it, and nothing is planned on it yet.
+    // Which also proves the other half of the rule in passing — a day nobody planned reads Not
+    // planned whether it has happened or not, because that is the thing worth fixing about it.
+    const ahead = new Date(Date.parse(todayIso + 'T00:00:00Z') + 10 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const ahead10 = await ok(`reach/tour/adherence?from=${todayIso}&to=${ahead}&rep=${repId}`);
+    const openDay = (ahead10.rows ?? []).find((r: any) => r.status === 'NOT_PLANNED');
+    expect(
+      openDay,
+      'no unplanned working day in the next ten, so this cannot be tested',
+    ).toBeTruthy();
+    // Nothing in that span is scored, because none of those days has finished either.
+    expect(ahead10.countedDays).toBe(0);
+
+    // A plan for that day, approved, with a full round on it and not one visit against it.
+    const livePlan = randomUUID();
+    sql(
+      `INSERT INTO tour_plans(id,tenant_id,rep_id,plan_month,status,submitted_at,decided_at)
+       VALUES('${livePlan}','${tenantId}','${repId}','${openDay.date.slice(0, 8)}01','APPROVED',
+              now(),now())`,
+    );
+    sql(
+      `INSERT INTO tour_plan_days(tenant_id,plan_id,work_date,beat_id,town,outlet_count,objective)
+       VALUES('${tenantId}','${livePlan}','${openDay.date}','${b1}','Rohtak',10,'Order and shelf check')`,
+    );
+
+    const live = await ok(
+      `reach/tour/adherence?from=${openDay.date}&to=${openDay.date}&rep=${repId}`,
+    );
+    expect(live.rows[0].status).toBe('TO_COME');
+    // The round is still reported, so a manager watching the day can see how far it has got.
+    expect(live.rows[0].planned).toBe(10);
+    expect(live.rows[0].visited).toBe(0);
+    // What it does not get is a verdict. Before this it was MISSED with a percent of 0.
+    expect(live.rows[0].percent).toBeNull();
+    // Nothing has finished, so nothing is scored — and nothing is scored is not a score of nought.
+    expect(live.countedDays).toBe(0);
+    expect(live.score).toBeNull();
+    expect(live.coverage).toBeNull();
+    // And the answer says where it stopped counting, so the number can be read against the line
+    // it was drawn at.
+    expect(live.today).toBe(todayIso);
 
     // ---------- Boundaries ----------
     // A rep reads their own month and nobody else's.

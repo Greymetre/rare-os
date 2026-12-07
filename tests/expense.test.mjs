@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CLAIM_STATUSES,
+  HALF_AT_WORK,
   LINE_REASONS,
   NOT_AT_WORK,
   canDecide,
   claimTotals,
   lineAmount,
   money,
+  needsFinance,
   nextStage,
   periodOf,
   placeClass,
@@ -48,6 +50,7 @@ const priceOf = (over = {}) => {
     hasReceipt = false,
     grade = 'E1',
     vehicle = '',
+    halfShare = undefined,
   } = over;
   const key = rateKeyFor({ basis: category.basis, vehicle, place: place?.place, grade });
   return lineAmount({
@@ -57,6 +60,7 @@ const priceOf = (over = {}) => {
     dayStatus,
     place,
     hasReceipt,
+    halfShare,
   });
 };
 
@@ -72,6 +76,88 @@ test('the milestone acceptance: a day the register says the rep was not at work 
   // Every reason the engine can give is a sentence a screen can print as it is.
   for (const reason of Object.keys(LINE_REASONS))
     assert.equal(typeof LINE_REASONS[reason], 'string');
+});
+
+test('half a day at work is neither a full day nor an absence, and the policy says what it costs', () => {
+  // AS-R33 from the client's own rate table: a half day pays the half-day share, 50%.
+  const half = priceOf({ dayStatus: 'HALF_DAY' });
+  assert.equal(half.allowed, 200);
+  // The rate shown is still the day's rate and the units say why the money is not that. Showing
+  // a halved rate instead would leave a rep arguing with a number nothing on the policy matches.
+  assert.equal(half.rate, 400);
+  assert.equal(half.units, 0.5);
+  assert.ok(half.reasons.includes('HALF_DAY'));
+  // It is emphatically not an absence. The build read it as neither and so paid the lot.
+  assert.ok(!half.reasons.includes('NOT_AT_WORK'));
+  assert.ok(!NOT_AT_WORK.includes(HALF_AT_WORK));
+
+  // The share is the policy's to set, and both ends of the range are real answers. Nought still
+  // says HALF_DAY rather than NOT_AT_WORK: the rep was at work, this company just pays nothing
+  // for half of one, and an approver reading the line can tell those two apart.
+  const nothing = priceOf({ dayStatus: 'HALF_DAY', halfShare: 0 });
+  assert.equal(nothing.allowed, 0);
+  assert.deepEqual(nothing.reasons, ['HALF_DAY']);
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: 1 }).allowed, 400);
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: 0.25 }).allowed, 100);
+
+  // Postgres hands a numeric back as a string, and '0.5000' times 400 is not 200.
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: '0.5000' }).allowed, 200);
+
+  // A share that does not divide evenly lands on the paisa rather than drifting.
+  const third = priceOf({
+    dayStatus: 'HALF_DAY',
+    halfShare: 0.3333,
+    place: { place: 'HQ', town: 'Rohtak', source: 'PLAN' },
+  });
+  assert.equal(third.allowed, 83.33);
+
+  // An unreadable share behaves as an unset one, which is the column's own default and the
+  // client's rule. A share outside 0..1 is clamped: half a day can never earn more than a whole.
+  for (const junk of [null, undefined, '', 'x', NaN])
+    assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: junk }).allowed, 200, String(junk));
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: 1.5 }).allowed, 400);
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', halfShare: -1 }).allowed, 0);
+
+  // The limits that already applied still apply. Asking for less than the share allows is paid
+  // at what was asked.
+  assert.equal(priceOf({ dayStatus: 'HALF_DAY', line: { claimed_amount: 100 } }).allowed, 100);
+
+  // And the share touches the daily allowance only. A rep who worked half a day still rode every
+  // kilometre they rode, and still slept every night they slept.
+  const km = priceOf({
+    dayStatus: 'HALF_DAY',
+    category: CATEGORIES.km,
+    vehicle: 'BIKE',
+    line: { km: 40 },
+    place: null,
+  });
+  assert.equal(km.allowed, 140);
+  assert.equal(km.units, 40);
+  assert.ok(!km.reasons.includes('HALF_DAY'));
+});
+
+test('a date before the rep joined earns no allowance, because there was no rep to allow it to', () => {
+  // RCH-2 settles NOT_ON_ROSTER ahead of every other reading of a day. This file has to agree
+  // with it: read as an ordinary unsettled day, a backdated line drew a full day's rate.
+  assert.ok(NOT_AT_WORK.includes('NOT_ON_ROSTER'));
+  const row = priceOf({ dayStatus: 'NOT_ON_ROSTER' });
+  assert.equal(row.allowed, 0);
+  assert.equal(row.computed, 0);
+  assert.deepEqual(row.reasons, ['NOT_AT_WORK']);
+});
+
+test('a date that has not arrived earns no allowance, and says so in its own words', () => {
+  // The register used to call a future date ABSENT, so this line was already worth nothing — by
+  // the wrong sentence. Now that RCH-2 can say TO_COME, the amount must not move and the reason
+  // must not say the rep was away from a day that has not happened.
+  assert.ok(!NOT_AT_WORK.includes('TO_COME'), 'TO_COME is not one of the five');
+  const row = priceOf({ dayStatus: 'TO_COME' });
+  assert.equal(row.allowed, 0);
+  assert.equal(row.computed, 0);
+  assert.deepEqual(row.reasons, ['NOT_YET']);
+  // Every reason a line can carry is a sentence a screen prints as it is.
+  assert.equal(typeof LINE_REASONS.NOT_YET, 'string');
+  assert.ok(LINE_REASONS.NOT_YET.length > 0);
 });
 
 test('the milestone acceptance: a line over the limit is capped, and says so, rather than refused', () => {
@@ -111,6 +197,37 @@ test('the milestone acceptance: one person cannot approve a claim as both manage
   const blocked = canDecide({ claim: passed, stage: 'FINANCE', actorId: 'boss', repUserId: 'rep' });
   assert.equal(blocked.allowed, false);
   assert.match(blocked.reason, /somebody else/);
+});
+
+test('finance is a second signature on an amount, not on every amount', () => {
+  const above = 5000;
+
+  // Over the line: the manager's pass is the middle of the claim.
+  assert.equal(needsFinance({ allowed: 5000.01, financeAbove: above }), true);
+  // At the line and under it: the manager's pass is the end of it.
+  assert.equal(needsFinance({ allowed: 5000, financeAbove: above }), false);
+  assert.equal(needsFinance({ allowed: 180, financeAbove: above }), false);
+  assert.equal(needsFinance({ allowed: 0, financeAbove: above }), false);
+
+  // Nought is the old behaviour kept on purpose: no amount is small enough to skip finance.
+  // A company that wants both desks on everything sets nought and nothing about it changes.
+  for (const small of [0, 1, 180, 99999])
+    assert.equal(needsFinance({ allowed: small, financeAbove: 0 }), true);
+
+  // A threshold that is missing is not a threshold of nothing. An unset setting must not quietly
+  // approve every claim at the manager's desk, so it reads as nought: everything goes to finance.
+  for (const absent of [null, undefined, '', 'x', NaN])
+    assert.equal(needsFinance({ allowed: 10, financeAbove: absent }), true);
+
+  // Postgres hands numeric back as text. Comparing '5000.00' as a string would put a 600-rupee
+  // claim above a 5,000-rupee limit, so both sides go through `money` first.
+  assert.equal(needsFinance({ allowed: 600, financeAbove: '5000.00' }), false);
+  assert.equal(needsFinance({ allowed: '600', financeAbove: '5000.00' }), false);
+  assert.equal(needsFinance({ allowed: '6000', financeAbove: '5000.00' }), true);
+
+  // Paise decide the edge, and they are rounded the way money is rounded everywhere else.
+  assert.equal(needsFinance({ allowed: 5000.004, financeAbove: 5000 }), false);
+  assert.equal(needsFinance({ allowed: 5000.005, financeAbove: 5000 }), true);
 });
 
 test('a claim walks one way and cannot skip a stage', () => {
@@ -261,6 +378,91 @@ test('a cap over the whole claim bites the last expense, not an arbitrary one', 
   const free = claimTotals({ lines: [line('2026-11-02', 900)], periodCaps: {} });
   assert.equal(free.allowed, 900);
   assert.equal(free.disallowed, 0);
+});
+
+test('a cap over the month is one allowance, not one per fortnight', () => {
+  // AS-R35: the phone is capped at 500 **a month**, shared across both fortnights. Claims run
+  // by fortnight, and the cap was applied per claim — so the same 500 was granted twice and the
+  // company paid 1,000. Neither claim looked wrong: each one was inside its limit, which is what
+  // made it invisible.
+  const line = (id, spend_date, claimed) => ({
+    id,
+    category_id: 'c-phone',
+    spend_date,
+    claimed,
+    allowed: claimed,
+    capped: false,
+    reasons: [],
+  });
+  // The month: 400 in the first fortnight, 300 asked for in the second.
+  const first = [line('a', '2026-11-05', 400)];
+  const second = [line('b', '2026-11-20', 300)];
+  const cap = { limit: 500, scope: 'MONTH' };
+
+  const later = claimTotals({ lines: second, periodCaps: { 'c-phone': cap }, outsideLines: first });
+  // 100 of the month's 500 is left, so that is what the second fortnight may have.
+  assert.equal(later.lines[0].allowed, 100);
+  assert.ok(later.lines[0].capped);
+  assert.deepEqual(later.lines[0].reasons, ['MONTH_CAPPED']);
+  // The sentence says the month, not the claim: an approver asking "but this claim is only 300"
+  // has to be able to read the answer off the line.
+  assert.match(LINE_REASONS.MONTH_CAPPED, /month/);
+
+  // Read from the other side, the earlier fortnight is untouched. That is what makes the two
+  // claims agree instead of each believing it has the whole allowance.
+  const earlier = claimTotals({
+    lines: first,
+    periodCaps: { 'c-phone': cap },
+    outsideLines: second,
+  });
+  assert.equal(earlier.lines[0].allowed, 400);
+  assert.deepEqual(earlier.lines[0].reasons, []);
+  // And the month as a whole never goes over, whichever claim anybody opens.
+  assert.equal(earlier.allowed + later.allowed, 500);
+
+  // The other claim's lines are only ever read. Reducing one from here would mean two claims
+  // writing the same number, and the one you opened last would win.
+  assert.equal(first[0].allowed, 400);
+  assert.equal(second[0].allowed, 300);
+  assert.equal(first[0].capped, false);
+
+  // The same two fortnights under a cap scoped to the claim: both get the full 500 of room, and
+  // the company pays 700. This is the behaviour every version saved before the scope existed
+  // asked for, and it has to keep working — a frozen version cannot change its mind.
+  const perClaim = { limit: 500, scope: 'CLAIM' };
+  assert.equal(
+    claimTotals({ lines: second, periodCaps: { 'c-phone': perClaim }, outsideLines: first })
+      .lines[0].allowed,
+    300,
+  );
+  // A bare number is that older shape written out, and it means the claim. It must not arrive as
+  // an unreadable limit and cap everything to nought — the quietest way to lose money.
+  assert.equal(
+    claimTotals({ lines: second, periodCaps: { 'c-phone': 500 }, outsideLines: first }).lines[0]
+      .allowed,
+    300,
+  );
+  // A cap row with no limit in it is no cap, not a limit of nought.
+  assert.equal(
+    claimTotals({ lines: second, periodCaps: { 'c-phone': { scope: 'MONTH' } } }).lines[0].allowed,
+    300,
+  );
+
+  // A month already spent leaves nothing, and says so rather than going quiet.
+  const spent = claimTotals({
+    lines: second,
+    periodCaps: { 'c-phone': cap },
+    outsideLines: [line('c', '2026-11-01', 500)],
+  });
+  assert.equal(spent.lines[0].allowed, 0);
+  assert.deepEqual(spent.lines[0].reasons, ['MONTH_CAPPED']);
+  // Another category's lines in the month are none of this cap's business.
+  const other = claimTotals({
+    lines: second,
+    periodCaps: { 'c-phone': cap },
+    outsideLines: [{ ...line('d', '2026-11-01', 500), category_id: 'c-km' }],
+  });
+  assert.equal(other.lines[0].allowed, 300);
 });
 
 test('a claim counts what it is asking for, what it may have, and what cannot go in yet', () => {

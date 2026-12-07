@@ -30,6 +30,9 @@ const WORDS: Record<string, string> = {
   HOLIDAY: 'Holiday',
   SHORT: 'Short',
   NOT_COUNTED: 'Not counted',
+  // This screen asks for the whole month, so on the seventh most of it has not happened yet.
+  // Those days used to come back as absences and this was the screen that showed them.
+  TO_COME: 'Not judged yet',
 };
 
 export default function Month() {

@@ -41,6 +41,9 @@ export const SETTING_DEFAULTS = {
   // closes a rep may still send its claim in. Zero days means no deadline.
   expense_fortnightly: true,
   expense_window_days: 15,
+  // Above what approved total a claim needs finance as well as a manager. Zero means every
+  // claim does, however small — which is what this build did before the threshold existed.
+  expense_finance_above: 5000,
 };
 
 export async function reachSettings(db) {

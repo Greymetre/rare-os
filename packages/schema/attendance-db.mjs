@@ -10,7 +10,7 @@
 //
 // Every function receives a pg client already inside a company-scoped (RLS) transaction.
 import { countRows, DEFAULT_PAGE_SIZE } from './paging.mjs';
-import { monthlyRegister, datesBetween, minutesOfDay } from '../engines/attendance.mjs';
+import { monthlyRegister, datesBetween, leaveDays, minutesOfDay } from '../engines/attendance.mjs';
 import { metresBetween } from '../engines/geo.mjs';
 import { reachSettings } from './customers-db.mjs';
 
@@ -35,6 +35,7 @@ export async function attendanceSettings(db) {
 
 const REP_COLUMNS = `
   r.id, r.code, r.name, r.shift_id, r.hq_town, r.grade_id,
+  to_char(r.joined_on,'YYYY-MM-DD') AS joined_on,
   coalesce(s.code,'') AS shift,
   to_char(s.starts_at,'HH24:MI') AS starts_at,
   to_char(s.ends_at,'HH24:MI') AS ends_at,
@@ -196,13 +197,27 @@ export async function registerFor(db, { repId, from, to }, settings) {
       [repId, from, to, settings.timezone],
     )
   ).rows;
-  const [holidays, leaves] = await Promise.all([
+  const [holidays, leaves, today] = await Promise.all([
     holidaysFor(db, rep.territory_id, from, to),
     leavesFor(db, repId, from, to),
+    // A span may run past today — the phone's "My month" asks for the whole month on the
+    // seventh — so the engine has to be told where the days that have happened stop. It comes
+    // from the company's own zone: "today" on a server somewhere else is not the day the rep is
+    // working, and getting that wrong would mis-read a day either side of midnight.
+    todayFor(db, settings),
   ]);
   return {
     rep: { id: rep.id, code: rep.code, name: rep.name, shift: rep.shift_code },
-    ...monthlyRegister({ from, to, punches, shift: rep.shift, holidays, leaves }),
+    ...monthlyRegister({
+      from,
+      to,
+      punches,
+      shift: rep.shift,
+      holidays,
+      leaves,
+      joinedOn: rep.joined_on,
+      today,
+    }),
   };
 }
 
@@ -250,10 +265,17 @@ export async function dayBoard(db, { date, territoryId = null }, settings) {
       [date],
     )
   ).rows;
-  const nowMinutes = minutesOfDay(
-    (await db.query("SELECT to_char(now() AT TIME ZONE $1,'HH24:MI') AS t", [settings.timezone]))
-      .rows[0].t,
-  );
+  // The clock and the date in the company's own zone, read in one trip because they have to
+  // agree with each other: a board asked at 00:05 must not take its time from one day and its
+  // date from the other.
+  const now = (
+    await db.query(
+      `SELECT to_char(now() AT TIME ZONE $1,'HH24:MI') AS t,
+              to_char(now() AT TIME ZONE $1,'YYYY-MM-DD') AS d`,
+      [settings.timezone],
+    )
+  ).rows[0];
+  const nowMinutes = minutesOfDay(now.t);
 
   const punchOf = new Map(punches.map((p) => [p.rep_id, p]));
   const rows = reps.map((rep) => {
@@ -266,6 +288,8 @@ export async function dayBoard(db, { date, territoryId = null }, settings) {
       punches: punchOf.has(rep.id) ? [punchOf.get(rep.id)] : [],
       holidays: holiday ? [holiday] : [],
       leaves: leaves.filter((l) => l.rep_id === rep.id),
+      joinedOn: rep.joined_on,
+      today: now.d,
     }).rows[0];
 
     // Only a working day with no punch at all can earn a reminder, and only once the shift has
@@ -300,30 +324,68 @@ export async function dayBoard(db, { date, territoryId = null }, settings) {
 
 // ---------- Leave ----------
 
+// What a rep has left, counted the way the register counts it.
+//
+// Two things used to be wrong here and both took days off a rep without saying so.
+//
+// The first is that the days were counted off a calendar. A spell from Friday to Monday was four
+// days against the balance, while the register — which settles a holiday and a week off before
+// it looks at the leave — showed three. Two screens, one spell, different answers. The sum is
+// now `leaveDays` from the engine, which is the register's own rule.
+//
+// The second is that only approved leave was counted. A rep with four days waiting for a manager
+// saw their whole quota and could ask for it twice over, and nobody found out until the second
+// request was approved on a balance that had already gone. Waiting leave is now held against the
+// balance and reported on its own line, because a number that quietly moved is worse than a
+// number that explains itself.
 export async function leaveBalance(db, repId, year) {
-  return (
-    await db.query(
-      `SELECT t.id,t.code,t.name,t.paid,t.annual_quota,
-              coalesce(sum(
-                CASE WHEN l.status='APPROVED'
-                  THEN CASE WHEN l.half_day THEN 0.5
-                            ELSE (least(l.to_date, $3::date) - greatest(l.from_date, $2::date) + 1) END
-                  ELSE 0 END
-              ),0) AS taken
-       FROM leave_types t
-       LEFT JOIN leave_requests l ON l.leave_type_id=t.id AND l.rep_id=$1
-            AND l.from_date<=$3 AND l.to_date>=$2
-       WHERE t.deleted_at IS NULL AND t.active
-       GROUP BY t.id,t.code,t.name,t.paid,t.annual_quota
-       ORDER BY lower(t.code)`,
-      [repId, `${year}-01-01`, `${year}-12-31`],
-    )
-  ).rows.map((r) => ({
-    ...r,
-    annual_quota: n(r.annual_quota),
-    taken: n(r.taken),
-    left: Math.round((n(r.annual_quota) - n(r.taken)) * 2) / 2,
-  }));
+  const from = `${year}-01-01`,
+    to = `${year}-12-31`;
+  const rep = await findRep(db, repId);
+  if (!rep) return [];
+  const [types, spells, holidays] = await Promise.all([
+    db.query(
+      `SELECT id,code,name,paid,annual_quota FROM leave_types
+       WHERE deleted_at IS NULL AND active ORDER BY lower(code)`,
+    ),
+    db.query(
+      `SELECT leave_type_id,status,half_day,
+              to_char(greatest(from_date,$2::date),'YYYY-MM-DD') AS from_date,
+              to_char(least(to_date,$3::date),'YYYY-MM-DD') AS to_date
+       FROM leave_requests
+       WHERE rep_id=$1 AND status IN ('APPROVED','PENDING')
+         AND from_date<=$3 AND to_date>=$2`,
+      [repId, from, to],
+    ),
+    holidaysFor(db, rep.territory_id, from, to),
+  ]);
+
+  const half = (value) => Math.round(value * 2) / 2;
+  return types.rows.map((type) => {
+    let taken = 0,
+      pending = 0;
+    for (const spell of spells.rows) {
+      if (String(spell.leave_type_id) !== String(type.id)) continue;
+      // A spell clipped to the year keeps its half-day flag, which only ever covers one date.
+      const days = leaveDays({
+        from: spell.from_date,
+        to: spell.to_date,
+        halfDay: spell.half_day,
+        shift: rep.shift,
+        holidays,
+      });
+      if (spell.status === 'APPROVED') taken += days;
+      else pending += days;
+    }
+    const quota = n(type.annual_quota);
+    return {
+      ...type,
+      annual_quota: quota,
+      taken: half(taken),
+      pending: half(pending),
+      left: half(quota - taken - pending),
+    };
+  });
 }
 
 // Two approved spells of leave may not cover the same day.
@@ -535,6 +597,14 @@ export async function payrollRows(db, { from, to, territoryId = null }, settings
       week_off: register.totals.WEEK_OFF,
       holiday: register.totals.HOLIDAY,
       open: register.totals.OPEN,
+      // Days the rep was not yet on the roster for. Without this column the other counts do not
+      // add up to `days` and whoever reads the file has to guess at the difference.
+      not_on_roster: register.totals.NOT_ON_ROSTER,
+      // Days in the span that had not arrived when the file was built. A run asked for the whole
+      // of a month that is still going needs this for the same reason as the column above: the
+      // other counts have to add up to `days`, and before it existed those days were counted as
+      // absences, which is the one direction a payroll error must never go.
+      to_come: register.totals.TO_COME,
       paid_days: register.paidDays,
     });
   }
@@ -553,5 +623,7 @@ export const PAYROLL_COLUMNS = [
   'week_off',
   'holiday',
   'open',
+  'not_on_roster',
+  'to_come',
   'paid_days',
 ];

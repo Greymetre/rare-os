@@ -70,31 +70,39 @@ export async function findCategory(db, id) {
 export async function policies(db) {
   return (
     await db.query(
-      `SELECT p.id,p.code,p.name,p.note,p.active,p.version,
+      `SELECT p.id,p.code,p.name,p.note,p.active,p.version,p.da_half_share,
               to_char(p.effective_from,'YYYY-MM-DD') AS effective_from,
               (SELECT count(*)::int FROM expense_policy_rates r
                  WHERE r.policy_id=p.id AND r.deleted_at IS NULL) AS rates
        FROM expense_policies p ORDER BY p.effective_from DESC`,
     )
-  ).rows.map((r) => ({ ...r, version: Number(r.version) }));
+  ).rows.map((r) => ({
+    ...r,
+    version: Number(r.version),
+    // Postgres hands a numeric back as a string. The engine multiplies this by a rate, and
+    // '0.5000' times 250 is not 125.
+    da_half_share: Number(r.da_half_share),
+  }));
 }
 
 export async function findPolicy(db, id) {
   const row = (
     await db.query(
-      `SELECT id,code,name,note,active,version,
+      `SELECT id,code,name,note,active,version,da_half_share,
               to_char(effective_from,'YYYY-MM-DD') AS effective_from
        FROM expense_policies WHERE id=$1`,
       [id],
     )
   ).rows[0];
-  return row ? { ...row, version: Number(row.version) } : null;
+  return row
+    ? { ...row, version: Number(row.version), da_half_share: Number(row.da_half_share) }
+    : null;
 }
 
 export async function policyRates(db, policyId) {
   return (
     await db.query(
-      `SELECT r.policy_id,r.category_id,r.key,r.rate,r.cap,r.period_cap,
+      `SELECT r.policy_id,r.category_id,r.key,r.rate,r.cap,r.period_cap,r.period_cap_scope,
               c.code AS category,c.name AS category_name,c.basis
        FROM expense_policy_rates r JOIN expense_categories c ON c.id=r.category_id
        WHERE r.policy_id=$1 AND r.deleted_at IS NULL ORDER BY lower(c.code), r.key`,
@@ -108,21 +116,47 @@ export async function policyRates(db, policyId) {
   }));
 }
 
-export async function createPolicy(db, tenantId, { id, code, name, effectiveFrom, note, actorId }) {
+export async function createPolicy(
+  db,
+  tenantId,
+  { id, code, name, effectiveFrom, note, daHalfShare, actorId },
+) {
   await db.query(
-    `INSERT INTO expense_policies(id,tenant_id,code,name,effective_from,note,created_by)
-     VALUES($1,$2,$3,$4,$5,$6,$7)`,
-    [id, tenantId, code, name, effectiveFrom, note ?? '', actorId ?? null],
+    `INSERT INTO expense_policies(id,tenant_id,code,name,effective_from,note,da_half_share,
+                                  created_by)
+     VALUES($1,$2,$3,$4,$5,$6,coalesce($7,0.5),$8)`,
+    [
+      id,
+      tenantId,
+      code,
+      name,
+      effectiveFrom,
+      note ?? '',
+      daHalfShare === undefined ? null : daHalfShare,
+      actorId ?? null,
+    ],
   );
   return id;
 }
 
-export async function updatePolicy(db, { id, version, name, effectiveFrom, note, active }) {
+export async function updatePolicy(
+  db,
+  { id, version, name, effectiveFrom, note, active, daHalfShare },
+) {
   const r = await db.query(
     `UPDATE expense_policies SET name=$3, effective_from=$4, note=$5, active=$6,
+            da_half_share=coalesce($7,da_half_share),
             version=version+1, updated_at=now()
      WHERE id=$1 AND version=$2`,
-    [id, version, name, effectiveFrom, note ?? '', active !== false],
+    [
+      id,
+      version,
+      name,
+      effectiveFrom,
+      note ?? '',
+      active !== false,
+      daHalfShare === undefined ? null : daHalfShare,
+    ],
   );
   return r.rowCount === 1;
 }
@@ -140,10 +174,12 @@ export async function savePolicyRates(db, tenantId, policyId, rows) {
     const key = String(row.key ?? '').toUpperCase();
     keys.push(`${row.category_id}|${key}`);
     await db.query(
-      `INSERT INTO expense_policy_rates(tenant_id,policy_id,category_id,key,rate,cap,period_cap)
-       VALUES($1,$2,$3,$4,$5,$6,$7)
+      `INSERT INTO expense_policy_rates(tenant_id,policy_id,category_id,key,rate,cap,period_cap,
+                                        period_cap_scope)
+       VALUES($1,$2,$3,$4,$5,$6,$7,coalesce($8,'CLAIM'))
        ON CONFLICT (tenant_id,policy_id,category_id,key) DO UPDATE
          SET rate=EXCLUDED.rate, cap=EXCLUDED.cap, period_cap=EXCLUDED.period_cap,
+             period_cap_scope=EXCLUDED.period_cap_scope,
              deleted_at=NULL, updated_at=now()`,
       [
         tenantId,
@@ -153,6 +189,7 @@ export async function savePolicyRates(db, tenantId, policyId, rows) {
         row.rate ?? null,
         row.cap ?? null,
         row.period_cap ?? null,
+        row.period_cap_scope ?? null,
       ],
     );
   }
@@ -234,6 +271,38 @@ export async function openClaim(db, tenantId, { repId, date, settings }) {
     to: period.to,
   });
   return claimForPeriod(db, repId, period.from);
+}
+
+// The same rep's lines of one category, in one month, that belong to a *different* claim.
+//
+// Only a monthly cap needs these, and only to know how much of the month is already spent. They
+// are read by date so the cap falls oldest-first across the whole month rather than on whichever
+// fortnight somebody happened to open.
+export async function monthLinesElsewhere(db, { claimId, repId, from, to, categoryIds = [] }) {
+  if (!categoryIds.length) return [];
+  return (
+    await db.query(
+      `SELECT l.id,l.version,l.category_id,l.km,l.vehicle,l.nights,l.town,l.claimed_amount,
+              l.file_id,l.note,to_char(l.spend_date,'YYYY-MM-DD') AS spend_date,
+              c.code AS category,c.name AS category_name,c.basis,c.receipt_above
+       FROM expense_lines l
+       JOIN expense_categories c ON c.id=l.category_id
+       JOIN expense_claims cl ON cl.id=l.claim_id
+       WHERE cl.rep_id=$1 AND l.claim_id<>$2 AND l.deleted_at IS NULL
+         AND cl.status<>'REJECTED'
+         AND l.spend_date BETWEEN $3::date AND $4::date
+         AND l.category_id = ANY($5::uuid[])
+       ORDER BY l.spend_date, l.id`,
+      [repId, claimId, from, to, categoryIds],
+    )
+  ).rows.map((r) => ({
+    ...r,
+    version: Number(r.version),
+    km: Number(r.km),
+    nights: Number(r.nights),
+    claimed_amount: Number(r.claimed_amount),
+    receipt_above: num(r.receipt_above),
+  }));
 }
 
 export async function claimLines(db, claimId) {
@@ -353,19 +422,24 @@ export async function priceClaim(db, claim, settings) {
 
   // One policy read per distinct date. A fortnight has at most two versions in it, but asking
   // per date keeps the rule honest without the code having to know that.
-  const dates = [...new Set(lines.map((l) => l.spend_date))];
   const inForce = new Map();
-  for (const date of dates) inForce.set(date, await policyInForce(db, date));
+  const policyOn = async (date) => {
+    if (!inForce.has(date)) inForce.set(date, await policyInForce(db, date));
+    return inForce.get(date);
+  };
+  for (const date of [...new Set(lines.map((l) => l.spend_date))]) await policyOn(date);
 
-  const periodCaps = {};
-  const priced = lines.map((line) => {
+  // One line, priced. Pulled out of the loop because a monthly cap has to price the other
+  // fortnight's lines the same way — on their own dates, against their own policy version — and
+  // two copies of this would be two chances to price the same line two different ways.
+  const priceOne = (line, { status, towns, caps = null }) => {
     const category = categoryOf.get(String(line.category_id)) ?? null;
     const { policy, rates } = inForce.get(line.spend_date) ?? { policy: null, rates: [] };
     const place =
       category?.basis === 'DAILY' || category?.basis === 'NIGHTLY'
         ? placeClass({
             hqTown: rep?.hq_town ?? '',
-            plannedTown: townOn.get(line.spend_date) ?? '',
+            plannedTown: towns.get(line.spend_date) ?? '',
             claimedTown: line.town,
             nights: line.nights,
           })
@@ -377,30 +451,73 @@ export async function priceClaim(db, claim, settings) {
       grade: claim.grade,
     });
     const rate = rateFor({ rates, categoryId: line.category_id, key });
-    if (rate && rate.period_cap !== null && rate.period_cap !== undefined)
-      periodCaps[String(line.category_id)] = rate.period_cap;
+    if (caps && rate && rate.period_cap !== null && rate.period_cap !== undefined)
+      caps[String(line.category_id)] = {
+        limit: rate.period_cap,
+        // A cap means what the version that set it said it meant. Older rows read CLAIM, which
+        // is the meaning they were saved with, so no frozen version changes under anybody.
+        scope: rate.period_cap_scope === 'MONTH' ? 'MONTH' : 'CLAIM',
+      };
 
     const priced = lineAmount({
       line,
       category,
       rate,
-      dayStatus: statusOn.get(line.spend_date) ?? null,
+      dayStatus: status ?? null,
       place,
       hasReceipt: !!line.file_id,
+      // From the version that governed this line's own date, like every other number here. A
+      // fortnight that straddles a change in the share is priced on both sides of it.
+      halfShare: policy?.da_half_share,
     });
     // No policy at all is its own answer, and a different one from "the policy allows nothing".
     if (!policy && category?.basis !== 'ACTUAL' && !priced.reasons.includes('NO_RATE'))
       priced.reasons.push('NO_POLICY');
-    return {
-      ...line,
-      ...priced,
-      policy: policy?.code ?? '',
-      day_status: statusOn.get(line.spend_date) ?? null,
-    };
-  });
+    return { ...line, ...priced, policy: policy?.code ?? '', day_status: status ?? null };
+  };
+
+  const periodCaps = {};
+  const priced = lines.map((line) =>
+    priceOne(line, { status: statusOn.get(line.spend_date), towns: townOn, caps: periodCaps }),
+  );
+
+  // A cap scoped to the month is shared with the other fortnight, so the month's other lines in
+  // those categories have to be priced too — not to change them, only to know how much of the
+  // allowance they have already taken. Nothing below runs unless a version actually asks for a
+  // monthly cap, so the ordinary claim costs exactly what it cost before.
+  const monthly = Object.keys(periodCaps).filter((id) => periodCaps[id].scope === 'MONTH');
+  let outsideLines = [];
+  if (monthly.length) {
+    const month = periodOf(claim.period_from, { fortnightly: false });
+    const elsewhere = month
+      ? await monthLinesElsewhere(db, {
+          claimId: claim.id,
+          repId: claim.rep_id,
+          from: month.from,
+          to: month.to,
+          categoryIds: monthly,
+        })
+      : [];
+    if (elsewhere.length) {
+      // The register and the plan are read again for the whole month, because a line in the
+      // other fortnight is judged by its own day exactly as one in this fortnight is.
+      const [monthRegister, monthPlanned] = await Promise.all([
+        registerFor(db, { repId: claim.rep_id, from: month.from, to: month.to }, settings),
+        plannedDaysFor(db, { repId: claim.rep_id, from: month.from, to: month.to }),
+      ]);
+      const monthStatus = new Map((monthRegister?.rows ?? []).map((r) => [r.date, r.status]));
+      const monthTown = new Map(
+        monthPlanned.filter((d) => d.town).map((d) => [d.work_date, d.town]),
+      );
+      for (const date of [...new Set(elsewhere.map((l) => l.spend_date))]) await policyOn(date);
+      outsideLines = elsewhere.map((line) =>
+        priceOne(line, { status: monthStatus.get(line.spend_date), towns: monthTown }),
+      );
+    }
+  }
 
   return {
-    ...claimTotals({ lines: priced, periodCaps }),
+    ...claimTotals({ lines: priced, periodCaps, outsideLines }),
     period: { from: claim.period_from, to: claim.period_to },
     rep: rep ? { id: rep.id, code: rep.code, name: rep.name, hq_town: rep.hq_town } : null,
   };
@@ -421,8 +538,16 @@ export async function submitClaim(db, { id, version }) {
 // A manager passes it, or sends it back. Finance approves it, or sends it back. The column that
 // records who acted is set in the same statement that moves the status, so the table's own check
 // — that the two people differ — is the last word rather than the first.
-export async function decideClaim(db, actorId, { id, version, stage, approve, note, reason }) {
-  const settled = approve ? (stage === 'MANAGER' ? 'MANAGER_OK' : 'APPROVED') : 'REJECTED';
+// `toFinance` is only read when a manager approves: it says whether this claim is big enough to
+// need the second desk. The caller works it out from the priced claim, because the amount finance
+// would be signing for is the policy's number and not the rep's.
+export async function decideClaim(
+  db,
+  actorId,
+  { id, version, stage, approve, note, reason, toFinance = true },
+) {
+  const passed = stage === 'MANAGER' ? (toFinance ? 'MANAGER_OK' : 'APPROVED') : 'APPROVED';
+  const settled = approve ? passed : 'REJECTED';
   const from = stage === 'MANAGER' ? 'SUBMITTED' : 'MANAGER_OK';
   const column = stage === 'MANAGER' ? 'manager' : 'finance';
   const r = await db.query(

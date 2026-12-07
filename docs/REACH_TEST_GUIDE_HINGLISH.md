@@ -330,19 +330,52 @@ likha aayega, chahe punch ho ya na ho.
 
 ### 6. Tarteeb — kya kisko harata hai
 
-`Holiday` → `Week off` → `Leave` → punch → `Absent`
+`Not on roster` → `Holiday` → `Week off` → `Leave` → punch → `Absent` / `Not judged yet`
 
 Iski jaanch:
 
 - Leave wale din par ek **holiday** daal do → din `Holiday` ho jayega (rep ki leave bekaar na jaye)
 - Sunday dekho → `Week off`, `Absent` nahi
+- Rep ke master me **Joined on** bhar do (maan lo 15 taareekh) → us se pehle ke din
+  **`Not on roster`** dikhenge, `Absent` nahi. Jab tak Joined on khali hai, ye niyam band rehta
+  hai. Yahi din plan vs actual me bhi `Not on roster` hoga — dono screen ek hi baat kahengi.
+
+### 6a. Aane wala din — `Absent` nahi
+
+Jo din aaya hi nahi, wo kisi ki ghair-haazri nahi hai.
+
+- Register me `to` me **aaj se aage** ki taareekh daaliye (ya phone par **My month** kholiye —
+  wo poore mahine ka maangta hai, to 7 taareekh ko 24 din aage ke hote hain)
+- Aage ke din **`Not judged yet`** dikhenge — `Absent` nahi. Tiles me `Absent` ki ginti nahi
+  badhegi
+- **Aaj ka din abhi bhi judge hota hai.** Subah bina punch wala aaj `Absent` hi dikhega, kyunki
+  Today board ka kaam yahi hai — kaun aaya nahi. Kaat aaj ke _baad_ se lagti hai, aaj se nahi
+- Aage ka **Sunday** phir bhi `Week off`, aage ka **holiday** phir bhi `Holiday`, aage ki
+  **approved leave** phir bhi `Leave` — jo din ke baare me pehle se maaloom hai wo khaali nahi
+  kehlata
+- **Today board me aage ki taareekh daaliye** → us din ka reminder (`remind`) `false` hona
+  chahiye. Pehle shaam ke baad aage ka board khol kar dekhne par har rep "overdue" dikhta tha
+- Yahi shabd plan vs actual bhi istemaal karta hai — ek code, ek hi baat, dono screen par
+
+Jo din aaya hi nahi uska paisa bhi nahi: `paid_days` me uski ginti 0 hai, jaisi `Absent` ki thi.
+Yani paisa nahi badla — jo badla wo yah hai ki register ab sach bolta hai.
 
 ### 7. Leave — balance, apply, approve
 
 `Reach → Attendance → Leave`
 
-Upar balance table: quota, taken, left. Apply karo, phir **wahi dates dobara** maango — rukna
-chahiye, aur message me purani dates ka naam aayega.
+Upar balance table: **quota, taken, waiting, left**. Apply karo, phir **wahi dates dobara**
+maango — rukna chahiye, aur message me purani dates ka naam aayega.
+
+Do cheezein yahan dhyan se dekhein:
+
+1. **Sirf kaam wale din kaatte hain.** Shukrawar se Somwar ki leave (Sunday week off) **3 din**
+   kaategi, 4 nahi. Beech me holiday pad gaya to wo bhi nahi kaatta. Yahi ginti register bhi
+   karta hai — dono ko milakar dekhiye, kabhi alag nahi hone chahiye.
+2. **Jo abhi decide nahi hui, wo bhi balance se ghat kar dikhti hai** — `Waiting` column me.
+   Pehle rep ko poora quota dikhta tha jabki 4 din manager ke paas pade the, aur wo dobara
+   maang leta tha. Approve karne par wahi din `Waiting` se `Taken` me chale jate hain aur
+   **`Left` hilta nahi** — faisla lene se kharcha nahi badalta.
 
 `reach.leave` wale login se **Decide** dabao. Refuse karne par **reason zaroori hai**, approve
 karne par nahi. Approve hote hi register us din par `Leave` dikhane lagega aur balance ghat jayega.
@@ -376,14 +409,23 @@ hai** — fence se bahar hona mana nahi hai, bas nishaan lag jaata hai.
 `Register → Payroll CSV`. Header:
 
 ```
-code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,paid_days
+code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,paid_days
 ```
 
 **CSV ki ginti screen se bilkul milni chahiye** — dono ek hi engine se aate hain. Ek rep ka
 register khol kar tiles se mila lijiye.
 
 `paid_days` ka hisaab: Present aur Late = 1, Half day = 0.5, **paid** leave = 1, **unpaid**
-leave = 0, aur Absent / Not ended / Week off / Holiday = 0.
+leave = 0, aur Absent / Not ended / Week off / Holiday / Not on roster = 0.
+
+CSV me do column aur hain — **`not_on_roster`** aur **`to_come`**. Unke bina baaki ginti `days`
+se mel nahi khati aur padhne wale ko farq ka andaza lagana padta hai. `to_come` tab bharta hai jab
+run aise span ka maanga jaye jo khatam hua hi nahi — jaise chalu mahina. Pehle wo din `absent`
+column me ginte the, aur payroll ki galti isi ek direction me kabhi nahi jaani chahiye.
+
+Jaanch: `absent + present + late + half_day + leave + week_off + holiday + open + not_on_roster
+
+- to_come`=`days`. Agar jod nahi milta to kisi column ki kami hai.
 
 ### 11. Attendance settings
 
@@ -535,13 +577,14 @@ docker compose exec -T db psql -U rare_owner -d rare_os -c \
 
 `Reach → Tour plan → Plan vs actual` → From/To us din par:
 
-| Kitne stop par gaye (10 me se) | Kya dikhna chahiye |
-| ------------------------------ | ------------------ |
-| 6 (= 60%)                      | **Followed**       |
-| 5 (= 50%)                      | **Partial**        |
-| 0, par kahin aur gaye          | **Deviated**       |
-| 0, kahin nahi gaye             | **Missed**         |
-| Din plan me tha hi nahi        | **Unplanned**      |
+| Kitne stop par gaye (10 me se)  | Kya dikhna chahiye |
+| ------------------------------- | ------------------ |
+| 6 (= 60%)                       | **Followed**       |
+| 5 (= 50%)                       | **Partial**        |
+| 0, par kahin aur gaye           | **Deviated**       |
+| 0, kahin nahi gaye              | **Missed**         |
+| Din plan me tha hi nahi         | **Unplanned**      |
+| **Din abhi khatam hi nahi hua** | **Not judged yet** |
 
 **Ab dusra acceptance:** usi mahine ke kisi planned din ki leave approve kar do
 (`Reach → Attendance → Leave`). Phir Plan vs actual me wo din dekho —
@@ -549,6 +592,35 @@ docker compose exec -T db psql -U rare_owner -d rare_os -c \
 Plan me kuch bhi dobara nahi likha gaya — yahi "calculate, store nahi" ka faayda hai.
 
 Holiday aur Sunday bhi kisi ke khilaaf nahi ginte.
+
+### 7a. Aaj ka din — na Followed, na Missed
+
+Handover saaf kehta hai: **adherence kal tak ginti hai** ("up to yesterday"). Pehle aisa nahi
+tha: jaise hi din ki taarikh aati, us din ka planned round **Missed** padhne lagta tha. Natija —
+har rep ka score **har subah neeche** gir kar din bhar me wapas chadhta tha, aur mahine ki pehli
+taarikh ko poora bhara hua plan "poora mahina fail" dikhata tha. Aane wale din aur bure the: baaki
+poora mahina pehle hi miss ho chuka hota tha.
+
+Jaanch: aaj ka koi planned din kholo jis par rep abhi nikla hi na ho.
+
+| Kya dekhna hai    | Kya milna chahiye                                                      |
+| ----------------- | ---------------------------------------------------------------------- |
+| Aaj ka pill       | **Not judged yet** — `Missed` nahi                                     |
+| Planned / Visited | **dikhte rahenge** (jaise 10 / 2), taaki manager progress dekh sake    |
+| Percent           | **khaali** — abhi koi faisla nahi                                      |
+| Judged days       | us din ko **nahi** ginta                                               |
+| Adherence %       | agar aur kuch khatam nahi hua to **khaali**, `0%` nahi                 |
+| Outlet strike %   | wo bhi usi din tak, warna ek number theek hota aur padosi jhooth bolta |
+
+Do baatein khaas:
+
+1. **Holiday / Sunday / leave phir bhi haavi rehte hain.** Agar aaj chhutti hai to `Holiday`
+   dikhega, "Not judged yet" nahi — kyunki wo din ke baare me **haqeeqat** hai, faisla nahi
+2. **Jis din ka plan hi nahi**, wo aaj ya kal ka ho ya purana, hamesha **Not planned** hi rahega.
+   Usse "abhi faisla nahi" kehna us kami ko chhupa deta jise theek karna chahiye
+
+Screen ab ye bhi batati hai ki **ginti kis din tak hui** — score ko us lakeer ke bagair padhna hi
+galat hai.
 
 ### 8. Plans board
 
@@ -1045,19 +1117,32 @@ Setup `Reach → Customer setup` me — **Expense categories** aur **Expense pol
 - `Starts on` me **aaj ki date** daal kar dekho → **refuse hona chahiye**. Message saaf batayega
   kyun: aaj se shuru hui version aaj ke claims par pehle se lagu hai
 - Kal ki date daalo → ban jayegi, aur `Starts later · can be changed` dikhega
+- Form me **"A half day earns"** bhi hai — default **50**, matlab aadhe din ko us din ke DA ka
+  aadha. Client ki apni table (AS-R33) 50% kehti hai. `0` likho to aadhe din ka kuch nahi, `100`
+  likho to poora. Policy list me ye **Half day** column me dikhta hai
 - Usme rates bharo (client ke apne numbers):
 
-| Category | Key               | Rate | Limit per line | Limit per claim |
-| -------- | ----------------- | ---- | -------------- | --------------- |
-| KM       | `BIKE`            | 3.5  |                |                 |
-| KM       | `CAR`             | 9    |                |                 |
-| DA       | `HQ`              | 250  |                |                 |
-| DA       | `EX_HQ`           | 400  |                |                 |
-| DA       | `OUTSTATION`      | 600  |                |                 |
-| STAY     | rep ka grade code | 2500 | 2500           |                 |
-| PHONE    | _(khaali)_        |      | 500            | 500             |
+| Category | Key               | Rate | Limit per line | Limit per period | Period is       |
+| -------- | ----------------- | ---- | -------------- | ---------------- | --------------- |
+| KM       | `BIKE`            | 3.5  |                |                  |                 |
+| KM       | `CAR`             | 9    |                |                  |                 |
+| DA       | `HQ`              | 250  |                |                  |                 |
+| DA       | `EX_HQ`           | 400  |                |                  |                 |
+| DA       | `OUTSTATION`      | 600  |                |                  |                 |
+| STAY     | rep ka grade code | 2500 | 2500           |                  |                 |
+| PHONE    | _(khaali)_        |      | 500            | 500              | The whole month |
 
 **Key wahi cheez hai jis par rate nirbhar hai** — vehicle, din kahan bita, ya rep ka grade.
+
+**"Period is" dhyan se bharo.** Claims **fortnight** se chalti hain, to `One claim` ka matlab ye
+limit **mahine me do baar** milegi. Phone ka cap client ki table (AS-R35) me **₹500 a month**
+hai, "shared across both fortnights" — to wahan **`The whole month`** chahiye. `One claim` chhod
+do to company ₹500 do baar deti hai aur **dono fortnight apne-aap me theek dikhte hain**; galti
+sirf dono jod kar dikhti hai, aur koi screen jodti nahi thi.
+
+Purani policy versions me ye column `One claim` hi rahega — jaan-boojh kar. Unka matlab badal
+dena pichhli approved claims ki raqam hila deta, aur version ko frozen rakhne ka maqsad hi yahi
+rokna hai. Monthly cap **nayi version** par set karo.
 
 Jaanch: na rate na limit wali row daalo → **refuse**. Jo row kuch kehti hi nahi wo galti hai.
 
@@ -1072,7 +1157,9 @@ Jab koi version aaj se pehle shuru ho chuki ho, use kholo:
 Yahi wo rule hai jiski wajah se amount har baar dobara nikalna surakshit hai.
 
 Naya version banate waqt `Start from the rates of` me purani version chuno — saare rates copy ho
-jate hain. Ek rate badalne ke liye barah dobara type karne ki zaroorat nahi.
+jate hain. Ek rate badalne ke liye barah dobara type karne ki zaroorat nahi. **Half-day share bhi
+saath aata hai**: purani version 40% par thi to nayi bhi 40% par khulegi, 50% par nahi. Ise jaanch
+lo — chup-chaap default par laut jana wahi galti hai jo is rule ne hataai hai.
 
 ### 5. Milestone ka acceptance — leave wale din ka DA zero
 
@@ -1090,6 +1177,66 @@ leave** hai, ek jis din kaam par tha par plan ne **Rohtak** (HQ) rakha.
 Teesra sabse zaroori hai: **rep ne Hisar likha phir bhi HQ ka rate mila**, kyunki plan us din
 Rohtak kehta hai. Agar rep ka likha hua chalta, to HQ par bitaya din door ka bata kar zyada DA
 liya ja sakta tha.
+
+### 5a. Aadha din — na poora DA, na zero
+
+Pehle build aadhe din par **poora** DA deta tha. Register ko pata tha ki din aadha hai (payroll
+use 0.5 paid day hi ginta tha), par expense sirf ye poochhta tha "rep kaam par tha ya nahi" — aur
+aadha haazir din ghairhaazir nahi hota, to wo poore rate par nikal jata tha.
+
+Ek din chahiye jis par register **Half day** kehta ho. Do raaste hain, dono chalte hain:
+
+- **Aadhe din ki chhutti** — `Reach → Attendance → Leave` se apply karke "Half day" tick karo aur
+  approve kar do. Shift ki timing beech me aati hi nahi
+- **Shift se** — shift ke "Half day under" minutes se kam kaam karo (guide ke attendance section
+  me `DAY` shift par `240`), to punch khud `Half day` bana dega
+
+Us din ka **DA** line daalo, town me HQ ka naam (`Rohtak`):
+
+| Kya dekhna hai | Kya milna chahiye                                                                      |
+| -------------- | -------------------------------------------------------------------------------------- |
+| Allowed        | **125** (HQ ka 250, share 50%) — na 250, na 0                                          |
+| Rate           | **250**, poora hi dikhega                                                              |
+| Units          | **0.5**                                                                                |
+| Wajah          | _"the register says the rep worked half a day, so the policy pays its half-day share"_ |
+
+Do baatein khaas:
+
+1. **Rate aadha nahi dikhta, units aadha dikhta hai.** Agar rate hi 125 dikhta, to rep policy me
+   wo number dhoondhta reh jata jo policy me hai hi nahi
+2. **Wajah `HALF_DAY` hai, `NOT_AT_WORK` nahi.** Approver ko aadha din aur ghairhaazir din alag
+   dikhna chahiye. Share `0` kar do to amount zero aayega **par wajah phir bhi `HALF_DAY`** —
+   "rep kaam par tha, is company me aadhe din ka paisa nahi milta", "rep kaam par hi nahi tha"
+   nahi
+
+Aur ye share **policy version par** hai, settings par nahi — jaan-boojh kar. Settings me hota to
+aaj share badalne se **pichhle fortnight ki approved claim ki raqam badal jati**. Jaanch: ek
+frozen version wali purani claim kholo, nayi version ka share badal do, purani claim ka amount
+hilna **nahi** chahiye.
+
+### 5b. Join se pehle ka din
+
+Rep ke master me **Joining date** bhari ho, to us se pehle ke kisi din ka DA line daalo →
+**0**, wajah `NOT_AT_WORK`. Us din company ne rep ko rakha hi nahi tha. Attendance usi din ko
+`Not on roster` kehta hai, aur expense ko usse sehmat hona chahiye — warna backdate ki hui line
+poore din ka rate kheench leti.
+
+### 5c. Mahine ka cap — dono fortnight ek hi jeb se
+
+Ek beeta hua poora mahina lo, jiske dono fortnight band ho chuke hain. Phone ki do line daalo:
+
+| Line             | Kya milna chahiye                                     |
+| ---------------- | ----------------------------------------------------- |
+| 5 taarikh, ₹400  | **400** (mahine me 500 me se 400 gaya)                |
+| 20 taarikh, ₹300 | **100**, wajah: _"...caps this over the whole month"_ |
+
+Phir **pehli** fortnight wali claim dobara kholo — uska 400 **hilna nahi chahiye**. Doosri claim
+padhne se pehli badal jaye, to do claims ek hi number likh rahi hain aur jo aakhir me kholi wo
+jeet jati hai.
+
+Ulta bhi jaanch lo: `One claim` wali koi category lo, dono fortnight me —400 daalo — **dono ko
+400 milega**, mahine ka 800. Ye galat nahi hai, yahi `One claim` ka matlab hai. Sawaal ye hai ki
+policy me kya likha hai.
 
 ### 6. Milestone ka acceptance — cap, reject nahi
 
@@ -1125,6 +1272,11 @@ hai.
 
 Rep claim bhejta hai → `With the manager`.
 
+> **Pehle ye setting dekh lein.** Finance tabhi maanga jata hai jab claim **"Send a claim to
+> finance above"** se upar ho (default ₹5,000). Isse chhoti claim manager ke pass karte hi
+> `Approved` ho jati hai — ye niyam hai, bug nahi. Neeche wala test chalane ke liye us setting
+> ko **0** kar dein, jiska matlab hai "har claim finance bhi dekhega, chahe kitni chhoti ho".
+
 1. Finance wale login se pehle hi approve karne ki koshish → **mana**, _"A manager has to pass
    this claim before finance sees it"_
 2. Manager (maan lo admin) pass karta hai → `With finance`
@@ -1150,10 +1302,17 @@ claim ko rep `Open it again to correct it` se kholta hai.
 
 `Reach → Customer setup → Expense policy` ke neeche:
 
-| Setting                 | Default   | Matlab                                                      |
-| ----------------------- | --------- | ----------------------------------------------------------- |
-| Claims cover            | Fortnight | 1–15, phir baaki mahina                                     |
-| Days to send a claim in | 15        | Period khatam hone ke baad kitne din. 0 = koi deadline nahi |
+| Setting                       | Default   | Matlab                                                                                                                                                       |
+| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claims cover                  | Fortnight | 1–15, phir baaki mahina                                                                                                                                      |
+| Days to send a claim in       | 15        | Period khatam hone ke baad kitne din. 0 = koi deadline nahi                                                                                                  |
+| Send a claim to finance above | 5,000     | Isse upar ki claim manager ke baad finance bhi dekhega. Is amount par ya isse neeche manager ka approve hi aakhri hai. **0 = har claim finance bhi dekhega** |
+
+**Ek chhoti claim ka poora raasta:** rep bhejta hai → manager pass karta hai → seedha
+`Approved`. Finance ki queue me aati hi nahi, aur baad me finance use chhoo bhi nahi sakta
+— _"This claim is not waiting for a decision."_ Hisaab **jo policy allow karti hai** us par hota
+hai, jo rep ne maanga us par nahi: ₹6,000 maanga aur cap ke baad ₹2,500 bacha, to wo chhoti
+claim hai.
 
 ### 12. Permissions
 

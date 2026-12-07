@@ -22,9 +22,10 @@
     "backup:verify": "node scripts/backup-local.mjs --verify",
     "test:regression": "node scripts/regression.mjs",
     "security:dependencies": "node scripts/audit.mjs",
+    "typecheck:specs": "node scripts/check-specs.mjs",
     "security:check": "npm run security:dependencies && node --test tests/security-baseline.test.mjs",
     "security:containers": "scripts/security-scan-containers.sh",
-    "verify:quick": "npm run format:check && npm run typecheck && npm test && npm run security:dependencies && npm run build",
+    "verify:quick": "npm run format:check && npm run typecheck && npm run typecheck:specs && npm test && npm run security:dependencies && npm run build",
     "security:platform": "scripts/security-scan-containers.sh --platform",
     "mobile:install": "npm --prefix apps/mobile install",
     "mobile:start": "npm --prefix apps/mobile start"

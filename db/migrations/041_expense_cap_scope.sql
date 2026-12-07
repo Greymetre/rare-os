@@ -1,0 +1,21 @@
+-- RCH-6 correction: a phone bill capped at 500 a month was being allowed 500 a fortnight.
+--
+-- Claims run by fortnight, and `period_cap` was applied across one claim. The handover's rule
+-- for the phone is a **monthly** cap "shared across both fortnights" (AS-R35, 500 a month), so
+-- the same 500 was granted twice and the company paid 1,000. Nothing looked wrong on either
+-- claim: each one was inside its limit. That is what makes it the worst kind of error — it is
+-- only visible if you add the two together, and no screen did.
+--
+-- The scope is a new column rather than a new reading of the old one, and that is the point.
+-- `period_cap` has meant "per claim" on every version that has already governed a real claim.
+-- Reinterpreting it as monthly would change what those frozen versions say, and because every
+-- amount here is calculated afresh on each read, it would move amounts somebody has already
+-- approved and paid. A policy version is frozen precisely so that cannot happen, so the default
+-- is CLAIM: every existing row keeps exactly the meaning it was saved with, and a company that
+-- wants the handover's monthly phone cap says so on a new version.
+--
+-- The scope sits on the rate row, not on the category and not in settings, because it is part of
+-- what a version promises. A company may well cap the phone by month and something else by
+-- fortnight in the same policy.
+ALTER TABLE expense_policy_rates ADD COLUMN period_cap_scope text NOT NULL DEFAULT 'CLAIM'
+  CHECK (period_cap_scope IN ('CLAIM', 'MONTH'));

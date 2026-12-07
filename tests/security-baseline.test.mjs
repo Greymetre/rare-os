@@ -278,6 +278,36 @@ test('RCH-2 attendance keeps every record it writes, and a rep marks only their 
   assert.ok(punchTable, 'attendance_days is not declared in the migration');
   assert.doesNotMatch(punchTable, /\bstatus\b/i);
 
+  // A day that has not arrived is not an absence. The cut is strictly after today, and the
+  // direction matters in both ways: `>=` would take today off the day board, which exists to
+  // say who has not come in yet, and dropping the check entirely puts a month of absences on
+  // every rep's phone on the first of it.
+  const attendanceEngine = read('packages/engines/attendance.mjs');
+  assert.match(
+    attendanceEngine,
+    /return today && String\(date\) > String\(today\) \? \{ \.\.\.base, status: 'TO_COME' \} : base;/,
+  );
+  assert.doesNotMatch(attendanceEngine, /String\(date\) >= String\(today\)/);
+  assert.match(attendanceEngine, /DAY_STATUSES = \[[\s\S]*?'TO_COME',\n\];/);
+  // Told nothing, the engine judges every day. The date has to come from the company's own zone,
+  // so both readers of the register ask the database for it rather than trusting the server's
+  // own clock, and the day board takes the clock and the date from the same query so a board
+  // asked at five past midnight cannot mix one day's time with another day's date.
+  const attendanceDb = read('packages/schema/attendance-db.mjs');
+  assert.match(attendanceDb, /todayFor\(db, settings\),\n  \]\);/);
+  assert.match(attendanceDb, /joinedOn: rep\.joined_on,\n      today,/);
+  assert.match(attendanceDb, /to_char\(now\(\) AT TIME ZONE \$1,'YYYY-MM-DD'\) AS d/);
+  assert.match(attendanceDb, /today: now\.d,/);
+  // The payout file has a column for them, or its counts no longer add up to `days` and the
+  // difference reads as absence to whoever opens it.
+  assert.match(attendanceDb, /to_come: register\.totals\.TO_COME/);
+  assert.match(attendanceDb, /'not_on_roster',\n  'to_come',\n  'paid_days',/);
+  // And the same date earns no allowance, by its own sentence rather than the absence one.
+  const expenseEngine = read('packages/engines/expense.mjs');
+  assert.doesNotMatch(expenseEngine, /NOT_AT_WORK = \[[^\]]*'TO_COME'/);
+  assert.match(expenseEngine, /dayStatus === DAY_TO_COME \) \{|dayStatus === DAY_TO_COME\) \{/);
+  assert.match(expenseEngine, /reasons\.push\('NOT_YET'\)/);
+
   // One settings row holds every Reach setting, so a partial save must not blank its neighbours.
   assert.match(
     read('packages/schema/customers-db.mjs'),
@@ -309,6 +339,25 @@ test('RCH-3 tour plans are built by the rep who walks them, and nothing is delet
   // Sending a month back or rejecting a change without saying why teaches the rep nothing.
   assert.match(migration, /CHECK \(status <> 'SENT_BACK' OR decision_reason <> ''\)/);
   assert.match(migration, /CHECK \(status <> 'REJECTED' OR decision_reason <> ''\)/);
+
+  const engine = read('packages/engines/tour-plan.mjs');
+  // Adherence is counted up to yesterday. A planned day that has not finished is not a day
+  // anybody missed, and it is not scored out of either.
+  assert.match(
+    engine,
+    /if \(today && String\(date\) >= String\(today\)\) return \{ \.\.\.row, status: 'TO_COME' \};/,
+  );
+  assert.match(engine, /ADHERENCE_STATUSES = \[[\s\S]*?'TO_COME',[\s\S]*?\];/);
+  assert.doesNotMatch(engine, /COUNTED_STATUSES = \[[^\]]*'TO_COME'/);
+  // The strike rate is measured over the same days, or one number is fixed and its neighbour
+  // left to sag every morning.
+  assert.match(engine, /const judged = rows\.filter\(\(r\) => r\.status !== 'TO_COME'\)/);
+
+  const layer = read('packages/schema/tour-db.mjs');
+  // "Today" is the company's own day, not the server's. A server an hour ahead would otherwise
+  // start judging a day the reps have not reached.
+  assert.match(layer, /todayFor\(db, settings\)/);
+  assert.match(layer, /today,\n\s*\}\),/);
 
   const controller = read('apps/api/src/reach-tour.controller.ts');
   // The rep is read from the signed-in login. A rep id in a request body is never trusted, so
@@ -605,6 +654,29 @@ test('RCH-6 freezes a policy once it governs, and stores no amount at all', () =
     'NOT_YOURS_TO_DECIDE',
   ])
     assert.ok(controller.includes(required), `the controller is missing ${required}`);
+  // **Which desk a claim goes to next is the server's answer, never the caller's.** The route
+  // works `toFinance` out from the saved setting and the priced claim; a `to_finance` the
+  // browser sent would let a rep approve their own spending by asking nicely. `body()` is an
+  // allow-list, so the field cannot arrive — this pins that it is never added to one.
+  const decide = /@Post\('reach\/expense\/claims\/:id\/decide'\)[\s\S]*?\n  \}/.exec(controller);
+  assert.ok(decide, 'the decide route should still be here');
+  assert.match(decide[0], /needsFinance\(\{/, 'the threshold decides where a passed claim goes');
+  assert.match(
+    decide[0],
+    /financeAbove: settings\.expense_finance_above/,
+    'the threshold is the saved setting, not a number from the request',
+  );
+  assert.match(
+    decide[0],
+    /allowed: priced\.allowed/,
+    'the threshold is read against what the policy allows, not what was claimed',
+  );
+  assert.doesNotMatch(
+    decide[0],
+    /body\(req, \[[^\]]*'to_finance'|raw\.to_finance/,
+    'which desk is next must never come from the request body',
+  );
+
   // One request may ask for at most a year, and a claim is a page of lines.
   assert.match(controller, /MAX_SPAN_DAYS = 366/);
   assert.match(controller, /MAX_LINES = 200/);
@@ -614,8 +686,35 @@ test('RCH-6 freezes a policy once it governs, and stores no amount at all', () =
   assert.match(controller, /status: 'APPROVED'/);
 
   const engine = read('packages/engines/expense.mjs');
-  // A day the register settles as "not at work" earns no daily allowance.
-  assert.match(engine, /NOT_AT_WORK = \['ABSENT', 'LEAVE', 'WEEK_OFF', 'HOLIDAY'\]/);
+  // A day the register settles as "not at work" earns no daily allowance. NOT_ON_ROSTER leads
+  // the list: a date before the rep joined is the strongest of the five, and leaving it out let
+  // a backdated line draw a full day's rate.
+  assert.match(
+    engine,
+    /NOT_AT_WORK = \['NOT_ON_ROSTER', 'ABSENT', 'LEAVE', 'WEEK_OFF', 'HOLIDAY'\]/,
+  );
+  // A half day is settled by the register and is not in that list: it earns the policy's share,
+  // not the whole allowance and not nothing.
+  assert.doesNotMatch(engine, /NOT_AT_WORK = \[[^\]]*'HALF_DAY'/);
+  assert.match(engine, /const half = basis === 'DAILY' && dayStatus === HALF_AT_WORK/);
+  assert.match(engine, /result\.units = half \? units\(shareOf\(halfShare\)\) : 1/);
+  // The share is clamped, so half a day can never be worth more than a whole one.
+  assert.match(engine, /Math\.min\(Math\.max\(n, 0\), 1\)/);
+  // A cap has a scope. A monthly one is shared by both fortnights, and the other fortnight's
+  // lines are read to take up room — never written, or two claims would set the same number and
+  // whichever was opened last would win.
+  assert.match(engine, /const monthly = capScope\(cap\) === 'MONTH'/);
+  // Read the branch itself rather than a window of characters after it: a loose window reaches
+  // past the `continue` into the branch that *is* allowed to write, and then the guard is only
+  // testing how long the comment is.
+  const notMine = /if \(!mine\) \{([\s\S]*?)continue;/.exec(engine);
+  assert.ok(notMine, "the monthly cap has no branch for another claim's lines");
+  assert.doesNotMatch(notMine[1], /line\.allowed =/);
+  assert.doesNotMatch(notMine[1], /line\.capped =/);
+  assert.match(notMine[1], /spent = money\(spent \+ Math\.min/);
+  // Anything that is not MONTH is the claim, which is what every row saved before the scope
+  // existed meant. A frozen version cannot be made to change its answer.
+  assert.match(engine, /cap\.scope === 'MONTH' \? 'MONTH' : 'CLAIM'/);
   // The plan's town outranks the one the rep typed, or a day at headquarters could be claimed
   // as a day in the next district.
   assert.match(engine, /const fromPlan = String\(plannedTown/);
@@ -623,6 +722,20 @@ test('RCH-6 freezes a policy once it governs, and stores no amount at all', () =
   assert.match(engine, /reasons\.push\('CAPPED'\)/);
 
   const layer = read('packages/schema/expense-db.mjs');
+  // The half-day share comes from the version that governed the line's own date. Read from
+  // settings instead, one edit today would reprice what was approved last fortnight — which is
+  // the whole reason a policy version is dated and frozen.
+  assert.match(layer, /halfShare: policy\?\.da_half_share/);
+  assert.doesNotMatch(layer, /halfShare: settings/);
+  // Postgres hands a numeric back as a string, and the engine multiplies this by a rate.
+  assert.match(layer, /da_half_share: Number\(r\.da_half_share\)/);
+  // The scope travels from the rate row that governed the line's own date, and an unreadable
+  // one is the claim rather than the month.
+  assert.match(layer, /scope: rate\.period_cap_scope === 'MONTH' \? 'MONTH' : 'CLAIM'/);
+  // A rejected claim is dead and holds none of the month's allowance.
+  assert.match(layer, /cl\.status<>'REJECTED'/);
+  // The month's other lines are read for one rep only, and never for the claim being priced.
+  assert.match(layer, /WHERE cl\.rep_id=\$1 AND l\.claim_id<>\$2/);
   // The rates of a version are replaced as a set, and nothing is deleted doing it — the grant
   // refuses a DELETE here outright, so this is the only shape that works.
   assert.doesNotMatch(layer, /DELETE FROM expense_/);

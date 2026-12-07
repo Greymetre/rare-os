@@ -19,6 +19,12 @@ const STATUS_LABEL: Record<string, string> = {
   WEEK_OFF: 'Week off',
   HOLIDAY: 'Holiday',
   OPEN: 'Not ended',
+  NOT_ON_ROSTER: 'Not on roster',
+  // A date that has not arrived. The same words plan versus actual uses for a day it cannot
+  // judge yet, because one code must not read as two different things on two screens. Asking
+  // for a month that is still going is the ordinary case — the phone's "My month" does it every
+  // day — and before this those days were counted and shown as absences.
+  TO_COME: 'Not judged yet',
 };
 const STATUS_ORDER = [
   'PRESENT',
@@ -29,6 +35,8 @@ const STATUS_ORDER = [
   'ABSENT',
   'WEEK_OFF',
   'HOLIDAY',
+  'NOT_ON_ROSTER',
+  'TO_COME',
 ];
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -605,6 +613,7 @@ export function LeaveScreen({
               <th>Leave type</th>
               <th className="num">Days a year</th>
               <th className="num">Taken</th>
+              <th className="num">Waiting</th>
               <th className="num">Left</th>
             </tr>
           </thead>
@@ -616,6 +625,7 @@ export function LeaveScreen({
                 </td>
                 <td className="num">{b.annual_quota}</td>
                 <td className="num">{b.taken}</td>
+                <td className="num">{b.pending}</td>
                 <td className="num">{b.left}</td>
               </tr>
             ))}

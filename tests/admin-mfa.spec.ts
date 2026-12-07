@@ -108,7 +108,36 @@ test('admin MFA is mandatory across companies; recovery login works once; normal
     await expect(
       p.locator('.main > header').or(p.getByRole('heading', { name: 'Select your company' })),
     ).toBeVisible({ timeout: 15000 });
-    await expect.poll(async () => (await p.request.get('/api/me')).status()).toBe(200);
+    // `/api/me` answers 200 even for a session that is not signed in: it reports `user: null`
+    // rather than refusing. So anything else here means something actively turned the request
+    // away — a guard, the rate limiter, or a fault — and not that the sign-in had yet to land.
+    //
+    // That distinction is the whole point of recording the answer. The bare
+    // `expect.poll(...).toBe(200)` throws its own result away and fails with "timed out while
+    // waiting on the predicate", which says nothing about what came back; that is how this
+    // failed once on a loaded machine and left nothing to go on. The assertion is unchanged —
+    // still 200, nothing weakened — it just keeps what it saw.
+    //
+    // The wait matches the 15 seconds given to the page above, which it had no reason not to.
+    // Note that a longer wait cannot paper over a rate limit: that window is a whole minute, so
+    // a 429 still fails here and still says 429.
+    let last = { status: 0, body: '' };
+    try {
+      await expect
+        .poll(
+          async () => {
+            const answer = await p.request.get('/api/me');
+            last = { status: answer.status(), body: (await answer.text()).slice(0, 300) };
+            return last.status;
+          },
+          { timeout: 15000 },
+        )
+        .toBe(200);
+    } catch (e: any) {
+      throw new Error(
+        `/api/me never answered 200 after sign-in. Last answer: ${last.status} ${last.body}\n${e?.message ?? e}`,
+      );
+    }
   };
   const creds = async () =>
     (await (await kc('/users/' + id + '/credentials')).json()).filter((c: any) => c.type === 'otp');

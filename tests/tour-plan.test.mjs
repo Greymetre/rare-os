@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ADHERENCE_STATUSES,
+  COUNTED_STATUSES,
   autoFill,
   beatRunsOn,
   dayAdherence,
@@ -337,6 +338,90 @@ test('a month reads as a whole: totals, the score and outlet coverage', () => {
   assert.equal(out.coverage, 37);
   // Every status the screens can be handed is one the engine declares.
   for (const row of out.rows) assert.ok(ADHERENCE_STATUSES.includes(row.status), row.status);
+});
+
+test('a day that has not finished is not a day anybody missed', () => {
+  // The handover is explicit: adherence is followed / (followed + partial + deviated + missed),
+  // **up to yesterday**. Counting today sagged every rep's score each morning and recovered it
+  // through the day; counting tomorrow missed the rest of the month in advance.
+  const days = ['2026-12-07', '2026-12-08', '2026-12-09'].map(plannedDay);
+  const visits = [
+    ...visitsTo('2026-12-07', stops.slice(0, 8)), // yesterday, walked
+    ...visitsTo('2026-12-08', stops.slice(0, 2)), // today, two stops in
+  ];
+  const span = (today) =>
+    planAdherence({ from: '2026-12-07', to: '2026-12-09', days, visits, followedPct: 60, today });
+
+  const now = span('2026-12-08');
+  const byDate = Object.fromEntries(now.rows.map((r) => [r.date, r]));
+  assert.equal(byDate['2026-12-07'].status, 'FOLLOWED');
+  assert.equal(byDate['2026-12-08'].status, 'TO_COME');
+  assert.equal(byDate['2026-12-09'].status, 'TO_COME');
+  // One day has finished and the rep walked it.
+  assert.equal(now.countedDays, 1);
+  assert.equal(now.score, 100);
+  // Progress on the open day is still reported — a manager watching the round needs it ...
+  assert.equal(byDate['2026-12-08'].planned, 10);
+  assert.equal(byDate['2026-12-08'].visited, 2);
+  // ... but no verdict is attached to it, because there is nothing yet to be right about.
+  assert.equal(byDate['2026-12-08'].percent, null);
+  // The strike rate is measured over the same days: eight of ten, not eight of thirty.
+  assert.equal(now.plannedOutlets, 10);
+  assert.equal(now.visitedOutlets, 8);
+  assert.equal(now.coverage, 80);
+
+  // What this build did until now. The same rep, the same three days, read as a third.
+  const judgedToday = span(null);
+  assert.equal(judgedToday.countedDays, 3);
+  assert.equal(judgedToday.score, 33);
+  // Ten stops walked out of thirty planned, because the two days still to come were counted in
+  // full against a rep who had not reached them.
+  assert.equal(judgedToday.coverage, 33);
+
+  // The sag at its worst: first thing in the morning nothing has been walked, and that was read
+  // as a day missed rather than a day not yet begun.
+  const dawn = planAdherence({
+    from: '2026-12-08',
+    to: '2026-12-08',
+    days: [plannedDay('2026-12-08')],
+    visits: [],
+    followedPct: 60,
+    today: '2026-12-08',
+  });
+  assert.equal(dawn.rows[0].status, 'TO_COME');
+  assert.equal(dawn.countedDays, 0);
+  // Nothing countable scores nothing, not zero — the rep has not failed, the day has not run.
+  assert.equal(dawn.score, null);
+  assert.equal(dawn.coverage, null);
+
+  // A fact about the day still outranks it. A holiday is more use to a manager than "not over".
+  assert.equal(
+    dayAdherence({
+      date: '2026-12-08',
+      planned: plannedDay('2026-12-08'),
+      visits: [],
+      verdict: { status: 'HOLIDAY' },
+      followedPct: 60,
+      today: '2026-12-08',
+    }).status,
+    'HOLIDAY',
+  );
+  // And a day nobody planned is Not planned whenever it falls: that is the thing worth fixing
+  // about it, and calling it "not judged yet" would hide it.
+  assert.equal(
+    dayAdherence({
+      date: '2026-12-09',
+      planned: null,
+      visits: [],
+      followedPct: 60,
+      today: '2026-12-08',
+    }).status,
+    'NOT_PLANNED',
+  );
+
+  // It is a status the screens know and a status nothing is scored out of.
+  assert.ok(ADHERENCE_STATUSES.includes('TO_COME'));
+  assert.ok(!COUNTED_STATUSES.includes('TO_COME'));
 });
 
 test('a span with nothing countable scores nothing rather than zero', () => {

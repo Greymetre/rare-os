@@ -1945,6 +1945,21 @@ form label > small.warning {
   background: #f1f4f8;
   color: #5b6577;
 }
+/* A day before the rep was hired. Fainter than the rest on purpose: it is not a verdict on
+ * anybody's month, and it should not read like one sitting next to an absence. */
+.status-pill.attendance-not_on_roster,
+.status-pill.tour-not_on_roster {
+  background: #f7f8fa;
+  color: #8a93a3;
+}
+/* A day that has not finished, or has not arrived. Outlined rather than filled, so it reads as an
+ * empty space the month has yet to write in instead of a verdict sitting beside the real ones. */
+.status-pill.attendance-to_come,
+.status-pill.tour-to_come {
+  background: #fff;
+  color: #7a8396;
+  box-shadow: inset 0 0 0 1px #dfe3ea;
+}
 
 .readiness-row + .readiness-row {
   border-top: 1px solid #eff0f2;

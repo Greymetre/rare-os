@@ -38,7 +38,11 @@ export const ADHERENCE_STATUSES = [
   'LEAVE',
   'HOLIDAY',
   'WEEK_OFF',
+  'NOT_ON_ROSTER',
   'NOT_PLANNED',
+  // A day that has not finished. Not a verdict and not an excuse: the day is simply not over,
+  // so there is nothing to be right or wrong about yet.
+  'TO_COME',
 ];
 
 // The four that say something about how a rep worked a planned field day. Adherence is scored
@@ -46,7 +50,17 @@ export const ADHERENCE_STATUSES = [
 export const COUNTED_STATUSES = ['FOLLOWED', 'PARTIAL', 'DEVIATED', 'MISSED'];
 
 // An attendance verdict that settles a date before the plan is even consulted.
-const SETTLED = { HOLIDAY: 'HOLIDAY', WEEK_OFF: 'WEEK_OFF', LEAVE: 'LEAVE' };
+// `NOT_ON_ROSTER` is here for the same reason as the other three and one more: the milestone's
+// own order is "not on roster, then holiday or weekly off, then approved leave, then the plan".
+// Without it a rep who joined mid-month would read `-` on the register and `Missed` on plan vs
+// actual for the very same date, and the two screens are not allowed to describe a day
+// differently.
+const SETTLED = {
+  NOT_ON_ROSTER: 'NOT_ON_ROSTER',
+  HOLIDAY: 'HOLIDAY',
+  WEEK_OFF: 'WEEK_OFF',
+  LEAVE: 'LEAVE',
+};
 
 // An ISO date as UTC milliseconds, or null. Validity is borrowed from the attendance engine so
 // there is one date parser in the system rather than two that disagree about 31 February.
@@ -233,7 +247,14 @@ const idsOf = (list) => new Set((list ?? []).map((v) => String(v)));
 // After that the visits decide. Visiting enough of the planned round is Followed; visiting some
 // of it is Partial; spending the day somewhere else entirely is Deviated; not working it at all
 // is Missed. A day with visits and no plan is Unplanned — recorded, never discarded.
-export function dayAdherence({ date, planned = null, visits = [], verdict = null, followedPct }) {
+export function dayAdherence({
+  date,
+  planned = null,
+  visits = [],
+  verdict = null,
+  followedPct,
+  today = null,
+}) {
   const settled = verdict ? SETTLED[verdict.status] : null;
   const base = {
     date,
@@ -271,6 +292,22 @@ export function dayAdherence({ date, planned = null, visits = [], verdict = null
   const target = wanted.size || Number(planned.outlet_count ?? 0);
   const row = { ...base, planned: target, visited: onPlan.length, offPlan };
 
+  // A day that has not finished yet is not a day anybody missed.
+  //
+  // The handover states it plainly: adherence is counted **up to yesterday**. Without this, a
+  // planned round the rep has not walked yet read MISSED from the moment the date arrived — so
+  // every rep's score sagged each morning and recovered through the day, and on the first of a
+  // month a full plan read as a month already failed. Tomorrow was worse: the whole rest of the
+  // month was missed in advance.
+  //
+  // Three things about where this sits. After the attendance verdict, because a holiday or
+  // approved leave is a fact about the day rather than a judgement of it, and "holiday" tells a
+  // manager more than "not over yet". After the no-plan case, because a day nobody planned is
+  // Not planned whenever it falls, and that is the thing worth fixing about it. And after the
+  // counts, so a manager watching today still sees how far the round has got — what the day
+  // does not get is a verdict.
+  if (today && String(date) >= String(today)) return { ...row, status: 'TO_COME' };
+
   if (!(visits ?? []).length) return { ...row, status: 'MISSED', percent: 0 };
   if (!onPlan.length) return { ...row, status: 'DEVIATED', percent: 0 };
   if (!target) return { ...row, status: 'FOLLOWED', percent: 100 };
@@ -292,6 +329,7 @@ export function planAdherence({
   register = [],
   settings = {},
   followedPct,
+  today = null,
 }) {
   const threshold = Number(followedPct ?? settings.plan_followed_pct ?? 60);
   const plannedOn = new Map((days ?? []).map((d) => [String(d.work_date), d]));
@@ -311,6 +349,7 @@ export function planAdherence({
       visits: visitsOn.get(date) ?? [],
       verdict: verdictOn.get(date) ?? null,
       followedPct: threshold,
+      today,
     }),
   );
 
@@ -318,8 +357,12 @@ export function planAdherence({
   for (const row of rows) totals[row.status] += 1;
 
   const counted = COUNTED_STATUSES.reduce((sum, s) => sum + totals[s], 0);
-  const plannedOutlets = rows.reduce((sum, r) => sum + r.planned, 0);
-  const visitedOutlets = rows.reduce((sum, r) => sum + r.visited, 0);
+  // The strike rate is measured over the same days adherence is, and for the same reason. Were
+  // today's planned stops in the denominator while the rep is still walking them, coverage would
+  // sag every morning exactly as the score did — one number fixed and its neighbour left to lie.
+  const judged = rows.filter((r) => r.status !== 'TO_COME');
+  const plannedOutlets = judged.reduce((sum, r) => sum + r.planned, 0);
+  const visitedOutlets = judged.reduce((sum, r) => sum + r.visited, 0);
 
   return {
     rows,
@@ -330,5 +373,9 @@ export function planAdherence({
     visitedOutlets,
     coverage: plannedOutlets ? Math.round((visitedOutlets / plannedOutlets) * 100) : null,
     followedPct: threshold,
+    // The day the count stopped at. Reported rather than kept to itself: a score is only
+    // readable next to the line it was drawn at, and a screen that cannot say "up to yesterday"
+    // leaves a manager to work out for themselves why the month is short.
+    today,
   };
 }

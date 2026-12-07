@@ -15,7 +15,7 @@
 // Every function receives a pg client already inside a company-scoped (RLS) transaction.
 import { countRows, DEFAULT_PAGE_SIZE } from './paging.mjs';
 import { reachSettings } from './customers-db.mjs';
-import { findRep, holidaysFor, registerFor } from './attendance-db.mjs';
+import { findRep, holidaysFor, registerFor, todayFor } from './attendance-db.mjs';
 import { autoFill, monthSpan, planAdherence, planChecks } from '../engines/tour-plan.mjs';
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
@@ -398,10 +398,14 @@ export async function visitsFor(db, { repId, from, to }) {
 export async function adherenceFor(db, { repId, from, to }, settings) {
   const rep = await findRep(db, repId);
   if (!rep) return null;
-  const [days, visits, register] = await Promise.all([
+  const [days, visits, register, today] = await Promise.all([
     plannedDaysFor(db, { repId, from, to }),
     visitsFor(db, { repId, from, to }),
     registerFor(db, { repId, from, to }, settings),
+    // Adherence is counted up to yesterday, so the engine has to be told where yesterday ends.
+    // It comes from the company's own zone, like every other date this module decides, because
+    // "today" on a server in another timezone is not the day the rep is working.
+    todayFor(db, settings),
   ]);
   return {
     rep: { id: rep.id, code: rep.code, name: rep.name, shift: rep.shift_code },
@@ -412,6 +416,7 @@ export async function adherenceFor(db, { repId, from, to }, settings) {
       visits,
       register: register?.rows ?? [],
       followedPct: settings.plan_followed_pct,
+      today,
     }),
   };
 }

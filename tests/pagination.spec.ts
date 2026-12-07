@@ -73,7 +73,7 @@ test('a table says where the reader is, how long the list is, and how much to sh
       await call(`units?q=${prefix.toLowerCase()}&limit=10&after=` + first.nextCursor)
     ).json();
     expect(second.items.length).toBe(2);
-    expect(second.total).toBe(12, 'the total is of the list, so it does not shrink on page two');
+    expect(second.total, 'the total is of the list, so it does not shrink on page two').toBe(12);
     expect(second.nextCursor).toBeNull();
     expect((await call('units?limit=101')).status()).toBe(400);
 

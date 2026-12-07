@@ -41,15 +41,33 @@ export const APPROVAL_STAGES = ['MANAGER', 'FINANCE'];
 // Note that RCH-2 settles those two before it looks at a punch, so a rep who did work on their
 // week-off still reads WEEK_OFF and earns nothing here. That is RCH-2's shape showing through,
 // not a decision taken in this file.
-export const NOT_AT_WORK = ['ABSENT', 'LEAVE', 'WEEK_OFF', 'HOLIDAY'];
+//
+// NOT_ON_ROSTER is the strongest member of the list and the only one that is not a judgement on
+// the rep: it says the company had not hired them on that date. A date before a rep joined
+// cannot earn an allowance, and reading it as a plain absence would have let a backdated line
+// draw a full day's rate.
+export const NOT_AT_WORK = ['NOT_ON_ROSTER', 'ABSENT', 'LEAVE', 'WEEK_OFF', 'HOLIDAY'];
+
+// A day the register settles as half worked. It is deliberately not in NOT_AT_WORK: half a day
+// at work is not a day away, and paying nought for it would be as wrong as paying the lot.
+export const HALF_AT_WORK = 'HALF_DAY';
+
+// A date that has not arrived. It earns nothing, like the five above, but it is kept out of that
+// list on purpose: the sentence those five print is "the rep was not at work that day", and a day
+// that has not happened is not a day anybody was away from. Before the register could say so
+// such a date read ABSENT, so the amount here is unchanged and only the reason is now true.
+export const DAY_TO_COME = 'TO_COME';
 
 // Why a line is not simply what was asked for. Each is a sentence a screen prints as it is.
 export const LINE_REASONS = {
   NOT_AT_WORK: 'the register says the rep was not at work that day',
+  NOT_YET: 'that date has not arrived yet, so there is no day to allow for',
+  HALF_DAY: 'the register says the rep worked half a day, so the policy pays its half-day share',
   NO_RATE: 'the policy sets no rate for this',
   NO_POLICY: 'no policy version was in force on that date',
   CAPPED: 'the policy caps this',
   PERIOD_CAPPED: 'the policy caps this over the whole claim',
+  MONTH_CAPPED: 'the policy caps this over the whole month, and the month is already spent',
   RECEIPT_MISSING: 'a receipt is needed above the policy limit',
 };
 
@@ -63,6 +81,22 @@ export const money = (value) => {
 const units = (value) => {
   const n = Number(value);
   return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
+};
+
+// The policy's half-day share, read as a fraction of a day. Anything unreadable falls back to a
+// half, which is both the client's rule and the column's own default, so a share that cannot be
+// read behaves exactly as an unset one. The clamp is belt and braces: the column is bounded
+// 0..1 in the database, and a share outside that range would pay more for half a day than for a
+// whole one.
+const shareOf = (value) => {
+  // Unset is not nought. `Number(null)` and `Number('')` are both 0, so reading the share with
+  // Number alone would have a missing value quietly pay nothing on every half day — the same
+  // class of silent wrong number this rule was written to remove. A nought that was actually
+  // asked for still means nought.
+  if (value === null || value === undefined || value === '') return 0.5;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0.5;
+  return Math.min(Math.max(n, 0), 1);
 };
 
 const sameTown = (a, b) =>
@@ -145,6 +179,7 @@ export function lineAmount({
   dayStatus = null,
   place = null,
   hasReceipt = false,
+  halfShare = 0.5,
 }) {
   const reasons = [];
   const claimed = money(line.claimed_amount);
@@ -179,8 +214,23 @@ export function lineAmount({
     return result;
   }
 
+  // And a day in the future is not a day spent working away either. Same amount as above, its
+  // own sentence.
+  if (basis === 'DAILY' && dayStatus === DAY_TO_COME) {
+    reasons.push('NOT_YET');
+    return result;
+  }
+
+  // A half day is settled by the register, not claimed by the rep, and it is not an absence: the
+  // rep was at work, for half of it. So the day earns the policy's share of whatever its work
+  // type earns, rather than all of it or none. The reason is pushed whatever happens next, so a
+  // screen can say why the line is not a round day even when the policy turns out to have no
+  // rate for it.
+  const half = basis === 'DAILY' && dayStatus === HALF_AT_WORK;
+  if (half) reasons.push('HALF_DAY');
+
   if (basis === 'KM') result.units = km;
-  else if (basis === 'DAILY') result.units = 1;
+  else if (basis === 'DAILY') result.units = half ? units(shareOf(halfShare)) : 1;
   else if (basis === 'NIGHTLY') result.units = nights;
   else result.units = 1;
 
@@ -218,9 +268,26 @@ export function lineAmount({
 
 // ---------- The whole claim ----------
 
-// A claim's lines, priced, with the limits that only make sense across the whole claim applied
-// afterwards. A phone bill capped at 500 a fortnight cannot be judged one line at a time.
-export function claimTotals({ lines = [], periodCaps = {} }) {
+// What a cap row says, read tolerantly. A bare number is the shape this input had before a cap
+// could be scoped, and it meant "per claim" — so it is read as exactly that rather than being
+// allowed to arrive as `undefined` and cap everything to nought.
+const capLimit = (cap) => {
+  const value = cap !== null && typeof cap === 'object' ? cap.limit : cap;
+  return value === null || value === undefined ? null : money(value);
+};
+const capScope = (cap) =>
+  cap !== null && typeof cap === 'object' && cap.scope === 'MONTH' ? 'MONTH' : 'CLAIM';
+
+// A claim's lines, priced, with the limits that only make sense across more than one line
+// applied afterwards. A phone bill capped at 500 cannot be judged one line at a time.
+//
+// A cap has a scope, and the two are genuinely different questions. Per claim, the fortnight
+// stands alone. Per month, the two fortnights share one allowance — the handover's rule for the
+// phone — and that is what `outsideLines` is for: the same category's lines from the same month
+// that belong to the *other* claim. They are already priced, they are never changed here, and
+// they do one thing only, which is take up room. Without them each fortnight sat inside its own
+// limit and the company quietly paid the cap twice.
+export function claimTotals({ lines = [], periodCaps = {}, outsideLines = [] }) {
   const priced = lines.map((l) => ({ ...l }));
 
   const byCategory = new Map();
@@ -229,20 +296,41 @@ export function claimTotals({ lines = [], periodCaps = {} }) {
     byCategory.set(key, [...(byCategory.get(key) ?? []), line]);
   }
 
+  // Oldest first, so the cap bites the last expense rather than an arbitrary one. The date alone
+  // is not a total order, so the id breaks the tie: the order has to be the same whichever claim
+  // is being read, or the two fortnights would disagree about which line the cap fell on.
+  const oldestFirst = (a, b) =>
+    String(a.line.spend_date ?? '').localeCompare(String(b.line.spend_date ?? '')) ||
+    String(a.line.id ?? '').localeCompare(String(b.line.id ?? ''));
+
   for (const [categoryId, rows] of byCategory) {
     const cap = periodCaps[categoryId];
-    if (cap === null || cap === undefined) continue;
-    const limit = money(cap);
+    const limit = capLimit(cap);
+    if (limit === null) continue;
+    const monthly = capScope(cap) === 'MONTH';
+    const outside = monthly
+      ? outsideLines.filter((l) => String(l.category_id ?? '') === categoryId)
+      : [];
+
     let spent = 0;
-    // Oldest line first, so the cap bites the last expense rather than an arbitrary one.
-    for (const line of [...rows].sort((a, b) =>
-      String(a.spend_date ?? '').localeCompare(String(b.spend_date ?? '')),
-    )) {
+    const order = [
+      ...rows.map((line) => ({ line, mine: true })),
+      ...outside.map((line) => ({ line, mine: false })),
+    ].sort(oldestFirst);
+
+    for (const { line, mine } of order) {
       const room = money(Math.max(limit - spent, 0));
+      if (!mine) {
+        // Another claim's line. It cannot be reduced from here — that claim's own read does
+        // that — so only the room it leaves behind is carried forward.
+        spent = money(spent + Math.min(money(line.allowed), room));
+        continue;
+      }
       if (line.allowed > room) {
         line.allowed = room;
         line.capped = true;
-        if (!line.reasons.includes('PERIOD_CAPPED')) line.reasons.push('PERIOD_CAPPED');
+        const reason = monthly ? 'MONTH_CAPPED' : 'PERIOD_CAPPED';
+        if (!line.reasons.includes(reason)) line.reasons.push(reason);
       }
       spent = money(spent + line.allowed);
     }
@@ -293,6 +381,21 @@ export function nextStage(status) {
   if (status === 'SUBMITTED') return 'MANAGER';
   if (status === 'MANAGER_OK') return 'FINANCE';
   return null;
+}
+
+// Whether a manager's pass is the end of this claim or the middle of it.
+//
+// Finance is a second signature, and a second signature is worth asking for on an amount, not on
+// every amount. Above the threshold the claim goes on to finance; at or below it the manager's
+// pass IS the approval. The comparison is on what the policy allows, not on what was claimed,
+// because the number finance would be signing for is the allowed one.
+//
+// Zero means no amount is small enough to skip finance — both desks on everything, which is what
+// this build did before the threshold existed. A company that wants that sets zero and nothing
+// about it changes.
+export function needsFinance({ allowed, financeAbove }) {
+  const limit = money(financeAbove);
+  return limit <= 0 || money(allowed) > limit;
 }
 
 export function canDecide({ claim = {}, stage, actorId, repUserId = null }) {

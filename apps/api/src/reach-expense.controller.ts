@@ -21,7 +21,12 @@ import type { Request, Response } from 'express';
 import { access, fail, scoped } from './core.js';
 import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
-import { APPROVAL_STAGES, canDecide, policyIsOpen } from '../../../packages/engines/expense.mjs';
+import {
+  APPROVAL_STAGES,
+  canDecide,
+  needsFinance,
+  policyIsOpen,
+} from '../../../packages/engines/expense.mjs';
 import { toCsv } from '../../../packages/schema/imports.mjs';
 import { saveReachSettings } from '../../../packages/schema/customers-db.mjs';
 import { repForUser, findRep, todayFor } from '../../../packages/schema/attendance-db.mjs';
@@ -109,6 +114,18 @@ function optionalAmount(value: unknown, label: string) {
   return amount(value, label);
 }
 
+// A share of a day, as a fraction. Nought and one are both real answers — no allowance on a
+// half day, or the full one — so the range is closed at both ends rather than guarded by a flag.
+// Four decimal places is what the column holds and more than any percentage needs.
+function share(value: unknown, label: string) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1)
+    fail(400, 'VALIDATION_ERROR', `${label} must be a share between 0 and 1.`);
+  if (Math.round(n * 10000) / 10000 !== n)
+    fail(400, 'VALIDATION_ERROR', `${label} may have at most four decimal places.`);
+  return n;
+}
+
 function optionalRate(value: unknown, label: string) {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
@@ -145,6 +162,9 @@ export class ReachExpenseController {
         settings: {
           expense_fortnightly: settings.expense_fortnightly,
           expense_window_days: settings.expense_window_days,
+          // numeric comes back from pg as text; the screen puts it in a box and sends a number
+          // back, so it is made a number once here rather than in two places there.
+          expense_finance_above: Number(settings.expense_finance_above),
           version: settings.version,
         },
         categories: await categories(db, { includeInactive: true }),
@@ -177,13 +197,17 @@ export class ReachExpenseController {
   }
 
   @Post('reach/expense/policies') async newPolicy(@Req() req: Request) {
-    const raw = body(req, ['code', 'name', 'effective_from', 'note', 'copy_from']);
+    const raw = body(req, ['code', 'name', 'effective_from', 'note', 'copy_from', 'da_half_share']);
     const code = text(raw.code, 'Code', 1, 30);
     const name = text(raw.name, 'Name', 1, 120);
     const note = raw.note === undefined ? '' : text(raw.note, 'Note', 0, 300);
     const from = isoDate(raw.effective_from, 'Effective from');
     const copyFrom =
       raw.copy_from === undefined || raw.copy_from === null ? null : id(raw.copy_from);
+    const askedShare =
+      raw.da_half_share === undefined || raw.da_half_share === null || raw.da_half_share === ''
+        ? null
+        : share(raw.da_half_share, 'Half-day share');
 
     return mutate(req, 'reach.setup', async (db, actor) => {
       const settings = await expenseSettings(db);
@@ -197,6 +221,16 @@ export class ReachExpenseController {
             message: `A policy version has to start after today (${today}), so that an amount already approved can never change.`,
           },
         ]);
+      // The version to copy from is read before anything is written, so a bad reference leaves
+      // no half-built version behind — and so its half-day share can be carried over. A company
+      // that copies last quarter's rates to change one of them has not changed its mind about
+      // what a half day is worth, and silently dropping the share back to a half would be the
+      // same class of quiet wrong number this correction exists to remove.
+      const source = copyFrom ? await findPolicy(db, copyFrom) : null;
+      if (copyFrom && !source)
+        fail(404, 'RECORD_NOT_FOUND', 'The version to copy from was not found.');
+      const halfShare = askedShare ?? source?.da_half_share ?? 0.5;
+
       const policyId = crypto.randomUUID();
       try {
         await createPolicy(db, actor.tenant_id, {
@@ -205,6 +239,7 @@ export class ReachExpenseController {
           name,
           effectiveFrom: from,
           note,
+          daHalfShare: halfShare,
           actorId: actor.id,
         });
       } catch (e: any) {
@@ -219,8 +254,6 @@ export class ReachExpenseController {
       // Starting from the version in force saves retyping a dozen rates to change one of them.
       let copied = 0;
       if (copyFrom) {
-        const source = await findPolicy(db, copyFrom);
-        if (!source) fail(404, 'RECORD_NOT_FOUND', 'The version to copy from was not found.');
         const rates = await policyRates(db, copyFrom);
         copied = await savePolicyRates(db, actor.tenant_id, policyId, rates);
       }
@@ -228,6 +261,7 @@ export class ReachExpenseController {
         code,
         effective_from: from,
         copied,
+        da_half_share: halfShare,
       });
       return {
         id: policyId,
@@ -244,12 +278,18 @@ export class ReachExpenseController {
     @Param('id') policyId: string,
   ) {
     id(policyId);
-    const raw = body(req, ['name', 'effective_from', 'note', 'active', 'version']);
+    const raw = body(req, ['name', 'effective_from', 'note', 'active', 'version', 'da_half_share']);
     const name = text(raw.name, 'Name', 1, 120);
     const note = raw.note === undefined ? '' : text(raw.note, 'Note', 0, 300);
     const from = isoDate(raw.effective_from, 'Effective from');
     const active = raw.active === undefined ? true : raw.active === true;
     const v = version(raw.version);
+    // Left out, the share is kept rather than reset: this route is also how a version's name or
+    // standing is changed, and a request about its name should not quietly reprice its half days.
+    const halfShare =
+      raw.da_half_share === undefined || raw.da_half_share === null || raw.da_half_share === ''
+        ? undefined
+        : share(raw.da_half_share, 'Half-day share');
 
     return mutate(req, 'reach.setup', async (db, actor) => {
       const settings = await expenseSettings(db);
@@ -277,6 +317,7 @@ export class ReachExpenseController {
           effectiveFrom: from,
           note,
           active,
+          daHalfShare: halfShare,
         }))
       )
         fail(409, 'STALE_RECORD', 'This policy changed elsewhere. Refresh and try again.');
@@ -284,6 +325,7 @@ export class ReachExpenseController {
         code: policy!.code,
         effective_from: from,
         active,
+        da_half_share: halfShare ?? policy!.da_half_share,
       });
       return { message: `Policy ${policy!.code} saved.` };
     });
@@ -302,6 +344,28 @@ export class ReachExpenseController {
       const rate = optionalRate(row.rate, `Rate ${index + 1}`);
       const cap = optionalAmount(row.cap, `Rate ${index + 1} limit`);
       const periodCap = optionalAmount(row.period_cap, `Rate ${index + 1} claim limit`);
+      // What the period limit is a period of. Left unsaid it is the claim, which is what every
+      // row saved before this field existed meant — so no version in force changes its answer.
+      const periodCapScope =
+        row.period_cap_scope === undefined ||
+        row.period_cap_scope === null ||
+        row.period_cap_scope === ''
+          ? 'CLAIM'
+          : String(row.period_cap_scope).toUpperCase();
+      if (periodCapScope !== 'CLAIM' && periodCapScope !== 'MONTH')
+        fail(
+          400,
+          'VALIDATION_ERROR',
+          `Rate ${index + 1} has to be limited over the claim or over the month.`,
+        );
+      // A scope with nothing to scope is a setting somebody will later read as a rule.
+      if (periodCap === null && periodCapScope === 'MONTH')
+        invalid([
+          {
+            column: 'period_cap',
+            message: `Rate ${index + 1} is limited over the month but sets no limit for the period.`,
+          },
+        ]);
       // A row that sets neither a rate nor a limit says nothing at all, and the table agrees.
       if (rate === null && cap === null && periodCap === null)
         invalid([
@@ -319,6 +383,7 @@ export class ReachExpenseController {
         rate,
         cap,
         period_cap: periodCap,
+        period_cap_scope: periodCapScope,
       };
     });
     const seen = new Set<string>();
@@ -746,6 +811,20 @@ export class ReachExpenseController {
         repUserId: claim!.rep_user_id,
       });
       if (!verdict.allowed) fail(409, 'NOT_YOURS_TO_DECIDE', verdict.reason);
+
+      // A manager passing a claim either hands it to finance or finishes it. The threshold is
+      // read against what the policy allows, so the claim is priced here rather than trusting
+      // a total the browser sent. Finance's own approval never asks the question again.
+      const settings = await expenseSettings(db);
+      let toFinance = true;
+      if (approve && stage === 'MANAGER') {
+        const priced = await priceClaim(db, claim!, settings);
+        toFinance = needsFinance({
+          allowed: priced.allowed,
+          financeAbove: settings.expense_finance_above,
+        });
+      }
+
       if (
         !(await decideClaim(db, actor.id, {
           id: claimId,
@@ -754,6 +833,7 @@ export class ReachExpenseController {
           approve,
           note,
           reason,
+          toFinance,
         }))
       )
         fail(409, 'STALE_RECORD', 'This claim changed elsewhere. Refresh and try again.');
@@ -764,11 +844,11 @@ export class ReachExpenseController {
         'expense_claims',
         claimId,
         null,
-        { rep: claim!.rep, stage, reason },
+        { rep: claim!.rep, stage, reason, to_finance: approve && toFinance },
       );
       return {
         message: approve
-          ? stage === 'MANAGER'
+          ? stage === 'MANAGER' && toFinance
             ? `Claim passed to finance.`
             : `Claim approved.`
           : `Claim sent back to ${claim!.rep}.`,
@@ -820,7 +900,12 @@ export class ReachExpenseController {
   // ---------- Settings ----------
 
   @Put('reach/expense/settings') async saveSettings(@Req() req: Request) {
-    const raw = body(req, ['expense_fortnightly', 'expense_window_days', 'version']);
+    const raw = body(req, [
+      'expense_fortnightly',
+      'expense_window_days',
+      'expense_finance_above',
+      'version',
+    ]);
     if (!Number.isInteger(raw.version) || raw.version < 0)
       fail(400, 'VERSION_REQUIRED', 'Settings version is missing. Refresh before saving.');
     const errors: { column: string; message: string }[] = [];
@@ -832,6 +917,12 @@ export class ReachExpenseController {
         column: 'expense_window_days',
         message: 'This must be a whole number of days from 0 to 180.',
       });
+    const above = raw.expense_finance_above;
+    if (typeof above !== 'number' || !Number.isFinite(above) || above < 0 || above > 99999999)
+      errors.push({
+        column: 'expense_finance_above',
+        message: 'This must be an amount from 0 to 99999999. Zero sends every claim to finance.',
+      });
     if (errors.length) invalid(errors);
 
     return mutate(req, 'reach.setup', async (db, actor) => {
@@ -841,6 +932,7 @@ export class ReachExpenseController {
       const value = {
         expense_fortnightly: raw.expense_fortnightly,
         expense_window_days: days,
+        expense_finance_above: Math.round(Number(above) * 100) / 100,
       };
       await saveReachSettings(db, actor.tenant_id, value);
       await audit(

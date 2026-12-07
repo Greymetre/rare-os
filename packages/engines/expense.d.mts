@@ -8,6 +8,8 @@ export const PLACE_CLASSES: PlaceClass[];
 export const CLAIM_STATUSES: ClaimStatus[];
 export const APPROVAL_STAGES: ApprovalStage[];
 export const NOT_AT_WORK: string[];
+export const HALF_AT_WORK: string;
+export const DAY_TO_COME: string;
 export const LINE_REASONS: Record<string, string>;
 
 export function money(value: unknown): number;
@@ -36,6 +38,7 @@ export type Rate = {
   rate?: number | null;
   cap?: number | null;
   period_cap?: number | null;
+  period_cap_scope?: 'CLAIM' | 'MONTH' | string | null;
 };
 export function rateFor(input: { rates?: Rate[]; categoryId: string; key: string }): Rate | null;
 
@@ -60,11 +63,16 @@ export function lineAmount(input: {
   dayStatus?: string | null;
   place?: { place: string; town: string; source: string } | null;
   hasReceipt?: boolean;
+  halfShare?: number | string | null;
 }): PricedLine;
 
 export function claimTotals(input: {
   lines?: any[];
-  periodCaps?: Record<string, number | null | undefined>;
+  periodCaps?: Record<
+    string,
+    number | null | undefined | { limit?: number | null; scope?: 'CLAIM' | 'MONTH' | string }
+  >;
+  outsideLines?: any[];
 }): {
   lines: any[];
   count: number;
@@ -81,6 +89,10 @@ export function periodOf(
 ): { from: string; to: string } | null;
 
 export function nextStage(status: string): ApprovalStage | null;
+export function needsFinance(input: {
+  allowed: number | string;
+  financeAbove: number | string | null | undefined;
+}): boolean;
 export function canDecide(input: {
   claim?: Record<string, any>;
   stage: string;

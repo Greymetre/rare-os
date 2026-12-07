@@ -112,6 +112,8 @@ export function leaveBalance(
     paid: boolean;
     annual_quota: number;
     taken: number;
+    // Leave asked for and not yet decided. Held against the balance, reported on its own.
+    pending: number;
     left: number;
   }[]
 >;

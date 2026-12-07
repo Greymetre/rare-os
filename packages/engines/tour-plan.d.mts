@@ -13,7 +13,9 @@ export type AdherenceStatus =
   | 'LEAVE'
   | 'HOLIDAY'
   | 'WEEK_OFF'
-  | 'NOT_PLANNED';
+  | 'NOT_ON_ROSTER'
+  | 'NOT_PLANNED'
+  | 'TO_COME';
 
 // A beat as the auto-fill needs to see it: its run pattern, the window the rep holds it for,
 // and what a day on it is worth.
@@ -112,6 +114,7 @@ export function dayAdherence(input: {
   visits?: Visit[];
   verdict?: DayVerdict | null;
   followedPct: number | string;
+  today?: string | null;
 }): AdherenceRow;
 
 export function planAdherence(input: {
@@ -122,11 +125,13 @@ export function planAdherence(input: {
   register?: DayVerdict[];
   settings?: PlanSettings;
   followedPct?: number | string;
+  today?: string | null;
 }): {
   rows: AdherenceRow[];
   totals: Record<AdherenceStatus, number>;
   countedDays: number;
   score: number | null;
+  today: string | null;
   plannedOutlets: number;
   visitedOutlets: number;
   coverage: number | null;

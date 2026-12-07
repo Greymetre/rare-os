@@ -1,4 +1,5 @@
 export type DayStatus =
+  | 'NOT_ON_ROSTER'
   | 'HOLIDAY'
   | 'WEEK_OFF'
   | 'LEAVE'
@@ -6,7 +7,8 @@ export type DayStatus =
   | 'LATE'
   | 'HALF_DAY'
   | 'OPEN'
-  | 'ABSENT';
+  | 'ABSENT'
+  | 'TO_COME';
 
 export type Weekday = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
 
@@ -53,6 +55,13 @@ export function minutesOfDay(clock: unknown): number | null;
 export function workedMinutes(start: unknown, end: unknown): number | null;
 export function weekdayOf(date: unknown): Weekday | null;
 export function datesBetween(from: unknown, to: unknown): string[];
+export function leaveDays(input: {
+  from: string;
+  to: string;
+  halfDay?: boolean;
+  shift?: Shift | null;
+  holidays?: Holiday[];
+}): number;
 
 export function dayStatus(input: {
   date: string;
@@ -60,6 +69,8 @@ export function dayStatus(input: {
   shift?: Shift | null;
   holiday?: Holiday | null;
   leave?: LeaveSpell | null;
+  joinedOn?: string | null;
+  today?: string | null;
 }): DayVerdict;
 
 export function monthlyRegister(input: {
@@ -69,6 +80,8 @@ export function monthlyRegister(input: {
   shift?: Shift | null;
   holidays?: Holiday[];
   leaves?: LeaveSpell[];
+  joinedOn?: string | null;
+  today?: string | null;
 }): {
   rows: DayVerdict[];
   totals: Record<DayStatus, number>;

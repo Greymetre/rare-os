@@ -1,0 +1,22 @@
+-- RCH-6 correction: half a day's work earns half a day's allowance.
+--
+-- The build paid a full daily allowance on a half day. The register already knew the day was
+-- half — RCH-2 settles HALF_DAY from the shift's own `half_day_minutes`, and payroll has always
+-- counted it as 0.5 of a paid day — but the expense engine only asked whether the rep was at
+-- work at all. A day that is half present is not absent, so it fell through to the full rate.
+-- The handover's rule AS-R33 is explicit: a half day pays the half-day share, 50% in the
+-- client's own table.
+--
+-- The share lives on the policy version, not in settings, and that is the whole point. A policy
+-- version may only start in the future and is frozen once it has started, which is what lets
+-- every amount be worked out afresh instead of stored. A share kept in settings would be a
+-- number somebody could change today that silently moves what was approved last fortnight —
+-- exactly the failure the versioning exists to prevent. The finance threshold could sit in
+-- settings because it decides a claim's route; this decides a claim's amount.
+--
+-- A share, not a rate, because the client states it as a percentage of whatever the work type
+-- earns: one number covers HQ, Ex-HQ and Outstation and cannot drift out of step with them.
+-- Nought is a real answer ("we pay no allowance on a half day") and so is one ("we pay it in
+-- full"), so the column is bounded by both ends and not by a flag.
+ALTER TABLE expense_policies ADD COLUMN da_half_share numeric(5,4) NOT NULL DEFAULT 0.5
+  CHECK (da_half_share >= 0 AND da_half_share <= 1);

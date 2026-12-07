@@ -4,6 +4,7 @@ import {
   DAY_STATUSES,
   datesBetween,
   dayStatus,
+  leaveDays,
   minutesOfDay,
   monthlyRegister,
   weekdayOf,
@@ -142,6 +143,122 @@ test('clock and date parsing refuse what they cannot read', () => {
   assert.equal(datesBetween('2026-11-01', '2026-11-30').length, 30);
 });
 
+test('a spell of leave costs working days, which is what the register already charged', () => {
+  // Friday to Monday with Sunday off. The register reads Sunday as a week off and never as
+  // leave, so charging four days against the balance was the balance disagreeing with the
+  // screen beside it about the same four dates.
+  const fri = '2026-11-20',
+    mon = '2026-11-23';
+  assert.equal(leaveDays({ from: fri, to: mon, shift }), 3);
+
+  // A holiday inside the spell is not leave either, for exactly the same reason.
+  assert.equal(
+    leaveDays({
+      from: fri,
+      to: mon,
+      shift,
+      holidays: [{ holiday_date: '2026-11-21', name: 'Founders Day' }],
+    }),
+    2,
+  );
+
+  // The register is the thing this has to agree with, so ask it: the days it calls LEAVE are
+  // the days the balance charges. If one of them ever changes, this is the assertion that
+  // notices, because it compares the two rather than restating either.
+  const register = monthlyRegister({
+    from: fri,
+    to: mon,
+    shift,
+    holidays: [{ holiday_date: '2026-11-21', name: 'Founders Day' }],
+    leaves: [
+      {
+        status: 'APPROVED',
+        leave_type: 'Casual',
+        from_date: fri,
+        to_date: mon,
+        paid: true,
+        half_day: false,
+      },
+    ],
+  });
+  assert.equal(
+    register.totals.LEAVE,
+    leaveDays({
+      from: fri,
+      to: mon,
+      shift,
+      holidays: [{ holiday_date: '2026-11-21', name: 'Founders Day' }],
+    }),
+  );
+
+  // Half a day is half a day whatever the calendar says.
+  assert.equal(leaveDays({ from: fri, to: fri, halfDay: true, shift }), 0.5);
+  // With no shift and no holiday list nothing is excluded: a company that has not said which
+  // day it rests gets the plain count rather than a guess.
+  assert.equal(leaveDays({ from: fri, to: mon }), 4);
+  // A backwards or unreadable span costs nothing rather than throwing.
+  for (const bad of [
+    { from: mon, to: fri },
+    { from: 'yesterday', to: mon },
+  ])
+    assert.equal(leaveDays({ ...bad, shift }), 0);
+});
+
+test('before a rep joined there is nothing to judge, and it is not an absence', () => {
+  const joinedOn = '2026-11-18';
+  const register = monthlyRegister({
+    from: '2026-11-16', // Monday
+    to: '2026-11-19',
+    shift,
+    joinedOn,
+    // Both days the rep was actually employed for were worked, so nothing in this register is
+    // an absence for any reason other than the joining date — which is the point being made.
+    punches: [
+      { work_date: '2026-11-18', start_time: '09:20', end_time: '18:00' },
+      { work_date: '2026-11-19', start_time: '09:20', end_time: '18:00' },
+    ],
+  });
+
+  // The two days before the joining date are not absences the rep has to explain.
+  assert.deepEqual(
+    register.rows.map((r) => r.status),
+    ['NOT_ON_ROSTER', 'NOT_ON_ROSTER', 'PRESENT', 'PRESENT'],
+  );
+  assert.equal(register.totals.ABSENT, 0, 'a rep who had not been hired was never absent');
+  assert.equal(register.totals.NOT_ON_ROSTER, 2);
+  // And it earns nothing either: the day is outside the employment, not inside it unpaid.
+  assert.equal(register.paidDays, 2);
+
+  // A joining date nobody filled in means the rule is off, not that everybody joined today.
+  const unset = monthlyRegister({ from: '2026-11-16', to: '2026-11-17', shift });
+  assert.equal(unset.totals.NOT_ON_ROSTER, 0);
+  assert.equal(unset.totals.ABSENT, 2);
+
+  // The roster outranks everything, including a holiday and a week off — a date before the rep
+  // was hired is not a holiday they were given.
+  const early = dayStatus({
+    date: '2026-11-22', // a Sunday, and a week off
+    shift,
+    joinedOn: '2026-11-23',
+    holiday: { holiday_date: '2026-11-22', name: 'Founders Day' },
+  });
+  assert.equal(early.status, 'NOT_ON_ROSTER');
+
+  // A punch before the joining date is bad master data. The day is not scored, but the work is
+  // carried rather than swallowed, so whoever looks at it can see what is wrong.
+  const stray = dayStatus({
+    date: '2026-11-16',
+    shift,
+    joinedOn,
+    punch: { work_date: '2026-11-16', start_time: '09:00', end_time: '17:00' },
+  });
+  assert.equal(stray.status, 'NOT_ON_ROSTER');
+  assert.equal(stray.workedMinutes, 480);
+
+  // Every status is still a key, so the payout file and the screens can render totals blind.
+  assert.deepEqual(Object.keys(register.totals).sort(), [...DAY_STATUSES].sort());
+});
+
 test('the register counts the month and the days payroll owes', () => {
   const register = monthlyRegister({
     from: '2026-11-16', // Monday
@@ -168,6 +285,93 @@ test('the register counts the month and the days payroll owes', () => {
   assert.equal(register.paidDays, 2.5);
   // Every status the engine can return is a key, so a caller can render the totals blind.
   assert.deepEqual(Object.keys(register.totals).sort(), [...DAY_STATUSES].sort());
+});
+
+test('a day that has not arrived is not a day anybody was absent from', () => {
+  // The phone's "My month" asks for the whole month from the first day of it, so on the seventh
+  // of December twenty-four of the days it asks about have not happened. They came back ABSENT,
+  // and the screen printed "Absent 24" to the rep whose month it was. A manager typing a future
+  // `to` on the register saw the same thing, and so did any payroll run asked for a span that
+  // had not finished.
+  const register = monthlyRegister({
+    from: '2026-11-16', // Monday
+    to: '2026-11-22', // Sunday
+    shift,
+    today: '2026-11-18',
+    punches: [
+      { work_date: '2026-11-16', start_time: '09:20', end_time: '18:00' }, // present
+      // 2026-11-17 has no punch and is behind us: a real absence
+      // 2026-11-18 is today and has no punch yet
+    ],
+    holidays: [{ holiday_date: '2026-11-21', name: 'Founders Day' }],
+  });
+
+  assert.deepEqual(
+    register.rows.map((r) => r.status),
+    // Today is still read live — that is the day board's whole job — and only the days after it
+    // are held back. The holiday and the week off keep outranking the new status: a date already
+    // known to be off work is better described as that than as a blank.
+    ['PRESENT', 'ABSENT', 'ABSENT', 'TO_COME', 'TO_COME', 'HOLIDAY', 'WEEK_OFF'],
+  );
+  assert.equal(register.totals.TO_COME, 2);
+  // One real absence, and today, which is not one yet but is not hidden either.
+  assert.equal(register.totals.ABSENT, 2);
+  // The amount does not move: an absence was worth nothing and so is a day still to come. This
+  // fixes what the register says, not what payroll pays.
+  assert.equal(register.paidDays, 1);
+  assert.deepEqual(Object.keys(register.totals).sort(), [...DAY_STATUSES].sort());
+
+  // Told nothing about today, the engine judges every day, which is what every caller that does
+  // not know the company's timezone should get rather than a guess at it.
+  const blind = monthlyRegister({
+    from: '2026-11-16',
+    to: '2026-11-22',
+    shift,
+    punches: [{ work_date: '2026-11-16', start_time: '09:20', end_time: '18:00' }],
+    holidays: [{ holiday_date: '2026-11-21', name: 'Founders Day' }],
+  });
+  assert.equal(blind.totals.TO_COME, 0);
+  assert.equal(blind.totals.ABSENT, 4);
+
+  // Approved leave in the future is settled, not pending: the balance has already been charged
+  // for it, so the register must not pretend the day is an open question.
+  const booked = dayStatus({
+    date: '2026-11-20',
+    shift,
+    today: '2026-11-18',
+    leave: {
+      status: 'APPROVED',
+      leave_type: 'Casual',
+      from_date: '2026-11-20',
+      to_date: '2026-11-20',
+      paid: true,
+    },
+  });
+  assert.equal(booked.status, 'LEAVE');
+
+  // A rep hired to start next month reads as not on the roster, not as a blank: the stronger of
+  // the two statements about the day is the one worth printing.
+  const hired = dayStatus({
+    date: '2026-12-15',
+    shift,
+    today: '2026-11-18',
+    joinedOn: '2027-01-01',
+  });
+  assert.equal(hired.status, 'NOT_ON_ROSTER');
+
+  // A punch dated in the future is master data somebody has to look at. The punch wins, exactly
+  // as it does before the joining date, so the work shows instead of being swallowed.
+  const stray = dayStatus({
+    date: '2026-11-20',
+    shift,
+    today: '2026-11-18',
+    punch: { work_date: '2026-11-20', start_time: '09:00', end_time: '18:00' },
+  });
+  assert.equal(stray.status, 'PRESENT');
+
+  // The boundary: today is judged, tomorrow is not.
+  assert.equal(dayStatus({ date: '2026-11-18', shift, today: '2026-11-18' }).status, 'ABSENT');
+  assert.equal(dayStatus({ date: '2026-11-19', shift, today: '2026-11-18' }).status, 'TO_COME');
 });
 
 test('paid leave is worth a day, unpaid leave is worth nothing, and half-day leave follows its type', () => {

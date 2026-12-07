@@ -396,11 +396,140 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     expect(csv.headers()['content-disposition']).toMatch(/attachment/);
     const lines = (await csv.text()).trim().split('\r\n');
     expect(lines[0]).toBe(
-      'code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,paid_days',
+      'code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,paid_days',
     );
     const row = lines.find((l) => l.startsWith(p + 'R'));
-    // Mon present, Tue absent, Wed holiday: the same three days the register showed.
-    expect(row).toMatch(new RegExp(`^${p}R,Kiran Field,3,1,0,0,0,1,0,1,0,1$`));
+    // Mon present, Tue absent, Wed holiday: the same three days the register showed. This rep
+    // has no joining date on file, so none of the three is off the roster.
+    // These three dates are all behind us, so none of them is still to come either.
+    expect(row).toMatch(new RegExp(`^${p}R,Kiran Field,3,1,0,0,0,1,0,1,0,0,0,1$`));
+
+    // ---------- A day that has not arrived is not a day anybody missed ----------
+    // Every fixture above is pinned to March 2026 so the clock cannot drift onto it. This part
+    // is the opposite: the whole question is where today is, so it uses the real one, and it
+    // learns it from the API rather than from this process — the date that matters is the one in
+    // the company's own timezone, and the two are not the same date twice a day.
+    //
+    // What was wrong: a span running past today came back with those days marked ABSENT. The
+    // phone's "My month" asks for the whole month from the first of it, so on the seventh a rep
+    // read "Absent 24" about their own month, the payroll export counted the same days in its
+    // `absent` column, and a day board asked for a future evening flagged every rep as overdue.
+    const liveBoard = await ok('reach/attendance/board');
+    const todayIso = liveBoard.date;
+    expect(todayIso, 'the board says which date it is answering about').toMatch(
+      /^\d{4}-\d{2}-\d{2}$/,
+    );
+    const plusDays = (iso: string, days: number) =>
+      new Date(Date.parse(iso + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+
+    // Today is still read live. That is the day board's whole job — it exists to say who has not
+    // come in yet — so the cut has to be after today and not from it.
+    const todayRow = liveBoard.rows.find((r: any) => r.code === p + 'R');
+    expect(todayRow, 'the rep is on the board for today').toBeTruthy();
+    expect(todayRow.status, 'today is judged, whatever it turns out to be').not.toBe('TO_COME');
+
+    const aheadFrom = plusDays(todayIso, 1),
+      aheadTo = plusDays(todayIso, 10);
+    const ahead = await ok(`reach/attendance/register?from=${aheadFrom}&to=${aheadTo}&rep=${rep}`);
+    expect(ahead.rows.length).toBe(10);
+    // Nothing in the next ten days is an absence, and nothing is an unclosed punch either.
+    expect(ahead.totals.ABSENT, 'no day that has not happened is an absence').toBe(0);
+    expect(ahead.totals.OPEN).toBe(0);
+    // A week off and a holiday keep outranking the new status, so the set is checked rather than
+    // a count asserted: which of the ten are Sundays depends on the day the suite is run.
+    for (const r of ahead.rows)
+      expect(['TO_COME', 'WEEK_OFF', 'HOLIDAY', 'LEAVE'], r.date).toContain(r.status);
+    expect(ahead.totals.TO_COME, 'ten days cannot all be Sundays and holidays').toBeGreaterThan(0);
+    expect(ahead.paidDays, 'and none of them is owed any pay yet').toBe(0);
+
+    // The day board for one of those dates. Chosen from what the register just said rather than
+    // assumed, because the rep's week off and the company's holidays both move.
+    const openAhead = ahead.rows.find((r: any) => r.status === 'TO_COME');
+    const aheadBoard = await ok(`reach/attendance/board?date=${openAhead.date}`);
+    const aheadRow = aheadBoard.rows.find((r: any) => r.code === p + 'R');
+    expect(aheadRow.status).toBe('TO_COME');
+    // This is the assertion that would have failed every evening: the reminder is worked out
+    // from the clock now against the shift's end, so a future date used to be overdue the moment
+    // the current day's shift was over.
+    expect(aheadRow.remind, 'nobody is chased for a day that has not arrived').toBe(false);
+
+    // And the payout file. The column exists for the same reason `not_on_roster` does: without
+    // it the counts no longer add up to `days`, and the difference reads as absence.
+    const aheadCsv = await call(`reach/attendance/payroll.csv?from=${aheadFrom}&to=${aheadTo}`);
+    const aheadRowCsv = (await aheadCsv.text())
+      .trim()
+      .split('\r\n')
+      .find((l) => l.startsWith(p + 'R'))!;
+    const cols = aheadRowCsv.split(',');
+    const num = (i: number) => Number(cols[i]);
+    expect(num(2), 'days').toBe(10);
+    expect(num(7), 'absent').toBe(0);
+    expect(num(12), 'to_come').toBeGreaterThan(0);
+    expect(num(13), 'paid_days').toBe(0);
+    // present..to_come, every day in the span accounted for exactly once.
+    expect(
+      [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].reduce((sum, i) => sum + num(i), 0),
+      'the counts have to add up to the days in the span',
+    ).toBe(10);
+
+    // ---------- The balance counts working days, and holds what is waiting ----------
+    // Two numbers used to be wrong here, both of them against the rep.
+    // The year is named rather than left to the clock. The balance is the one read in this file
+    // that is scoped to a year, and these fixtures live in March 2026: asked bare, it would go
+    // on answering about whatever year the machine running it thinks it is, and the first run
+    // after new year would fail with nothing in the build changed.
+    const year = WED.slice(0, 4);
+    const balanceOf = async (code: string) =>
+      (await okRep('reach/attendance/leave?year=' + year)).balance.find(
+        (b: any) => b.code === code,
+      );
+
+    // The approved spell on WED is the one made further up. WED has since been declared a
+    // holiday, and the register stopped calling it leave the moment it was — so the balance
+    // has to stop charging for it too, or the two disagree about the same date and the rep
+    // pays for a day the company gave them.
+    let cl = await balanceOf(p + 'CL');
+    expect(cl.annual_quota).toBe(12);
+    expect(cl.taken, 'a day that became a holiday is not leave on either screen').toBe(0);
+    expect(cl.left).toBe(12);
+
+    // Friday to Monday, with Sunday a week off on this shift. Four dates, three days of leave.
+    // Counted off a plain calendar it used to be four, which is a day a year taken from anyone
+    // whose leave happens to span a weekend.
+    const FRI = '2026-03-20';
+    const NEXT_MON = '2026-03-23';
+    const waiting = await okRep('reach/attendance/leave', 'POST', {
+      leave_type_id: leaveTypeId,
+      from_date: FRI,
+      to_date: NEXT_MON,
+      half_day: false,
+      reason: 'Wedding',
+    });
+
+    cl = await balanceOf(p + 'CL');
+    // Nobody has decided it, so it is not taken — but it is not free either. A rep who could
+    // see their whole quota while four days sat with a manager could ask for them twice, and
+    // the second request was approved against a balance that had already gone.
+    expect(cl.taken, 'nothing has been approved').toBe(0);
+    expect(cl.pending, 'Sunday is a week off, so the spell is three days and not four').toBe(3);
+    expect(cl.left, 'what is waiting is held against the balance').toBe(9);
+
+    // Approving it moves the same three days from waiting to taken; the total does not move,
+    // because a decision is not a cost.
+    await ok(`reach/attendance/leave/${waiting.id}/decide`, 'POST', {
+      status: 'APPROVED',
+      reason: '',
+      version: 1,
+    });
+    cl = await balanceOf(p + 'CL');
+    expect(cl.taken).toBe(3);
+    expect(cl.pending).toBe(0);
+    expect(cl.left).toBe(9);
+
+    // And the register, asked about the same four dates, charges the same three.
+    const spell = await ok(`reach/attendance/register?from=${FRI}&to=${NEXT_MON}&rep=${rep}`);
+    expect(spell.totals.LEAVE).toBe(cl.taken);
+    expect(spell.rows.map((r: any) => r.status)).toEqual(['LEAVE', 'LEAVE', 'WEEK_OFF', 'LEAVE']);
 
     // A span wider than a year is refused rather than silently truncated.
     await rejected(

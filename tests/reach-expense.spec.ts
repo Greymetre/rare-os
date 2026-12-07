@@ -213,6 +213,18 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
         })
       ).id;
 
+    // A second category claimed at actuals. `cats` is keyed by basis, so this one is kept apart:
+    // it carries the cap scoped to the **month** while the phone bill above keeps the cap scoped
+    // to the claim, and neither can hide a mistake in the other.
+    const monthlyCategory = (
+      await ok('masters/expense_categories', 'POST', {
+        code: p + 'DATA',
+        name: 'Data card',
+        basis: 'ACTUAL',
+        receipt_above: '',
+      })
+    ).id;
+
     // ---------- The rule the module rests on ----------
     // A version cannot start today, nor any earlier day: it would already be governing claims.
     await rejected(
@@ -230,6 +242,9 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       await ok('reach/expense/policies', 'POST', {
         code: p + 'P1',
         name: 'Road policy',
+        // Deliberately not the 50% default, so that a version which inherits this share can be
+        // told apart from one that quietly fell back to the default.
+        da_half_share: 0.4,
         effective_from: new Date(Date.parse(today + 'T00:00:00Z') + 86400000)
           .toISOString()
           .slice(0, 10),
@@ -244,6 +259,13 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
         { category_id: cats.DAILY, key: 'OUTSTATION', rate: '600.00' },
         { category_id: cats.NIGHTLY, key: p + 'E1', rate: '2500.00', cap: '2500.00' },
         { category_id: cats.ACTUAL, key: '', cap: '500.00', period_cap: '500.00' },
+        // AS-R35's own rule: 500 a month, shared by both fortnights.
+        {
+          category_id: monthlyCategory,
+          key: '',
+          period_cap: '500.00',
+          period_cap_scope: 'MONTH',
+        },
       ],
     });
     // A rate row that sets neither a rate nor a limit says nothing at all.
@@ -254,11 +276,41 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       400,
       /has to set a rate, a limit/,
     );
+    // A period has to be one this module knows how to measure.
+    await rejected(
+      `reach/expense/policies/${policyId}/rates`,
+      'PUT',
+      {
+        rates: [{ category_id: cats.KM, key: 'BUS', period_cap: '100', period_cap_scope: 'YEAR' }],
+      },
+      400,
+      /over the claim or over the month/,
+    );
+    // And a scope with no limit under it is a setting somebody will later read as a rule.
+    await rejected(
+      `reach/expense/policies/${policyId}/rates`,
+      'PUT',
+      { rates: [{ category_id: cats.KM, key: 'BUS', rate: '2', period_cap_scope: 'MONTH' }] },
+      400,
+      /no limit for the period/,
+    );
     sql(`UPDATE expense_policies SET effective_from='2026-01-01' WHERE id='${policyId}'`);
 
     // Now it is in force, and the module refuses to let anybody touch it.
     const frozen = await ok(`reach/expense/policies/${policyId}`);
     expect(frozen.open).toBe(false);
+    // Numeric comes back from Postgres as a string. The engine multiplies this by a rate, so a
+    // string here would make a half day cost whatever JavaScript decided '0.4000' meant.
+    expect(frozen.da_half_share).toBe(0.4);
+    // A share is a fraction of a day. More than a whole one would pay more for half a day than
+    // for all of it.
+    await rejected(
+      'reach/expense/policies',
+      'POST',
+      { code: p + 'PX', name: 'Over', effective_from: '2027-09-01', da_half_share: 1.5 },
+      400,
+      /share between 0 and 1/,
+    );
     await rejected(
       `reach/expense/policies/${policyId}/rates`,
       'PUT',
@@ -285,7 +337,18 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       effective_from: '2027-06-01',
       copy_from: policyId,
     });
-    expect(nextPolicy.copied).toBe(7);
+    expect(nextPolicy.copied).toBe(8);
+    // The half-day share crosses over with the rates. A company copying last month to change one
+    // rate has not changed its mind about what half a day is worth, and a silent drop back to
+    // 50% would be exactly the kind of quiet wrong number this rule was added to remove.
+    expect((await ok(`reach/expense/policies/${nextPolicy.id}`)).da_half_share).toBe(0.4);
+    // A version that starts from nothing and says nothing gets the client's own rule, 50%.
+    const fresh = await ok('reach/expense/policies', 'POST', {
+      code: p + 'P5',
+      name: 'From scratch',
+      effective_from: '2027-08-01',
+    });
+    expect((await ok(`reach/expense/policies/${fresh.id}`)).da_half_share).toBe(0.5);
     // Two versions cannot begin on the same day: no date would have one answer.
     await rejected(
       'reach/expense/policies',
@@ -535,6 +598,19 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     expect(mine.priced.disallowed).toBe(4050);
 
     // ---------- The two desks ----------
+    // This claim allows 3,477, which is under the 5,000 a company is given to start with, so
+    // under the shipped default a manager's approval would be the end of it. The two-desk path
+    // is what this section is about, so the threshold is set to nought first — which is also
+    // the setting that says "both desks on everything, however small", and is therefore worth
+    // walking end to end rather than only asserting in a unit test.
+    const beforeDesks = (await ok('reach/expense/setup')).settings;
+    await ok('reach/expense/settings', 'PUT', {
+      expense_fortnightly: beforeDesks.expense_fortnightly,
+      expense_window_days: beforeDesks.expense_window_days,
+      expense_finance_above: 0,
+      version: beforeDesks.version,
+    });
+
     await okRep('reach/expense/my-claim/submit', 'POST', {
       claim_id: mine.claim.id,
       version: mine.claim.version,
@@ -613,6 +689,109 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
 
     const csvResponse = await call(`reach/expense/payout.csv?from=${period.from}&to=${period.to}`);
     expect(csvResponse.headers()['x-content-type-options']).toBe('nosniff');
+
+    // ---------- A small claim is finished by its manager ----------
+    // Finance is a second signature, and the handover asks for it on an amount rather than on
+    // every amount. Two desks on a 180-rupee auto fare is not control, it is a queue — and on a
+    // company whose finance desk has nobody in it, it is a dead end: the claim clears the
+    // manager and then waits for a person who does not exist. Proven here end to end, because
+    // the rule living in the engine is not the same as the route reading the setting.
+    const setup = (await ok('reach/expense/setup')).settings;
+    await ok('reach/expense/settings', 'PUT', {
+      expense_fortnightly: setup.expense_fortnightly,
+      // No deadline, so the period before this one can still be sent in whatever day of the
+      // month this runs on. On the 31st the previous fortnight closed 16 days ago, and the
+      // 15-day default would refuse it — the kind of date fragility this file has been bitten
+      // by before.
+      expense_window_days: 0,
+      expense_finance_above: 5000,
+      version: setup.version,
+    });
+
+    // The day before this period began: in the fortnight before, and certainly in the past.
+    const earlier = day(-1);
+    const small = await okRep('reach/expense/my-claim?date=' + earlier);
+    expect(small.period.to).toBe(earlier);
+    await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: cats.ACTUAL,
+      spend_date: earlier,
+      claimed_amount: 180,
+      note: 'Auto to the depot',
+    });
+
+    // ---------- Half a day's work earns half a day's allowance ----------
+    // AS-R33. The build paid the full daily allowance on a half day: the register knew the day
+    // was half — payroll has always counted it as 0.5 of a paid day — but this module only asked
+    // whether the rep was at work at all, and a day that is half present is not absent.
+    //
+    // Half-day leave is the shortest honest way to make the register say HALF_DAY: RCH-2 settles
+    // it from the leave itself, with no shift timing involved. The rep was at work for the other
+    // half of the day, so the day is neither a full allowance nor nothing.
+    sql(
+      `INSERT INTO leave_requests(id,tenant_id,rep_id,leave_type_id,from_date,to_date,half_day,
+                                  reason,status,decided_at)
+       VALUES('${randomUUID()}','${tenantId}','${repId}','${leaveType}','${earlier}','${earlier}',
+              true,'Half day for the bank','APPROVED',now())`,
+    );
+    const halfDay = await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: cats.DAILY,
+      spend_date: earlier,
+      claimed_amount: 250,
+      // No plan day here, so the town is the one the rep typed — and it is headquarters.
+      town: 'Rohtak',
+    });
+    // 40% of the headquarters rate of 250, which is this policy version's own share and not the
+    // 50% default: proof the number travelled from the version that governed the date.
+    expect(halfDay.allowed).toBe(100);
+    // And it says HALF_DAY, not NOT_AT_WORK. The two are different things and an approver
+    // reading the line has to be able to tell a half day from an absence.
+    expect(halfDay.reasons).toEqual(['HALF_DAY']);
+
+    const smallClaim = await okRep('reach/expense/my-claim?date=' + earlier);
+    expect(smallClaim.priced.allowed).toBe(280);
+    const halfLine = smallClaim.priced.lines.find((l: any) => l.category_id === cats.DAILY);
+    expect(halfLine.day_status).toBe('HALF_DAY');
+    // The rate shown is still the day's full rate, with the units saying why the money is not
+    // that. A halved rate would leave the rep arguing with a number the policy does not contain.
+    expect(halfLine.rate).toBe(250);
+    expect(halfLine.units).toBe(0.4);
+    expect(halfLine.allowed).toBe(100);
+    await okRep('reach/expense/my-claim/submit', 'POST', {
+      claim_id: smallClaim.claim.id,
+      version: smallClaim.claim.version,
+    });
+
+    const smallId = smallClaim.claim.id;
+    let settled = await ok(`reach/expense/claims/${smallId}`);
+    expect(settled.status).toBe('SUBMITTED');
+    const passed = await ok(`reach/expense/claims/${smallId}/decide`, 'POST', {
+      stage: 'MANAGER',
+      approve: true,
+      version: settled.version,
+    });
+    // The manager is told the claim is done, not that it has been handed on.
+    expect(passed.message).toMatch(/approved/i);
+    expect(passed.message).not.toMatch(/finance/i);
+
+    settled = await ok(`reach/expense/claims/${smallId}`);
+    expect(settled.status).toBe('APPROVED');
+    // Nobody signed for it at the finance desk, because nobody was asked to.
+    expect(settled.finance_by ?? null).toBe(null);
+    // And finance cannot now add a signature to a claim that is already finished.
+    await rejected(
+      `reach/expense/claims/${smallId}/decide`,
+      'POST',
+      { stage: 'FINANCE', approve: true, version: settled.version },
+      409,
+      /not waiting for a decision/,
+    );
+
+    // The threshold is read against what the policy allows, not what was asked for. A line that
+    // claims well over the limit but is capped under it is still a small claim. 280 is the auto
+    // fare plus the half day — the half-day share survives approval and is read again from the
+    // frozen version, which is the whole reason the amount can be calculated rather than stored.
+    expect(settled.priced.allowed).toBe(280);
+    expect(settled.priced.lines.find((l: any) => l.day_status === 'HALF_DAY').allowed).toBe(100);
     expect(csvResponse.headers()['content-disposition']).toMatch(/attachment/);
     const csv = await csvResponse.text();
     expect(csv.split('\r\n')[0].split(',')).toEqual(
@@ -620,6 +799,78 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     );
     expect(csv).toContain(p + 'R');
     expect(csv).toContain('3477');
+
+    // ---------- A monthly cap is one allowance, not one per fortnight ----------
+    // AS-R35: the phone is capped at 500 **a month**, shared across both fortnights. Claims run
+    // by fortnight and the cap was applied across one claim, so the same 500 was granted twice
+    // and the company paid 1,000. Neither claim looked wrong on its own, and no screen added the
+    // two together — which is why this is proved across two claims rather than inside one.
+    //
+    // A whole month in the past, so both of its fortnights are behind us whatever day the suite
+    // runs on. The 5th and the 20th fall either side of the fortnight line by definition.
+    //
+    // **Two** months back, not one, and that is not caution for its own sake. The small claim
+    // above sits on `day(-1)`, the day before this period began. On the first half of a month
+    // that day is the last day of the month before — so one month back would land this section's
+    // second fortnight on the claim that section already submitted and had approved, and adding
+    // a line to it would rightly be refused. It would have passed on the 16th and failed on the
+    // 7th, which is the date fragility this file has been bitten by twice already. Two months
+    // back cannot collide with anything here: no other date in this spec reaches further back
+    // than the day before the current period.
+    const monthStart = (iso: string) => Date.parse(iso.slice(0, 8) + '01T00:00:00Z');
+    const lastMonth = new Date(monthStart(period.from) - 86400000).toISOString().slice(0, 10);
+    const pastMonth = new Date(monthStart(lastMonth) - 86400000).toISOString().slice(0, 7);
+    const firstHalf = `${pastMonth}-05`;
+    const secondHalf = `${pastMonth}-20`;
+
+    // `my-claim` reports the period whether or not a claim exists yet — the claim itself is
+    // created by the first line, so `claim` is null until then. The line's own answer carries the
+    // claim it landed in, which is what the two fortnights are told apart by below.
+    const firstPeriod = await okRep('reach/expense/my-claim?date=' + firstHalf);
+    expect(firstPeriod.period.from).toBe(`${pastMonth}-01`);
+    expect(firstPeriod.claim).toBeNull();
+    const monthEarly = await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: monthlyCategory,
+      spend_date: firstHalf,
+      claimed_amount: 400,
+    });
+    expect(monthEarly.allowed).toBe(400);
+    expect(monthEarly.reasons).toEqual([]);
+
+    const secondPeriod = await okRep('reach/expense/my-claim?date=' + secondHalf);
+    expect(secondPeriod.period.from).toBe(`${pastMonth}-16`);
+    const monthLate = await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: monthlyCategory,
+      spend_date: secondHalf,
+      claimed_amount: 300,
+    });
+    // Genuinely two claims. Were these one claim the old per-claim rule would have caught the
+    // overspend by itself and the rest of this section would prove nothing.
+    expect(monthLate.claim.id).not.toBe(monthEarly.claim.id);
+    // 100 of the month's 500 is left, and the line says which period ran out.
+    expect(monthLate.allowed).toBe(100);
+    expect(monthLate.reasons).toEqual(['MONTH_CAPPED']);
+
+    // Reading the second fortnight does not change the first. Two claims writing the same number
+    // is how whichever one you opened last would win.
+    expect((await okRep('reach/expense/my-claim?date=' + firstHalf)).priced.allowed).toBe(400);
+
+    // And a cap scoped to the claim still means the claim. The phone bill is capped 500 a claim
+    // on this version, so each fortnight may have 400 of it and the month comes to 800 — which
+    // is exactly what every version saved before the scope existed promised, and a frozen
+    // version is not allowed to change its mind.
+    for (const [date, note] of [
+      [firstHalf, 'Phone, first half'],
+      [secondHalf, 'Phone, second half'],
+    ]) {
+      const phone = await okRep('reach/expense/my-claim/lines', 'POST', {
+        category_id: cats.ACTUAL,
+        spend_date: date,
+        claimed_amount: 400,
+        note,
+      });
+      expect(phone.allowed, `phone on ${date}`).toBe(400);
+    }
 
     // ---------- Boundaries ----------
     // A rep reads their own claims and nobody else's.

@@ -23,7 +23,15 @@ const VERDICT_LABEL: Record<string, string> = {
   LEAVE: 'Leave',
   HOLIDAY: 'Holiday',
   WEEK_OFF: 'Week off',
+  // Carried over from the register, where it means the company had not hired the rep yet. It
+  // was in the engine and in the stylesheet but not here, so such a day printed its own code in
+  // the pill and — worse — was left out of the month summary entirely, because that is built by
+  // filtering this list.
+  NOT_ON_ROSTER: 'Not on roster',
   NOT_PLANNED: 'Not planned',
+  // A day that has not finished. Named rather than hidden: a manager looking at the month ought
+  // to see that today and the days after it are still to come, not wonder where they went.
+  TO_COME: 'Not judged yet',
 };
 const VERDICT_ORDER = [
   'FOLLOWED',
@@ -34,7 +42,9 @@ const VERDICT_ORDER = [
   'LEAVE',
   'HOLIDAY',
   'WEEK_OFF',
+  'NOT_ON_ROSTER',
   'NOT_PLANNED',
+  'TO_COME',
 ];
 
 const PLAN_LABEL: Record<string, string> = {

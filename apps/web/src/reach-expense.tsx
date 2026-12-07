@@ -38,10 +38,12 @@ const PLACE_LABEL: Record<string, string> = {
 // The same sentences the engine gives, printed as they are.
 const REASON_LABEL: Record<string, string> = {
   NOT_AT_WORK: 'the register says the rep was not at work that day',
+  HALF_DAY: 'the register says the rep worked half a day, so the policy pays its half-day share',
   NO_RATE: 'the policy sets no rate for this',
   NO_POLICY: 'no policy version was in force on that date',
   CAPPED: 'the policy caps this',
   PERIOD_CAPPED: 'the policy caps this over the whole claim',
+  MONTH_CAPPED: 'the policy caps this over the whole month, and the month is already spent',
   RECEIPT_MISSING: 'a receipt is needed above the policy limit',
 };
 const BASIS_HELP: Record<string, string> = {
@@ -1078,6 +1080,7 @@ export function ExpenseSetup({
     call('reach/expense/settings', 'PUT', {
       expense_fortnightly: settings.expense_fortnightly === true,
       expense_window_days: Number(settings.expense_window_days),
+      expense_finance_above: Number(settings.expense_finance_above),
       version: settings.version,
     })
       .then((d) => reload(d.message))
@@ -1135,6 +1138,7 @@ export function ExpenseSetup({
                 <th>Code</th>
                 <th>Name</th>
                 <th>Starts</th>
+                <th className="num">Half day</th>
                 <th className="num">Rates</th>
                 <th>Standing</th>
                 <th className="actions">Open</th>
@@ -1146,6 +1150,7 @@ export function ExpenseSetup({
                   <td>{p.code}</td>
                   <td>{p.name}</td>
                   <td>{p.effective_from}</td>
+                  <td className="num">{Math.round(Number(p.da_half_share) * 10000) / 100}%</td>
                   <td className="num">{p.rates}</td>
                   <td>
                     {!p.active ? (
@@ -1218,6 +1223,22 @@ export function ExpenseSetup({
             <span className="field-error">{fieldErrors.expense_window_days}</span>
           )}
         </label>
+        <label>
+          Send a claim to finance above
+          <input
+            value={settings.expense_finance_above}
+            inputMode="decimal"
+            disabled={busy || !canEdit}
+            onChange={(e) => setSettings({ ...settings, expense_finance_above: e.target.value })}
+          />
+          <span className="hint">
+            At or under this amount a manager&rsquo;s approval is the end of the claim. Nought means
+            every claim goes to finance as well, however small.
+          </span>
+          {fieldErrors.expense_finance_above && (
+            <span className="field-error">{fieldErrors.expense_finance_above}</span>
+          )}
+        </label>
         {canEdit && (
           <button className="button primary" disabled={busy} onClick={saveSettings}>
             Save expense settings
@@ -1267,12 +1288,17 @@ function NewPolicyDialog({
   const tomorrow = new Date(Date.parse(todayIso + 'T00:00:00Z') + 86400000)
     .toISOString()
     .slice(0, 10);
+  const startFrom = policies.find((p: any) => !p.open && p.active) ?? null;
+  // Shown as a percentage because that is how the policy is written down; stored as a fraction
+  // of a day, which is what the amount is multiplied by.
+  const asPercent = (share: any) => String(Math.round(Number(share ?? 0.5) * 10000) / 100);
   const [form, setForm] = useState({
     code: '',
     name: '',
     effective_from: tomorrow,
     note: '',
-    copy_from: policies.find((p: any) => !p.open && p.active)?.id ?? '',
+    copy_from: startFrom?.id ?? '',
+    da_half_percent: asPercent(startFrom?.da_half_share),
   });
 
   function save() {
@@ -1285,6 +1311,10 @@ function NewPolicyDialog({
       effective_from: form.effective_from,
       note: form.note.trim(),
       copy_from: form.copy_from || null,
+      da_half_share:
+        form.da_half_percent.trim() === ''
+          ? null
+          : Number((Number(form.da_half_percent) / 100).toFixed(4)),
     })
       .then((d) => onSaved(d.message))
       .catch((e) => {
@@ -1339,7 +1369,17 @@ function NewPolicyDialog({
         <select
           value={form.copy_from}
           disabled={busy}
-          onChange={(e) => setForm({ ...form, copy_from: e.target.value })}
+          onChange={(e) =>
+            setForm({
+              ...form,
+              copy_from: e.target.value,
+              // The share comes across with the rates. A company copying last quarter to change
+              // one rate has not changed what it thinks a half day is worth.
+              da_half_percent: e.target.value
+                ? asPercent(policies.find((p: any) => p.id === e.target.value)?.da_half_share)
+                : form.da_half_percent,
+            })
+          }
         >
           <option value="">Nothing — type them all</option>
           {policies.map((p: any) => (
@@ -1349,6 +1389,24 @@ function NewPolicyDialog({
           ))}
         </select>
         <span className="hint">Changing one rate should not mean retyping a dozen.</span>
+      </label>
+      <label>
+        A half day earns
+        <input
+          className="qty"
+          inputMode="decimal"
+          value={form.da_half_percent}
+          disabled={busy}
+          onChange={(e) => setForm({ ...form, da_half_percent: e.target.value })}
+        />
+        <span className="hint">
+          Per cent of the daily allowance the work type earns. A half day is settled by attendance,
+          not claimed: the register reads HALF_DAY when the rep worked less than the shift&rsquo;s
+          half-day minutes. 0 pays nothing on a half day, 100 pays it in full.
+        </span>
+        {fieldErrors.da_half_share && (
+          <span className="field-error">{fieldErrors.da_half_share}</span>
+        )}
       </label>
       <label>
         Note
@@ -1399,6 +1457,7 @@ function PolicyDialog({
       rate: r.rate ?? '',
       cap: r.cap ?? '',
       period_cap: r.period_cap ?? '',
+      period_cap_scope: r.period_cap_scope ?? 'CLAIM',
     })),
   );
   const editable = policy.open && canEdit;
@@ -1414,6 +1473,7 @@ function PolicyDialog({
         rate: r.rate === '' ? null : Number(r.rate),
         cap: r.cap === '' ? null : Number(r.cap),
         period_cap: r.period_cap === '' ? null : Number(r.period_cap),
+        period_cap_scope: r.period_cap_scope || 'CLAIM',
       })),
     })
       .then((d) => onSaved(d.message))
@@ -1438,6 +1498,10 @@ function PolicyDialog({
           approved. Make a new version instead — it can start from these rates.
         </p>
       )}
+      <p className="hint">
+        A half day earns <strong>{Math.round(Number(policy.da_half_share) * 10000) / 100}%</strong>{' '}
+        of the daily allowance under this version. Attendance decides which days those are.
+      </p>
 
       <table>
         <thead>
@@ -1446,7 +1510,8 @@ function PolicyDialog({
             <th>Key</th>
             <th className="num">Rate</th>
             <th className="num">Limit per line</th>
-            <th className="num">Limit per claim</th>
+            <th className="num">Limit per period</th>
+            <th>Period is</th>
             {editable && <th className="actions">Actions</th>}
           </tr>
         </thead>
@@ -1500,6 +1565,24 @@ function PolicyDialog({
                     )}
                   </td>
                 ))}
+                <td>
+                  {editable ? (
+                    <select
+                      aria-label={`Period of rate ${index + 1}`}
+                      value={r.period_cap_scope}
+                      onChange={(e) => set(index, 'period_cap_scope', e.target.value)}
+                    >
+                      <option value="CLAIM">One claim</option>
+                      <option value="MONTH">The whole month</option>
+                    </select>
+                  ) : r.period_cap === '' ? (
+                    '—'
+                  ) : r.period_cap_scope === 'MONTH' ? (
+                    'The whole month'
+                  ) : (
+                    'One claim'
+                  )}
+                </td>
                 {editable && (
                   <td className="actions">
                     <button
@@ -1524,6 +1607,16 @@ function PolicyDialog({
           code for a night&rsquo;s lodging, and nothing at all for a category claimed at actuals.
         </p>
       )}
+      {editable && (
+        <p className="hint">
+          &ldquo;Limit per period&rdquo; is the most this category may come to across more than one
+          line, and &ldquo;Period is&rdquo; says across what. Claims run by fortnight, so{' '}
+          <strong>One claim</strong> gives this limit twice a month and{' '}
+          <strong>The whole month</strong> gives it once, shared by both fortnights. A phone bill
+          capped at 500 a month is <strong>The whole month</strong> — left on one claim the company
+          allows 500 twice and neither fortnight looks wrong on its own.
+        </p>
+      )}
 
       <div className="modal-actions">
         <button className="button" disabled={busy} onClick={onClose}>
@@ -1542,6 +1635,7 @@ function PolicyDialog({
                   rate: '',
                   cap: '',
                   period_cap: '',
+                  period_cap_scope: 'CLAIM',
                 },
               ])
             }

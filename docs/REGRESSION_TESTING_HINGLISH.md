@@ -39,7 +39,22 @@ Koi stage fail ho to command non-zero exit deti hai. Cleanup failure bhi failed 
 npm run verify:quick
 ```
 
-Ye format, types, unit tests, dependency vulnerability gate (`scripts/audit.mjs`) aur production build chalata hai. Docker/browser/DB checks ismein nahi hain; auth, API, permissions, schema, email, deployment ya substantial UI changes ke baad full regression bhi run karein.
+Ye format, types, **browser specs ka type gate** (`scripts/check-specs.mjs`), unit tests, dependency vulnerability gate (`scripts/audit.mjs`) aur production build chalata hai. Docker/browser/DB checks ismein nahi hain; auth, API, permissions, schema, email, deployment ya substantial UI changes ke baad full regression bhi run karein.
+
+### Browser specs ka type gate
+
+```bash
+npm run typecheck:specs
+```
+
+`npm run typecheck` **workspaces par** chalta hai, aur `tests/` kisi workspace me nahi hai — uska apna tsconfig nahi hai. Matlab pehle browser specs ko koi nahi padhta tha jab tak Playwright ka apna transform unhe na padhe, aur wo regression ke **beech** me hota hai: disposable stack ban kar khada hone ke baad. Ek spec me duplicate `const` ka matlab tha poora stack build plus ~20 minute, aur phir ek nanga `SyntaxError` bina file list ke.
+
+Ye gate wahi cheez seconds me pakad leta hai, `file:line` ke saath. Do baatein jaan-boojh kar:
+
+- **`strict` band hai.** Specs me `any` bharaa hai — response body JSON se padha jaata hai aur usi par assert hota hai, jo API test ki imaandaar shakal hai. Strict on karne se sau implicit-any shikayatein aatin jinhe koi nahi padhta, aur **jo gate koi nahi padhta wo gate na hone se bura hai**. Jo bachta hai wo phir bhi redeclaration, galat argument count, galat method ka naam aur chup-chaap gire hue argument pakad-ta hai
+- **Playwright nahi chalta.** `playwright.config.ts` disposable stack marker ke bina load hone se mana karta hai, aur wo guard rakhna zaroori hai — wahi spec ko asli data par chalne se rokta hai. To specs seedha TypeScript compiler se padhe jaate hain
+
+Isne lagte haath ek purani galti pakdi: `expect(x).toBe(12, 'message')` — `toBe` ek hi argument leta hai, to wo message chup-chaap gir jaata tha aur fail hone par kabhi dikhta hi nahi tha.
 
 ## Results kahan milenge
 
