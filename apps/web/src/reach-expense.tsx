@@ -1189,7 +1189,7 @@ export function ExpenseSetup({
         </p>
       </section>
 
-      <section className="panel">
+      <section className="panel company-form">
         <div className="panel-heading">
           <h2>Expense settings</h2>
         </div>

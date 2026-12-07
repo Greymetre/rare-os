@@ -1071,7 +1071,7 @@ export function TourSetup({
   );
 
   return (
-    <section className="panel">
+    <section className="panel company-form">
       <div className="panel-heading">
         <h2>Tour plan settings</h2>
       </div>

@@ -1082,7 +1082,7 @@ export function AttendanceSetup({
   );
 
   return (
-    <section className="panel">
+    <section className="panel company-form">
       <div className="panel-heading">
         <h2>Attendance settings</h2>
       </div>

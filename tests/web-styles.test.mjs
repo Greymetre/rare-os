@@ -86,6 +86,50 @@ test('every status a pill can be given has a colour of its own', () => {
   assert.deepEqual(missing, [], `these pills fall back to grey:\n  ${missing.join('\n  ')}`);
 });
 
+test('a settings panel lays its fields out as a form, instead of running them together', () => {
+  // The fault this catches is the same shape as the ones above — a rule that exists and is not
+  // asked for — and it was found on LIVE rather than here. `.company-form` is what stacks a
+  // label over its input and gives the panel its padding. Five settings panels were a plain
+  // `.panel`, so the question, the box, the help line and the Save button all flowed inline and
+  // wrapped into each other. Three fields made it obvious; two had hidden it for months.
+  //
+  // The exemption is a settings panel that is a *table* rather than a form — `Buffer settings`
+  // is one, and `.company-form input` is full width, which would wreck the input in its toolbar.
+  //
+  // The first version of this guard asked whether the panel held a `<label`, and it let
+  // `Tour plan settings` through: that screen builds its fields with a helper defined outside
+  // the panel, so there is no literal label inside it. Looking for a field is looking for the
+  // wrong thing. A settings screen is a form; the question is only whether it is a table instead.
+  const wrong = [];
+  for (const file of screens) {
+    const lines = readFileSync(join(SRC, file), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      const open = /^(\s*)<section className="([^"]*\bpanel\b[^"]*)"/.exec(line);
+      if (!open) return;
+      const indent = open[1].length;
+      const classes = open[2];
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++)
+        if (lines[j].startsWith(' '.repeat(indent) + '</section>')) {
+          end = j;
+          break;
+        }
+      const body = lines.slice(i, end).join('\n');
+      const heading = /<h2>([^<]*)<\/h2>/.exec(body.split('\n').slice(0, 6).join('\n'));
+      if (!heading || !heading[1].trim().toLowerCase().endsWith('settings')) return;
+      if (body.includes('<table')) return;
+      if (!classes.includes('company-form')) wrong.push(`${file}:${i + 1} — ${heading[1]}`);
+    });
+  }
+  assert.deepEqual(
+    wrong,
+    [],
+    'these settings panels are not a form, so label, input, hint and button run ' +
+      'together on one line:\n  ' +
+      wrong.join('\n  '),
+  );
+});
+
 test('the stylesheet declares nothing for the tile markup it used to miss', () => {
   // Named rather than left to the sweep above, because these three are what a reader of the
   // bug report will look for.

@@ -2564,7 +2564,7 @@ export function TradeSetup({
   if (!form) return <p role="status">Loading Customer 360 settings…</p>;
 
   return (
-    <section className="panel">
+    <section className="panel company-form">
       <div className="panel-heading">
         <h2>Customer 360 settings</h2>
       </div>

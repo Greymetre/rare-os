@@ -743,7 +743,7 @@ export function VisitSetup({
   if (!form) return <p role="status">Loading visit settings…</p>;
 
   return (
-    <section className="panel">
+    <section className="panel company-form">
       <div className="panel-heading">
         <h2>Visit settings</h2>
       </div>

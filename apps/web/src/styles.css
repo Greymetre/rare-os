@@ -1590,10 +1590,14 @@ p.panel-body {
   margin: 16px 0;
 }
 /* The help line under a field. It is a bare `<small>` inside the label in 26 places, so it
- * inherits the label's weight and comes out as bold as the question it is explaining. */
+ * inherits the label's weight and comes out as bold as the question it is explaining. The Reach
+ * settings screens write the same line as `<span className="hint">`, which is styled but not a
+ * block, so it used to run on after the input rather than sit beneath it. */
 .company-form label > small,
+.company-form label > .hint,
 .field > small,
-form label > small {
+form label > small,
+form label > .hint {
   display: block;
   margin-top: 6px;
   color: var(--muted);
