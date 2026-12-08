@@ -16,6 +16,10 @@ export const DAY_STATUSES = [
   // first because it outranks every other reading of the day — a date before a rep joined is
   // not a holiday they took, a week off they were owed, or an absence they have to explain.
   'NOT_ON_ROSTER',
+  // Called in on a holiday or a weekly off. Second because it outranks both of the days it
+  // displaces: the rep did not take the day off they were owed, so reading it as that day would
+  // lose the only evidence that the company owes them one back.
+  'WORKED_OFF_DAY',
   'HOLIDAY',
   'WEEK_OFF',
   'LEAVE',
@@ -49,6 +53,22 @@ export function workedMinutes(start, end) {
     to = minutesOfDay(end);
   if (from === null || to === null) return null;
   return to >= from ? to - from : 1440 - from + to;
+}
+
+// AR-ATT1: the minute of the day after which a rep who has not punched in is worth chasing.
+//
+// Measured from the shift *start* plus its grace, not from the shift end. The difference is the
+// whole purpose of the alert: on a 09:30 shift with 15 minutes of grace and an hour allowed, a
+// manager hears about it at 10:45 and can still save the day. Measured from the end — which is
+// what this build did, with a default of 120 minutes — the same alert arrives around 19:30, by
+// which time it is not a reminder but a report of something already lost.
+//
+// Returns null when the shift has no usable start, because a reminder nobody can time is worse
+// than none: it would otherwise fire against minute zero and chase everyone, every day.
+export function notStartedAfter(shift, afterMinutes) {
+  const startsAt = minutesOfDay(shift?.starts_at);
+  if (startsAt === null) return null;
+  return startsAt + Number(shift?.grace_minutes ?? 0) + Number(afterMinutes ?? 0);
 }
 
 // An ISO date as UTC milliseconds, or null. Read in UTC so the answer never depends on where
@@ -114,10 +134,36 @@ export function dayStatus({
       workedMinutes: punch ? workedMinutes(punch.start_time, punch.end_time) : null,
     };
 
+  const weekday = weekdayOf(date);
+  const weekOff = Boolean(weekday && offDays(shift).includes(weekday));
+
+  // A day off that was worked anyway. It is neither the day off it was meant to be nor an
+  // ordinary present day: the company owes a day back for it, and `leaveBalance` counts these
+  // to find out how many. Settled before the holiday and the week off because both of those
+  // describe a day nobody worked, which this is not.
+  //
+  // Only a *closed* punch earns it, which is the handover's rule: a comp-off is granted for the
+  // whole day however long was worked, so there is nothing to judge until somebody punches out,
+  // and a punch still open is better described by OPEN below. A work type that does not count as
+  // attendance earns nothing here for the same reason it credits nothing anywhere else.
+  if ((holiday || weekOff) && punch && punch.start_time && punch.counts_present !== false) {
+    // Still running. It has to say so rather than fall back to the day off it displaced,
+    // because the regularisation queue is built from exactly these days: read as a week off, a
+    // rep who punched in on Sunday and forgot to punch out could never get the day corrected,
+    // and so could never be given the comp-off they earned. `late` is null because a day off
+    // has no time anybody was due to arrive by.
+    if (!punch.end_time) return { ...base, status: 'OPEN', late: null };
+    return {
+      ...base,
+      status: 'WORKED_OFF_DAY',
+      holiday: holiday ? (holiday.name ?? '') : '',
+      workedMinutes: workedMinutes(punch.start_time, punch.end_time),
+    };
+  }
+
   if (holiday) return { ...base, status: 'HOLIDAY', holiday: holiday.name ?? '' };
 
-  const weekday = weekdayOf(date);
-  if (weekday && offDays(shift).includes(weekday)) return { ...base, status: 'WEEK_OFF' };
+  if (weekOff) return { ...base, status: 'WEEK_OFF' };
 
   if (leave && leave.status === 'APPROVED')
     return {
@@ -251,7 +297,10 @@ export function monthlyRegister({
   // and leave is worth a day only when its type is paid. Week-offs and holidays are worth nothing
   // here on purpose: whether a company pays for those is a payroll rule, not an attendance one.
   const credit = (row) => {
-    if (row.status === 'PRESENT' || row.status === 'LATE') return 1;
+    // A day off that was worked is a whole worked day. The comp-off it earns is a separate
+    // entitlement, spent later through the leave balance, not a second day of pay here.
+    if (row.status === 'PRESENT' || row.status === 'LATE' || row.status === 'WORKED_OFF_DAY')
+      return 1;
     const spell = row.leave ? leaveOn(leaves, row.date) : null;
     if (row.status === 'LEAVE') return spell && spell.paid !== false ? 1 : 0;
     if (row.status === 'HALF_DAY') return spell && spell.paid === false ? 0 : 0.5;

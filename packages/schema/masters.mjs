@@ -501,9 +501,50 @@ export const MASTER_KINDS = {
       },
       { name: 'carry_forward', label: 'Carries forward', type: 'bool', default: false },
       { name: 'requires_approval', label: 'Needs approval', type: 'bool', default: true },
+      // Where comp-offs land. A day worked on a holiday or a weekly off is added to this type's
+      // balance; the handover calls that type `CO`, but a company names its own, so this is a
+      // flag and not a code the build looks for. Only one type a company may carry it, which a
+      // partial unique index enforces — two would credit the same earned day twice.
+      {
+        name: 'earned_from_off_days',
+        label: 'Earns comp-offs',
+        type: 'bool',
+        default: false,
+      },
     ],
     key: (v) => v.code.toLowerCase(),
     title: (v) => `Leave type ${v.code}`,
+  },
+  // RCH-3: the list a planned day's objective is chosen from. The handover keeps fourteen and
+  // lets a company add or deactivate its own; a free-text box meant "order collection" and
+  // "Order Collection" were two objectives and no screen could count either.
+  tour_objectives: {
+    label: 'Day objectives',
+    singular: 'day objective',
+    module: 'Reach',
+    permission: 'reach.setup',
+    readPermission: 'reach.read',
+    deletePermission: 'reach.delete',
+    softDelete: true,
+    table: 'tour_objectives',
+    fields: [
+      code('Objective code'),
+      name,
+      // Where it is offered. A day at a desk is not offered "order collection", and a day on
+      // the round is not offered "office work".
+      { name: 'for_field', label: 'Offered on field days', type: 'bool', default: true },
+      { name: 'for_desk', label: 'Offered on desk days', type: 'bool', default: false },
+      {
+        name: 'sort_order',
+        label: 'Order on the list',
+        type: 'int',
+        min: 0,
+        max: 9999,
+        default: 0,
+      },
+    ],
+    key: (v) => v.code.toLowerCase(),
+    title: (v) => `Day objective ${v.code}`,
   },
   holidays: {
     label: 'Holidays',

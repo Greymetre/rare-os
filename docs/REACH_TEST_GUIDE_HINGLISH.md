@@ -330,7 +330,8 @@ likha aayega, chahe punch ho ya na ho.
 
 ### 6. Tarteeb — kya kisko harata hai
 
-`Not on roster` → `Holiday` → `Week off` → `Leave` → punch → `Absent` / `Not judged yet`
+`Not on roster` → **off-day par kaam (`Worked, comp-off`)** → `Holiday` → `Week off` → `Leave` →
+punch → `Absent` / `Not judged yet`
 
 Iski jaanch:
 
@@ -339,6 +340,30 @@ Iski jaanch:
 - Rep ke master me **Joined on** bhar do (maan lo 15 taareekh) → us se pehle ke din
   **`Not on roster`** dikhenge, `Absent` nahi. Jab tak Joined on khali hai, ye niyam band rehta
   hai. Yahi din plan vs actual me bhi `Not on roster` hoga — dono screen ek hi baat kahengi.
+
+### 6b. Holiday ya Sunday par kaam — comp-off
+
+Agar rep ko chhutti wale din bulaya gaya, to wo din na chhutti hai na aam present din: paisa bhi
+milega **aur** ek din wapas bhi milega.
+
+- Kisi **Sunday** (ya holiday) par rep ka **poora punch** banao — in **aur** out dono
+- Register me wo din **`Worked, comp-off`** dikhega, `Week off`/`Holiday` nahi
+- `paid_days` me wo **1** gina jayega (pehle 0 gina jata tha — kaam ka paisa hi nahi milta tha)
+- Payroll CSV me naya column **`worked_off_day`** hai; usi din ka `week_off`/`holiday` 0 ho jayega
+- **Punch out nahi kiya** to din `Not ended` (`OPEN`) rahega, `Week off` nahi — warna regularisation
+  queue use kabhi dekh hi nahi paati aur comp-off mil hi nahi sakta
+- Jis work type me "counts as attendance" band hai, usse comp-off **nahi** milta
+
+Balance kahan jata hai: `Reach → Field setup → Leave types` me **ek** type par **"Earns comp-offs"**
+tick kijiye (handover me uska code `CO` hai, par naam aapka apna). Doosre type par tick karenge to
+pehla apne aap hat jayega — ek company me ek hi type ye jhanda rakh sakta hai, warna ek hi kamaya
+hua din do jagah jud jata.
+
+Leave screen par us type ke saamne naya column **`Earned`** dikhega, aur `Left` = quota + earned −
+taken − waiting.
+
+> Dhyaan dijiye: handover ghante nahi ginta — chhutti wale din ka 10 minute ka punch bhi poora
+> comp-off kama leta hai. Humne handover ke hisaab se hi banaya hai. Client ko ye baat dikha dijiye.
 
 ### 6a. Aane wala din — `Absent` nahi
 
@@ -377,6 +402,13 @@ Do cheezein yahan dhyan se dekhein:
    maang leta tha. Approve karne par wahi din `Waiting` se `Taken` me chale jate hain aur
    **`Left` hilta nahi** — faisla lene se kharcha nahi badalta.
 
+3. **Jitna bacha hai usse zyada nahi maang sakte.** Jis type ka quota 0 hai aur jo comp-off bhi
+   nahi kamata (jaise "leave without pay"), us par ye rok nahi lagti — uska koi balance hi nahi
+   hai. Baaki sab par message batata hai kitne din maange aur kitne bache hain.
+4. **Jis range ka har din pehle se chhutti hai, wo leave ban hi nahi sakti.** Sirf Sunday ki
+   leave maang kar dekhiye — ruk jayegi. Pehle aisi request manager ke paas chali jati thi,
+   faisla leti thi aur balance kuch hilta hi nahi tha.
+
 `reach.leave` wale login se **Decide** dabao. Refuse karne par **reason zaroori hai**, approve
 karne par nahi. Approve hote hi register us din par `Leave` dikhane lagega aur balance ghat jayega.
 
@@ -397,9 +429,17 @@ Ek purana din chuno jahan punch chhut gaya tha, time daalo, wajah likho.
 
 `Reach → Attendance → Today`
 
-Upar tiles (kitne present, late, absent…), neeche har rep ki line. Jo rep shift khatam hone ke
-**"Chase after minutes"** baad bhi nahi dikha, uske saamne _no word yet_ aayega — yeh sirf
-**suggestion hai**, koi message apne aap nahi jaata.
+Upar tiles (kitne present, late, absent…), neeche har rep ki line. Jo rep **shift shuru hone**,
+uski **grace**, aur `Reach → Attendance settings` ki **"Chase after minutes"** ke baad bhi nahi
+dikha, uske saamne _no word yet_ aayega — yeh sirf **suggestion hai**, koi message apne aap nahi
+jaata.
+
+Ginti **shift shuru hone se** hoti hai, khatam hone se nahi (handover ka AR-ATT1). 09:30 ki
+shift, 15 minute grace aur 60 minute = reminder ~10:45 par, jab din bachaya ja sakta hai. Pehle
+ye shift **khatam** hone ke 120 minute baad tha — yani ~19:30, sab ghar ja chuke hote the.
+Isi wajah se setting ka column bhi naya naam rakhta hai aur purani value nahi uthayi gayi:
+har company 60 se dobara shuru karti hai. Overview ka "has not started" counter bhi yahi ginti
+karta hai — dono jagah ek hi niyam.
 
 Jo rep fence ke bahar se shuru kare uske start time ke aage `*` lagega. **Punch phir bhi hota
 hai** — fence se bahar hona mana nahi hai, bas nishaan lag jaata hai.
@@ -409,19 +449,21 @@ hai** — fence se bahar hona mana nahi hai, bas nishaan lag jaata hai.
 `Register → Payroll CSV`. Header:
 
 ```
-code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,paid_days
+code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,worked_off_day,paid_days
 ```
 
 **CSV ki ginti screen se bilkul milni chahiye** — dono ek hi engine se aate hain. Ek rep ka
 register khol kar tiles se mila lijiye.
 
-`paid_days` ka hisaab: Present aur Late = 1, Half day = 0.5, **paid** leave = 1, **unpaid**
-leave = 0, aur Absent / Not ended / Week off / Holiday / Not on roster = 0.
+`paid_days` ka hisaab: Present, Late aur **off-day par kaam** = 1, Half day = 0.5, **paid**
+leave = 1, **unpaid** leave = 0, aur Absent / Not ended / Week off / Holiday / Not on roster = 0.
 
-CSV me do column aur hain — **`not_on_roster`** aur **`to_come`**. Unke bina baaki ginti `days`
+CSV me teen column aur hain — **`not_on_roster`**, **`to_come`** aur **`worked_off_day`**. Unke bina baaki ginti `days`
 se mel nahi khati aur padhne wale ko farq ka andaza lagana padta hai. `to_come` tab bharta hai jab
 run aise span ka maanga jaye jo khatam hua hi nahi — jaise chalu mahina. Pehle wo din `absent`
 column me ginte the, aur payroll ki galti isi ek direction me kabhi nahi jaani chahiye.
+`worked_off_day` wale din ka `week_off`/`holiday` 0 ho jata hai, isliye `present..worked_off_day`
+ka jod hamesha `days` ke barabar aana chahiye — yahi sabse tez jaanch hai ki file sahi hai.
 
 Jaanch: `absent + present + late + half_day + leave + week_off + holiday + open + not_on_roster
 
@@ -507,8 +549,68 @@ Dekhne layak:
 - Har bhare hue din par round, uska town aur uske outlet ki ginti aa jaati hai
 - "From" column me `Beat calendar` likha dikhega
 
+Beat calendar ke alawa **teen din aur** apne aap lagte hain (handover ka AR-TP2) — ye naye hain:
+
+- **Mahine ka pehla kaam wala din** → `Review meeting`
+- **Aakhri Saturday jis par rep kaam karta hai** → `Office`
+- **Ek `Joint work` din** — mahine ke beech se aage ka pehla field din
+
+Jis din par ye lagte hain, us din ka beat hat jata hai — rep ek jagah hi ho sakta hai.
+
 Ab ek din ko **Change** karke haath se badlo (`From` me `Typed` ho jayega), phir dobara
 **Fill from the beat calendar** dabao — **aapka typed din waisa hi rehna chahiye.**
+
+### 3a. Din kis cheez ka hai (`For` column)
+
+Naya column hai. Har planned din ab chhe me se ek hota hai:
+
+| Type              | Round chalta hai? | Adherence me                                        |
+| ----------------- | ----------------- | --------------------------------------------------- |
+| `Field`           | haan              | round par jitne outlet gaye, us hisaab se           |
+| `Joint work`      | haan              | wahi, par kisi aur ke saath                         |
+| `Office`          | nahi              | **`Followed`**, jab tak Attendance `Absent` na kahe |
+| `Training`        | nahi              | wahi                                                |
+| `Review meeting`  | nahi              | wahi                                                |
+| `Leave (planned)` | nahi              | ginti me aata hi nahi                               |
+
+Yahi handover ka niyam hai. **Pehle ye teen desk-din `Not planned` padhte the aur adherence ke
+denominator se hi nikal jate the** — yani mahine ka aadha hissa training me bita to score bache
+hue aadhe par hi lagta tha.
+
+Jaanch ke liye:
+
+- Ek din ko `Training` banao, uspar beat bhi bhej do → **beat, town aur outlet apne aap sunya ho
+  jayenge**, kyunki desk-din round nahi chalta
+- `Joint work` chuno → **"Out with"** dikhega; wahan apne aap ko nahi chun sakte, aur jo rep
+  roster par nahi hai use bhi nahi
+- `Joint work` phir bhi **field day hi ginta hai** — warna jis din ki company minimum maangti hai,
+  wahi din rep ka field-day percent kha jata
+
+### 3b. Din ka **Purpose** — list se, type karke nahi
+
+Pehle Setup → **Day objectives** me do row daalo: ek `For a field day` wali (jaise _Order
+collection_) aur ek `For a desk day` wali (jaise _Monthly review meeting_). Demo company me ye
+chaudah row pehle se aa jati hain.
+
+- Plan screen par din kholo → **Purpose** dropdown me sirf wahi objectives dikhenge jo us din ke
+  type ke liye hain. `Training` din par _Order collection_ nahi dikhega, aur `Field` din par
+  _Monthly review meeting_ nahi
+- API se galat taraf bhejo (desk objective ko field din par) → **400** aata hai, screen pe chhipana
+  kaafi nahi mana gaya
+- Purpose chun kar save karo → din par uska **naam copy ho jata hai**. Ab Setup me us objective ka
+  naam badlo → **purana mahina waisa hi padha jata hai**, kyunki naam din par likha hua hai
+- Neeche ka free-text box (_Anything else about the day_) tabhi istemaal hota hai jab upar se koi
+  purpose nahi chuna
+
+### 3c. Outlet ki **Class** aur kitni baar jaana hai
+
+- Customer form me ab **Class** (A/B/C/D) hai. Khali chhodna bhi ek jawab hai — "graded nahi"
+- Setup → **Reach settings** me chaaron class ke liye mahine ke call: default **4 / 2 / 1 / 1**
+- Jis shop ko class mili hai, uski class chalti hai; jisko nahi mili, uske **outlet type** ka norm
+  chalta hai
+- Class ka norm **0** rakhna bhi jawab hai — tab wo shop norm se bilkul nahi bulaya jata, aur
+  type ke number par wapas **nahi** girta
+- Phone par bhi wahi number dikhna chahiye jo desk par hai — dono ek hi engine se nikalte hain
 
 ### 4. Jo jaanch mahina paas kiye bina submit nahi hota
 
@@ -635,14 +737,15 @@ galat hai.
 
 `Reach → Customer setup → Tour plan settings`
 
-| Setting                                 | Default | Matlab                                  |
-| --------------------------------------- | ------- | --------------------------------------- |
-| Plan due on day                         | 25      | Agle mahine ka plan is tareekh tak      |
-| Most outlets in a day                   | 12      | Isse zyada daalne par wahin mana        |
-| Field days as a percent of working days | 75      | Isse kam par mahina submit nahi hota    |
-| Followed at percent of the round        | 60      | Itne % round par gaye to din `Followed` |
+| Setting                                 | Default | Matlab                                                        |
+| --------------------------------------- | ------- | ------------------------------------------------------------- |
+| Plan due on day                         | 25      | Agle mahine ka plan is tareekh tak                            |
+| Most outlets in a day                   | 12      | Isse zyada daalne par wahin mana                              |
+| Field days as a percent of working days | 75      | Isse kam par mahina submit nahi hota                          |
+| Joint working days a month              | 1       | Isse kam par mahina submit nahi hota (AS-R24); 0 = check band |
+| Followed at percent of the round        | 60      | Itne % round par gaye to din `Followed`                       |
 
-Ye chaar number client ke abhi tak na-diye gaye jawab hain (milestone plan ke sawal 5, 6 aur 8).
+Ye paanch number client ke abhi tak na-diye gaye jawab hain (milestone plan ke sawal 5, 6 aur 8).
 Jawab aate hi screen se badal jayenge, koi deploy nahi chahiye.
 
 Zaroori jaanch: **yahan save karne ke baad `Reach settings` aur `Attendance settings` dono khol
@@ -1238,6 +1341,58 @@ Ulta bhi jaanch lo: `One claim` wali koi category lo, dono fortnight me —400 d
 400 milega**, mahine ka 800. Ye galat nahi hai, yahi `One claim` ka matlab hai. Sawaal ye hai ki
 policy me kya likha hai.
 
+### 5d. Ek din me kitne kilometre tak — AS-R31
+
+Policy version banate waqt BIKE wali row par **Units a day = 150** daalo (rupay nahi, kilometre —
+rate badle to number waisa hi sahi rehta hai).
+
+- Ek hi din par do travel lines daalo, **100 km** aur **80 km**
+- Pehli poori milti hai (350), doosri par sirf bacha hua 50 km milta hai (**175**) — aur line par
+  likha aata hai _"the policy caps this over one day"_
+- **Agle din se ginti phir se shuru** — ek din ka cap ek hi din ka hai
+- CAR ki apni limit hai, BIKE wali uspar nahi lagti
+- Rate ke bina sirf day cap nahi rakh sakte → **400**, kyunki tab uska matlab "aaj aur kuch nahi"
+  ke alawa kuch nahi banta
+
+### 5e. Flag — paisa katta nahi, dhyan maangta hai
+
+- Jis din Attendance kehti hai rep kaam par nahi tha, us din ka **travel ya kharch flag hota hai,
+  milta poora hai**. Petrol to sach me daala tha; dena hai ya nahi, ye aadmi tay karega
+- Ek hi category, ek hi din, ek hi amount do baar → **dono** copy par flag (approver ko jodi
+  dikhni chahiye, akeli line nahi)
+- Dono case me **allowed nahi badalta**. Screen par flag alag rang me, apni line par aata hai —
+  jo kata hai uski wajah alag likhi hoti hai
+- Setup me _Point out possible duplicates_ band kar do → flag gayab, amount wahi ka wahi
+
+### 5f. Kitna purana kharch chalega — AS-R37
+
+Setup me do alag number hain, aur ye wahi do hain jo handover maangta hai:
+
+| Setting                                       | Matlab                                            | Handover |
+| --------------------------------------------- | ------------------------------------------------- | -------- |
+| Days to send a claim in after the period ends | period band hone ke baad claim bhejne ki deadline | 5        |
+| How far back a claim may reach                | kharch kitna purana ho sakta hai                  | 30       |
+
+- Window se purani line → **zero**, aur line par _"older than the company allows"_. Reject nahi,
+  taaki rep ka apna record bana rahe
+- **Aane wali date** par bhi zero — aur ab ye har category par lagta hai, sirf DA par nahi
+- Window wapas badha do → **amount wapas aa jata hai**, kyunki kuch store hi nahi hota
+- Dono par **0** ka matlab "koi limit nahi"
+- Purani companies ka 15 waisa hi rehta hai; sirf **nayi** company ko 5 milta hai. Live rep ka
+  bhejne ka haq chup-chaap chhota karna theek nahi — number screen par hai, company badal le
+
+### 5g. Chhota saaf claim — koi sign nahi karta (AS-R38)
+
+Setup me _Approve a clean claim without asking anybody, up to_ = 300.
+
+- Saaf claim 300 ya usse kam → **bhejte hi APPROVED**, kisi desk par jata hi nahi
+- Claim kholo → `Approved automatically` likha milega aur **kisi ka naam nahi** — yahi uska record
+  hai, isliye baad me dhoondha ja sakta hai
+- **Jis claim par flag hai wo kabhi auto nahi hota**, chahe amount kitna bhi chhota ho. Flag hai hi
+  isliye ki koi dekhe
+- Receipt missing ho to bhi nahi
+- **0** ka matlab har claim par kisi na kisi ka sign
+
 ### 6. Milestone ka acceptance — cap, reject nahi
 
 STAY line daalo: 2 raatein, 6000 maango.
@@ -1302,11 +1457,14 @@ claim ko rep `Open it again to correct it` se kholta hai.
 
 `Reach → Customer setup → Expense policy` ke neeche:
 
-| Setting                       | Default   | Matlab                                                                                                                                                       |
-| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Claims cover                  | Fortnight | 1–15, phir baaki mahina                                                                                                                                      |
-| Days to send a claim in       | 15        | Period khatam hone ke baad kitne din. 0 = koi deadline nahi                                                                                                  |
-| Send a claim to finance above | 5,000     | Isse upar ki claim manager ke baad finance bhi dekhega. Is amount par ya isse neeche manager ka approve hi aakhri hai. **0 = har claim finance bhi dekhega** |
+| Setting                        | Default                         | Matlab                                                                                                                                                       |
+| ------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claims cover                   | Fortnight                       | 1–15, phir baaki mahina                                                                                                                                      |
+| Days to send a claim in        | 5 (nayi company), purani par 15 | Period khatam hone ke baad kitne din. 0 = koi deadline nahi                                                                                                  |
+| How far back a claim may reach | 30                              | Kharch kitna purana ho sakta hai. Isse purani line zero, par reject nahi. 0 = koi limit nahi                                                                 |
+| Send a claim to finance above  | 5,000                           | Isse upar ki claim manager ke baad finance bhi dekhega. Is amount par ya isse neeche manager ka approve hi aakhri hai. **0 = har claim finance bhi dekhega** |
+| Approve a clean claim up to    | 300                             | Itni ya isse chhoti **saaf** claim bhejte hi approve, kisi desk par nahi jati. Flag ya missing receipt ho to kabhi nahi. **0 = har claim par kisi ka sign**  |
+| Point out possible duplicates  | On                              | Ek hi din, ek hi category, ek hi amount do baar → dono par flag. Sirf flag — amount nahi badalta                                                             |
 
 **Ek chhoti claim ka poora raasta:** rep bhejta hai → manager pass karta hai → seedha
 `Approved`. Finance ki queue me aati hi nahi, aur baad me finance use chhoo bhi nahi sakta

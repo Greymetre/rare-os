@@ -7,6 +7,7 @@ import {
   leaveDays,
   minutesOfDay,
   monthlyRegister,
+  notStartedAfter,
   weekdayOf,
   workedMinutes,
 } from '../packages/engines/attendance.mjs';
@@ -80,15 +81,23 @@ test('a day is ranked by what is most certain: holiday, then week-off, then leav
   const holiday = { holiday_date: '2026-11-18', name: 'Founders Day' };
 
   // A holiday outranks approved leave, so a rep does not spend leave on a day nobody worked.
-  const onHoliday = dayStatus({
+  const onHoliday = dayStatus({ date: '2026-11-18', shift, holiday, leave });
+  assert.equal(onHoliday.status, 'HOLIDAY');
+  assert.equal(onHoliday.holiday, 'Founders Day');
+
+  // But a holiday somebody actually worked is not a holiday they took. This used to read
+  // HOLIDAY whatever the punch said, which is how a rep called in on Founders Day ended the
+  // month with nothing to show for it — not an hour of pay and not a day owed back.
+  const worked = dayStatus({
     date: '2026-11-18',
     punch: punch('09:00', '18:00'),
     shift,
     holiday,
     leave,
   });
-  assert.equal(onHoliday.status, 'HOLIDAY');
-  assert.equal(onHoliday.holiday, 'Founders Day');
+  assert.equal(worked.status, 'WORKED_OFF_DAY');
+  assert.equal(worked.holiday, 'Founders Day');
+  assert.equal(worked.workedMinutes, 540);
 
   // 2026-11-15 is a Sunday, and this shift does not run on Sundays.
   assert.equal(weekdayOf('2026-11-15'), 'SUN');
@@ -485,4 +494,86 @@ test('the attendance permissions exist and rest only on permissions that exist',
   // Deciding someone else's leave means reading the module and reaching the queue, which
   // lives among the attendance screens.
   assert.deepEqual(requiredPermissions['reach.leave'], ['reach.read', 'reach.attend']);
+});
+
+test('a day off that was worked is paid, counted and owed back', () => {
+  // 2026-11-15 and 2026-11-22 are Sundays, and this shift does not run on Sundays.
+  const sunday = (start, end) => ({ work_date: '2026-11-15', start_time: start, end_time: end });
+
+  const earned = dayStatus({ date: '2026-11-15', punch: sunday('10:00', '16:00'), shift });
+  assert.equal(earned.status, 'WORKED_OFF_DAY');
+  assert.equal(earned.workedMinutes, 360);
+
+  // Only a closed punch earns it. A comp-off is a whole day back however long was worked, so
+  // there is nothing to grant until somebody punches out — and a day still running is better
+  // described by the status that says exactly that.
+  assert.equal(
+    dayStatus({ date: '2026-11-15', punch: sunday('10:00', null), shift }).status,
+    'OPEN',
+  );
+
+  // A work type that does not count as attendance earns nothing, here as everywhere else.
+  assert.equal(
+    dayStatus({
+      date: '2026-11-15',
+      punch: { ...sunday('10:00', '16:00'), counts_present: false },
+      shift,
+    }).status,
+    'WEEK_OFF',
+  );
+
+  // An untouched Sunday is still a week off, which is the whole point of giving the worked one
+  // its own code rather than reading it as a present day.
+  assert.equal(dayStatus({ date: '2026-11-15', shift }).status, 'WEEK_OFF');
+
+  // And it is still not a working day, so a day before the rep joined outranks it.
+  assert.equal(
+    dayStatus({
+      date: '2026-11-15',
+      punch: sunday('10:00', '16:00'),
+      shift,
+      joinedOn: '2026-12-01',
+    }).status,
+    'NOT_ON_ROSTER',
+  );
+
+  // In a register: the Sunday is paid like any worked day, and the week-off count drops by one
+  // rather than the present count rising, so nobody can read it as an ordinary Monday.
+  const register = monthlyRegister({
+    from: '2026-11-15',
+    to: '2026-11-22',
+    shift,
+    punches: [sunday('10:00', '16:00')],
+    today: '2026-11-30',
+  });
+  assert.equal(register.totals.WORKED_OFF_DAY, 1);
+  assert.equal(register.totals.WEEK_OFF, 1);
+  assert.equal(register.totals.PRESENT, 0);
+  // This shift's only week off is Sunday, so Monday to Saturday with no punch are six
+  // absences, and the two Sundays are the worked one and the plain one. Eight days in all.
+  assert.equal(register.rows.length, 8);
+  assert.equal(register.totals.ABSENT, 6);
+  assert.equal(register.paidDays, 1);
+
+  // Last, the status exists in the list the screens and the pills are built from. A status the
+  // engine can return but the list does not hold is a day that prints its own code at a rep.
+  assert.ok(DAY_STATUSES.includes('WORKED_OFF_DAY'));
+});
+
+test('AR-ATT1 chases a rep while the day can still be saved, not after it is lost', () => {
+  // 09:30 start, 10 minutes of grace. An hour allowed puts the reminder at 10:40 — not at
+  // 20:00, which is what measuring from the 18:00 shift end and waiting 120 minutes gave.
+  assert.equal(notStartedAfter(shift, 60), 640);
+  assert.equal(notStartedAfter(shift, 60), minutesOfDay('10:40'));
+  assert.ok(notStartedAfter(shift, 60) < minutesOfDay(shift.ends_at));
+
+  // The grace is the shift's own, so a shift that forgives more is chased later.
+  assert.equal(notStartedAfter({ ...shift, grace_minutes: 30 }, 60), minutesOfDay('11:00'));
+  // And a company that waits longer is still counted from the start.
+  assert.equal(notStartedAfter(shift, 120), minutesOfDay('11:40'));
+
+  // A shift with no usable start cannot be timed, and a reminder nobody can time would fire
+  // against minute zero and chase every rep, every day.
+  assert.equal(notStartedAfter({ starts_at: null }, 60), null);
+  assert.equal(notStartedAfter(null, 60), null);
 });

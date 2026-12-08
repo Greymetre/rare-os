@@ -6,7 +6,7 @@
 // types into it, and what one company may see of another.
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { openScreen } from './helpers/nav';
 import { execFileSync } from 'node:child_process';
@@ -68,17 +68,7 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
     repContext: any,
     settingsBefore: any = null;
 
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
 
   await page.goto('/');
@@ -150,6 +140,22 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
       name: 'Casual leave',
       paid: true,
       annual_quota: '12',
+    });
+    // The company's own list of day purposes. It is split, and the split is what the API has
+    // to enforce: a round's purpose is not an office day's purpose.
+    await ok('masters/tour_objectives', 'POST', {
+      code: p + 'OBJF',
+      name: 'Order collection',
+      for_field: true,
+      for_desk: false,
+      sort_order: 10,
+    });
+    await ok('masters/tour_objectives', 'POST', {
+      code: p + 'OBJD',
+      name: 'Monthly review meeting',
+      for_field: false,
+      for_desk: true,
+      sort_order: 20,
     });
     await ok('masters/holidays', 'POST', {
       name: 'Tour plan day',
@@ -372,6 +378,23 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
     // The round taken over on the 16th is never planned for the Wednesdays before it.
     for (const day of view.days.filter((d: any) => d.beat === p + 'B2'))
       expect(day.work_date >= '2026-03-16').toBe(true);
+    // AR-TP2 lays out three days the beat calendar knows nothing about. Before this the month
+    // was beats or nothing, so a day at a desk was a day with no plan — and adherence dropped
+    // it out of the denominator instead of counting it as a day the rep did what was asked.
+    const typeOn = (date: string) =>
+      view.days.find((d: any) => d.work_date === date)?.day_type ?? 'MISSING';
+    // 2026-03-02 is the first working day of March: 1 March is a Sunday.
+    expect(typeOn('2026-03-02'), 'a review meeting on the first working day').toBe('MEETING');
+    // The last Saturday the rep works. The 28th, and the holiday on the 25th is a Wednesday.
+    expect(typeOn('2026-03-28'), 'office on the last Saturday').toBe('OFFICE');
+    // One joint day, from the middle of the month onwards: the 16th is the thirteenth working
+    // day and is a Monday this round runs on.
+    expect(view.days.filter((d: any) => d.day_type === 'JOINT')).toHaveLength(1);
+    expect(typeOn('2026-03-16')).toBe('JOINT');
+    // A desk day walks no round, so it carries no beat and promises no outlets.
+    const office = view.days.find((d: any) => d.work_date === '2026-03-28');
+    expect([office.beat, office.outlet_count]).toEqual(['', 0]);
+
     // A laid-out day carries the round's own town and size; the rep corrects, never types it in.
     const ninth = view.days.find((d: any) => d.work_date === VISIT_DAY);
     expect([ninth.beat, ninth.town, ninth.outlet_count, ninth.source]).toEqual([
@@ -440,8 +463,13 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
       version += 1;
     }
     view = await okRep(`reach/tour/plan?month=${MONTH}`);
-    expect(view.fieldDays).toBe(25);
-    expect(view.fieldPct).toBe(100);
+    // Twenty-five working days, two of which the fill gave to a desk: the review meeting and
+    // the office Saturday. They are days the month asked for, so they are not field days — but
+    // they are not missing days either, and the month still passes at 92%.
+    expect(view.fieldDays).toBe(23);
+    expect(view.fieldPct).toBe(92);
+    expect(view.jointDays).toBe(1);
+    expect(view.checks.find((c: any) => c.code === 'JOINT_DAYS').ok).toBe(true);
     expect(view.ready).toBe(true);
     const typedDay = view.days.find((d: any) => d.work_date === '2026-03-03');
     expect([typedDay.source, typedDay.objective]).toEqual(['MANUAL', 'Order and shelf check']);
@@ -455,6 +483,156 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
         (d: any) => d.work_date === '2026-03-03',
       ).source,
     ).toBe('MANUAL');
+
+    // ---------- A day that is not a field day ----------
+    // The handover gives a planned day a type, and two of its rules hang off it. Typed by hand
+    // here, because the fill's own three days are only proposals and a rep may set any day.
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    const partner = view.reps[0];
+    expect(partner, 'the screen is given somebody to work a joint day with').toBeTruthy();
+
+    // A desk day drops the round it used to hold. Sent with a beat on purpose: the day has just
+    // been declared an office day, and that is the answer — not a validation error at the rep.
+    await okRep(`reach/tour/plan/${planId}/day`, 'PUT', {
+      work_date: '2026-03-30',
+      day_type: 'TRAINING',
+      beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+      outlet_count: 10,
+      objective: 'Product training',
+      version: view.plan.version,
+    });
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    const training = view.days.find((d: any) => d.work_date === '2026-03-30');
+    expect([training.day_type, training.beat, training.town, training.outlet_count]).toEqual([
+      'TRAINING',
+      '',
+      '',
+      0,
+    ]);
+    expect(training.objective).toBe('Product training');
+
+    // A joint day is worked with somebody, and that somebody is a rep on the roster.
+    await rejectedRep(
+      `reach/tour/plan/${planId}/day`,
+      'PUT',
+      {
+        work_date: '2026-03-23',
+        day_type: 'JOINT',
+        beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+        joint_with: randomUUID(),
+        version: view.plan.version,
+      },
+      400,
+      /not found, or is not active/,
+    );
+    await okRep(`reach/tour/plan/${planId}/day`, 'PUT', {
+      work_date: '2026-03-23',
+      day_type: 'JOINT',
+      beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+      joint_with: partner.id,
+      version: view.plan.version,
+    });
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    const joint = view.days.find((d: any) => d.work_date === '2026-03-23');
+    expect(joint.day_type).toBe('JOINT');
+    expect(joint.joint_with_code).toBe(partner.code);
+    // A joint day still walks a round, so it is still a field day.
+    expect(joint.beat).toBe(p + 'B1');
+    expect(view.jointDays).toBe(2);
+    // Two days of the month are now at a desk and one went from field to joint: the share drops
+    // by the training day alone.
+    expect(view.fieldDays).toBe(22);
+
+    // ---------- The day's purpose is picked from the list, not typed ----------
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    const objectives = view.objectives ?? [];
+    const fieldObjective = objectives.find((o: any) => o.code === p + 'OBJF');
+    const deskObjective = objectives.find((o: any) => o.code === p + 'OBJD');
+    expect(
+      [fieldObjective, deskObjective].every(Boolean),
+      "the screen is given the company's day objectives",
+    ).toBe(true);
+    // A desk objective cannot be the purpose of a round, and the refusal names the field.
+    await rejectedRep(
+      `reach/tour/plan/${planId}/day`,
+      'PUT',
+      {
+        work_date: '2026-03-23',
+        day_type: 'JOINT',
+        beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+        joint_with: partner.id,
+        objective_id: deskObjective.id,
+        version: view.plan.version,
+      },
+      400,
+      /not an objective for a field day/,
+    );
+    // And the other way round: a round's purpose is not what an office day is for.
+    await rejectedRep(
+      `reach/tour/plan/${planId}/day`,
+      'PUT',
+      {
+        work_date: '2026-03-30',
+        day_type: 'TRAINING',
+        objective_id: fieldObjective.id,
+        version: view.plan.version,
+      },
+      400,
+      /not an objective for a day off the round/,
+    );
+    // Picked the right way round, the day keeps the row and the name it had when it was picked,
+    // so the plan still reads correctly after the list is edited.
+    await okRep(`reach/tour/plan/${planId}/day`, 'PUT', {
+      work_date: '2026-03-23',
+      day_type: 'JOINT',
+      beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+      joint_with: partner.id,
+      objective: 'typed by hand',
+      objective_id: fieldObjective.id,
+      version: view.plan.version,
+    });
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    const picked = view.days.find((d: any) => d.work_date === '2026-03-23');
+    expect([picked.objective_id, picked.objective]).toEqual([
+      fieldObjective.id,
+      'Order collection',
+    ]);
+    // An objective that is not on the list at all is refused, not stored and forgotten.
+    await rejectedRep(
+      `reach/tour/plan/${planId}/day`,
+      'PUT',
+      {
+        work_date: '2026-03-23',
+        day_type: 'JOINT',
+        beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+        joint_with: partner.id,
+        objective_id: randomUUID(),
+        version: view.plan.version,
+      },
+      400,
+      /day objective was not found/,
+    );
+
+    // A type the build does not know is refused rather than stored and forgotten.
+    await rejectedRep(
+      `reach/tour/plan/${planId}/day`,
+      'PUT',
+      { work_date: '2026-03-30', day_type: 'PICNIC', version: view.plan.version },
+      400,
+      /a day is one of/i,
+    );
+
+    // Put the month back to something that passes its own checks before it is submitted.
+    await okRep(`reach/tour/plan/${planId}/day`, 'PUT', {
+      work_date: '2026-03-30',
+      day_type: 'FIELD',
+      beat_id: view.beats.find((b: any) => b.code === p + 'B1').id,
+      objective: 'Order and shelf check',
+      version: view.plan.version,
+    });
+    view = await okRep(`reach/tour/plan?month=${MONTH}`);
+    expect(view.fieldDays).toBe(23);
+    expect(view.ready).toBe(true);
 
     // ---------- Submitting, and being sent back ----------
     view = await okRep(`reach/tour/plan?month=${MONTH}`);
@@ -735,6 +913,7 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
         plan_max_outlets: 1,
         plan_field_days_pct: 0,
         plan_followed_pct: 1,
+        plan_joint_days_min: 1,
         version: 0,
       },
       403,
@@ -765,6 +944,7 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
         plan_max_outlets: 12,
         plan_field_days_pct: 75,
         plan_followed_pct: 60,
+        plan_joint_days_min: 1,
         version: settingsBefore.version,
       },
       400,
@@ -778,6 +958,7 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
         plan_max_outlets: 12,
         plan_field_days_pct: 75,
         plan_followed_pct: 60,
+        plan_joint_days_min: 1,
         version: 9999,
       },
       409,
@@ -788,7 +969,10 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
     const board = await ok(`reach/tour/plans?month=${MONTH}`);
     expect(board.rows.find((r: any) => r.rep === p + 'R')).toMatchObject({
       status: 'APPROVED',
-      field_days: 25,
+      // 23, not 25: the month this spec builds now carries a training day and a review meeting,
+      // and a desk day walks no round. The board counts field days, so it has to agree with the
+      // plan screen's own `fieldDays` above — two numbers for one month is the bug this pins.
+      field_days: 23,
     });
     // The reps who owe a month and have not started one are the point of the screen.
     expect(board.missing.map((m: any) => m.rep)).toContain(p + 'Z');

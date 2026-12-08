@@ -664,6 +664,24 @@ header {
   padding: 5px 8px;
   white-space: nowrap;
 }
+/* A flag on a priced line: something for a person to look at, on a line where nothing was
+ * taken off. Deliberately not `.badge`, which labels a thing in a few words and is set to
+ * never wrap — a flag is a sentence, and in a badge it stretched the row off the screen. Not
+ * `.field-error` either: nobody has done anything wrong, and a red line beside a rep's travel
+ * claim says they have. Its own line, because it sits in the same cell as the sentences that
+ * did reduce the amount and the two must never read as one. */
+.line-flag {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-left: 3px solid #d08700;
+  border-radius: 4px;
+  background: #fff6e5;
+  color: #7a5000;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+}
 .check-row {
   display: flex;
   align-items: center;
@@ -1619,6 +1637,19 @@ form label > small.warning {
   padding: 12px;
   margin-top: 8px;
 }
+/* A dropdown on one of these forms is a field like any other and has to read like one. The
+ * browser gives a <select> its own smaller font and no focus ring, so beside a text box it
+ * looked like a different kind of control and could not be seen by keyboard. `input` picks
+ * both up from the base rules; `select` is not in them, and widening those would resize every
+ * dropdown in the app, so it is given them here where the form is. */
+.company-form select {
+  font: inherit;
+  color: inherit;
+}
+.company-form select:focus-visible {
+  outline: 3px solid #5b79b8;
+  outline-offset: 3px;
+}
 
 .table-footer input,
 .company-hub input {
@@ -1948,6 +1979,13 @@ form label > small.warning {
 .status-pill.plan-draft {
   background: #f1f4f8;
   color: #5b6577;
+}
+/* A holiday or weekly off that was worked. Green like a present day, because that is what it
+ * was, but its own shade: the day is both paid and owed back, and it must not disappear into
+ * the ordinary present days when a manager scans a month. */
+.status-pill.attendance-worked_off_day {
+  background: #e7f3ec;
+  color: #2f6b45;
 }
 /* A day before the rep was hired. Fainter than the rest on purpose: it is not a verdict on
  * anybody's month, and it should not read like one sitting next to an absence. */

@@ -14,6 +14,18 @@ import { Modal } from './modal';
 
 // The wording and colour a verdict carries wherever it is shown, so the plan, the board and the
 // adherence screen cannot describe the same day differently.
+// What a planned day is for. The words are the handover's own, so the screen, the plan check
+// and the adherence board all call the same day the same thing.
+const DAY_TYPE_LABEL: Record<string, string> = {
+  FIELD: 'Field',
+  JOINT: 'Joint work',
+  OFFICE: 'Office',
+  TRAINING: 'Training',
+  MEETING: 'Review meeting',
+  LEAVE: 'Leave (planned)',
+};
+const WALKS_A_ROUND = ['FIELD', 'JOINT'];
+
 const VERDICT_LABEL: Record<string, string> = {
   FOLLOWED: 'Followed',
   PARTIAL: 'Partial',
@@ -163,7 +175,9 @@ export function MyPlan({
   const editable = plan && ['DRAFT', 'SENT_BACK'].includes(plan.status) && data.mine;
   const byRequest = plan && plan.status === 'APPROVED' && data.mine;
   const days: any[] = data.days ?? [];
-  const fieldDays = days.filter((d) => d.beat_id);
+  // A field day is one that walks a round, which is a question about its type: an office day
+  // with a beat left on it from before is not a field day, and a joint day without one still is.
+  const fieldDays = days.filter((d) => WALKS_A_ROUND.includes(d.day_type ?? 'FIELD') && d.beat_id);
 
   return (
     <section className="panel">
@@ -291,7 +305,15 @@ export function MyPlan({
               <button
                 className="button"
                 disabled={busy}
-                onClick={() => setEditing({ work_date: `${month}-01`, beat_id: '', objective: '' })}
+                onClick={() =>
+                  setEditing({
+                    work_date: `${month}-01`,
+                    beat_id: '',
+                    objective: '',
+                    objective_id: '',
+                    day_type: 'FIELD',
+                  })
+                }
               >
                 Add or change a day
               </button>
@@ -309,6 +331,7 @@ export function MyPlan({
                 <tr>
                   <th>Date</th>
                   <th>Day</th>
+                  <th>For</th>
                   <th>Round</th>
                   <th>Town</th>
                   <th>Outlets</th>
@@ -322,7 +345,13 @@ export function MyPlan({
                   <tr key={d.work_date} data-beat={d.beat || ''}>
                     <td>{d.work_date}</td>
                     <td>{dayName(d.work_date)}</td>
-                    <td>{d.beat || <span className="hint">not a field day</span>}</td>
+                    <td>
+                      {DAY_TYPE_LABEL[d.day_type ?? 'FIELD'] ?? d.day_type}
+                      {d.joint_with_code ? (
+                        <span className="hint"> with {d.joint_with_code}</span>
+                      ) : null}
+                    </td>
+                    <td>{d.beat || <span className="hint">no round</span>}</td>
                     <td>{d.town}</td>
                     <td>{d.outlet_count}</td>
                     <td>{d.objective}</td>
@@ -334,8 +363,17 @@ export function MyPlan({
                           disabled={busy}
                           onClick={() =>
                             editable
-                              ? setEditing({ ...d, beat_id: d.beat_id ?? '' })
-                              : setAsking({ ...d, beat_id: d.beat_id ?? '', reason: '' })
+                              ? setEditing({
+                                  ...d,
+                                  beat_id: d.beat_id ?? '',
+                                  objective_id: d.objective_id ?? '',
+                                })
+                              : setAsking({
+                                  ...d,
+                                  beat_id: d.beat_id ?? '',
+                                  objective_id: d.objective_id ?? '',
+                                  reason: '',
+                                })
                           }
                         >
                           {editable ? 'Change' : 'Ask to change'}
@@ -362,24 +400,69 @@ export function MyPlan({
             />
           </label>
           <label>
-            Round
+            What the day is for
             <select
-              value={editing.beat_id}
-              onChange={(e) => setEditing({ ...editing, beat_id: e.target.value })}
+              value={editing.day_type ?? 'FIELD'}
+              onChange={(e) =>
+                setEditing({
+                  ...editing,
+                  day_type: e.target.value,
+                  // A day that walks no round carries no round, and a day worked alone has
+                  // nobody to work it with. Clearing these here means the rep sees the day
+                  // become what they just said it was, instead of a stale beat going up with it.
+                  beat_id: WALKS_A_ROUND.includes(e.target.value) ? editing.beat_id : '',
+                  joint_with: e.target.value === 'JOINT' ? editing.joint_with : '',
+                })
+              }
             >
-              <option value="">Not a field day</option>
-              {data.beats.map((b: any) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} · {b.town || b.name} · {b.outlet_count} outlets
+              {Object.entries(DAY_TYPE_LABEL).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
             <span className="hint">
-              The town comes from the round, so a plan cannot name a town the round does not pass
-              through.
+              Office, training and review-meeting days are days the month asked for, so they count
+              as followed unless attendance says the rep was absent.
             </span>
           </label>
-          {editing.beat_id && (
+          {(editing.day_type ?? 'FIELD') === 'JOINT' && (
+            <label>
+              Out with
+              <select
+                value={editing.joint_with ?? ''}
+                onChange={(e) => setEditing({ ...editing, joint_with: e.target.value })}
+              >
+                <option value="">Not said yet</option>
+                {(data.reps ?? []).map((r: any) => (
+                  <option key={r.id} value={r.id}>
+                    {r.code} · {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {WALKS_A_ROUND.includes(editing.day_type ?? 'FIELD') && (
+            <label>
+              Round
+              <select
+                value={editing.beat_id}
+                onChange={(e) => setEditing({ ...editing, beat_id: e.target.value })}
+              >
+                <option value="">No round chosen</option>
+                {data.beats.map((b: any) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} · {b.town || b.name} · {b.outlet_count} outlets
+                  </option>
+                ))}
+              </select>
+              <span className="hint">
+                The town comes from the round, so a plan cannot name a town the round does not pass
+                through.
+              </span>
+            </label>
+          )}
+          {editing.beat_id && WALKS_A_ROUND.includes(editing.day_type ?? 'FIELD') && (
             <label>
               Outlets
               <input
@@ -393,12 +476,35 @@ export function MyPlan({
             </label>
           )}
           <label>
-            Objective
+            Purpose
+            <select
+              value={editing.objective_id ?? ''}
+              onChange={(e) => setEditing({ ...editing, objective_id: e.target.value })}
+            >
+              <option value="">Not said yet</option>
+              {(data.objectives ?? [])
+                .filter((o: any) =>
+                  WALKS_A_ROUND.includes(editing.day_type ?? 'FIELD') ? o.for_field : o.for_desk,
+                )
+                .map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+            </select>
+            <span className="hint">
+              Picked from the company's list, so a month can be reported on by purpose. The list is
+              split: a round's purpose is not an office day's purpose.
+            </span>
+          </label>
+          <label>
+            Anything else about the day
             <input
               value={editing.objective ?? ''}
               maxLength={200}
               onChange={(e) => setEditing({ ...editing, objective: e.target.value })}
             />
+            <span className="hint">Only used when no purpose above is picked.</span>
           </label>
           <div className="toolbar">
             <button
@@ -408,12 +514,15 @@ export function MyPlan({
                 act(
                   call(`reach/tour/plan/${plan.id}/day`, 'PUT', {
                     work_date: editing.work_date,
+                    day_type: editing.day_type ?? 'FIELD',
+                    joint_with: editing.joint_with || null,
                     beat_id: editing.beat_id || null,
                     outlet_count:
                       editing.beat_id && String(editing.outlet_count ?? '') !== ''
                         ? Number(editing.outlet_count)
                         : undefined,
                     objective: editing.objective ?? '',
+                    objective_id: editing.objective_id || null,
                     version: plan.version,
                   }),
                 )
@@ -435,26 +544,92 @@ export function MyPlan({
             kept on the request.
           </p>
           <label>
-            Round
+            For
             <select
-              value={asking.beat_id}
-              onChange={(e) => setAsking({ ...asking, beat_id: e.target.value })}
+              value={asking.day_type ?? 'FIELD'}
+              onChange={(e) =>
+                setAsking({
+                  ...asking,
+                  day_type: e.target.value,
+                  beat_id: WALKS_A_ROUND.includes(e.target.value) ? asking.beat_id : '',
+                  joint_with: e.target.value === 'JOINT' ? asking.joint_with : '',
+                  objective_id: '',
+                })
+              }
             >
-              <option value="">Not a field day</option>
-              {data.beats.map((b: any) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} · {b.town || b.name} · {b.outlet_count} outlets
+              {Object.entries(DAY_TYPE_LABEL).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
+            <span className="hint">
+              The commonest reason a day moves is that it stops being a field day — called into the
+              office, or to a review. Say so here, or approving the change puts a field day back.
+            </span>
+          </label>
+          {(asking.day_type ?? 'FIELD') === 'JOINT' && (
+            <label>
+              Out with
+              <select
+                value={asking.joint_with ?? ''}
+                onChange={(e) => setAsking({ ...asking, joint_with: e.target.value })}
+              >
+                <option value="">Not said yet</option>
+                {(data.reps ?? []).map((r: any) => (
+                  <option key={r.id} value={r.id}>
+                    {r.code} · {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {WALKS_A_ROUND.includes(asking.day_type ?? 'FIELD') && (
+            <label>
+              Round
+              <select
+                value={asking.beat_id}
+                onChange={(e) => setAsking({ ...asking, beat_id: e.target.value })}
+              >
+                <option value="">No round chosen</option>
+                {data.beats.map((b: any) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} · {b.town || b.name} · {b.outlet_count} outlets
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label>
+            Purpose
+            <select
+              value={asking.objective_id ?? ''}
+              onChange={(e) => setAsking({ ...asking, objective_id: e.target.value })}
+            >
+              <option value="">Not said yet</option>
+              {(data.objectives ?? [])
+                .filter((o: any) =>
+                  WALKS_A_ROUND.includes(asking.day_type ?? 'FIELD') ? o.for_field : o.for_desk,
+                )
+                .map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+            </select>
+            <span className="hint">
+              Picked from the company's list, so a month can be reported on by purpose. The list is
+              split: a round's purpose is not an office day's purpose.
+            </span>
           </label>
           <label>
-            Objective
+            Anything else about the day
             <input
               value={asking.objective ?? ''}
               maxLength={200}
               onChange={(e) => setAsking({ ...asking, objective: e.target.value })}
             />
+            <span className="hint">Only used when no purpose above is picked.</span>
           </label>
           <label>
             Why
@@ -473,8 +648,11 @@ export function MyPlan({
                 act(
                   call(`reach/tour/plan/${plan.id}/change`, 'POST', {
                     work_date: asking.work_date,
+                    day_type: asking.day_type ?? 'FIELD',
+                    joint_with: asking.joint_with || null,
                     beat_id: asking.beat_id || null,
                     objective: asking.objective ?? '',
+                    objective_id: asking.objective_id || null,
                     reason: asking.reason,
                   }),
                 )
@@ -1041,6 +1219,7 @@ export function TourSetup({
       plan_max_outlets: Number(form.plan_max_outlets),
       plan_field_days_pct: Number(form.plan_field_days_pct),
       plan_followed_pct: Number(form.plan_followed_pct),
+      plan_joint_days_min: Number(form.plan_joint_days_min),
       version: form.version,
     })
       .then((d) => {
@@ -1096,6 +1275,11 @@ export function TourSetup({
         'plan_field_days_pct',
         'Field days as a percent of working days',
         'A month below this cannot be submitted. Holidays and the rep’s week-off are not counted as working days.',
+      )}
+      {number(
+        'plan_joint_days_min',
+        'Joint working days a month',
+        'The least number of days a month that must be planned out with somebody else. Zero turns the check off for a company that does not work jointly.',
       )}
       {number(
         'plan_followed_pct',

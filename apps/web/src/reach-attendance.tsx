@@ -20,6 +20,9 @@ const STATUS_LABEL: Record<string, string> = {
   HOLIDAY: 'Holiday',
   OPEN: 'Not ended',
   NOT_ON_ROSTER: 'Not on roster',
+  // A holiday or a weekly off the rep worked anyway. Named for what it earns, because that is
+  // the only reason the day is shown apart from the others.
+  WORKED_OFF_DAY: 'Worked, comp-off',
   // A date that has not arrived. The same words plan versus actual uses for a day it cannot
   // judge yet, because one code must not read as two different things on two screens. Asking
   // for a month that is still going is the ordinary case — the phone's "My month" does it every
@@ -35,6 +38,7 @@ const STATUS_ORDER = [
   'ABSENT',
   'WEEK_OFF',
   'HOLIDAY',
+  'WORKED_OFF_DAY',
   'NOT_ON_ROSTER',
   'TO_COME',
 ];
@@ -612,6 +616,10 @@ export function LeaveScreen({
             <tr>
               <th>Leave type</th>
               <th className="num">Days a year</th>
+              {/* Comp-offs earned by working a holiday or a weekly off. Its own column rather
+                  than folded into the quota, because a rep who is told "15" and remembers "12"
+                  deserves to see where the other three came from. */}
+              <th className="num">Earned</th>
               <th className="num">Taken</th>
               <th className="num">Waiting</th>
               <th className="num">Left</th>
@@ -624,6 +632,7 @@ export function LeaveScreen({
                   {b.name} {b.paid ? '' : '(unpaid)'}
                 </td>
                 <td className="num">{b.annual_quota}</td>
+                <td className="num">{b.earned}</td>
                 <td className="num">{b.taken}</td>
                 <td className="num">{b.pending}</td>
                 <td className="num">{b.left}</td>
@@ -1049,7 +1058,7 @@ export function AttendanceSetup({
     setFieldErrors({});
     call('reach/attendance/settings', 'PUT', {
       attendance_fence_m: Number(form.attendance_fence_m),
-      absent_after_minutes: Number(form.absent_after_minutes),
+      not_started_after_minutes: Number(form.not_started_after_minutes),
       selfie_required: !!form.selfie_required,
       timezone: String(form.timezone ?? '').trim(),
       version: form.version,
@@ -1099,9 +1108,9 @@ export function AttendanceSetup({
         'A day started further than this from the territory is marked as outside the usual area. It is never refused on that ground alone.',
       )}
       {number(
-        'absent_after_minutes',
+        'not_started_after_minutes',
         'Chase after minutes',
-        'How long after a shift ends before a rep who never punched is proposed for a reminder.',
+        'How long past the shift start, and the shift\u2019s own grace, before a rep who has not punched in is proposed for a reminder. Counted from the start so the reminder arrives while the day can still be saved.',
       )}
       <label>
         <input

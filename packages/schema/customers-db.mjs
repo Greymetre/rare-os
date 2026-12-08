@@ -20,7 +20,7 @@ export const SETTING_DEFAULTS = {
   kyc_reminder_days: 7,
   // RCH-2. Attendance shares this row so a company has one Setup screen, not two.
   attendance_fence_m: 200,
-  absent_after_minutes: 120,
+  not_started_after_minutes: 60,
   selfie_required: true,
   timezone: 'Asia/Kolkata',
   // RCH-3. The numbers the tour plan is judged by: when a month is due, how big a day may be,
@@ -29,6 +29,14 @@ export const SETTING_DEFAULTS = {
   plan_max_outlets: 12,
   plan_field_days_pct: 75,
   plan_followed_pct: 60,
+  // AS-R24. Zero means a company that does not work jointly at all.
+  plan_joint_days_min: 1,
+  // AS-R26..R29: how many calls a month an outlet of each grade is owed. A distributor's two
+  // is not here — that is a customer *type*, and the type carries its own norm.
+  visit_norm_class_a: 4,
+  visit_norm_class_b: 2,
+  visit_norm_class_c: 1,
+  visit_norm_class_d: 1,
   // RCH-4. How long a repeated check-in still counts as the same visit, for a field connection
   // that drops and retries.
   visit_dedupe_minutes: 10,
@@ -44,6 +52,15 @@ export const SETTING_DEFAULTS = {
   // Above what approved total a claim needs finance as well as a manager. Zero means every
   // claim does, however small — which is what this build did before the threshold existed.
   expense_finance_above: 5000,
+  // AS-R38. At or under this allowed total a clean claim is approved on submit and needs no
+  // signature at all. Zero means every claim is signed by somebody, however small.
+  expense_auto_approve_upto: 300,
+  // AS-R37's other number, and a different question from the one above it: how far back a
+  // claim may reach. A line older than this earns nothing and says why. Zero means no limit.
+  expense_line_age_days: 30,
+  // AR-EXP2. Whether the same spend twice on one day is pointed out to the approver. It only
+  // ever raises a flag; no amount moves either way.
+  expense_duplicate_check: true,
 };
 
 export async function reachSettings(db) {
@@ -137,7 +154,7 @@ const SELECT_CUSTOMER = `SELECT x.id,x.code,x.name,t.code AS type,t.name AS type
     x.status,b.code AS beat,x.beat_id,ter.code AS territory,x.territory_id,
     f.code AS buys_from,x.buys_from_id,r.code AS rep,r.name AS rep_name,x.rep_id,
     sc.code AS sales_customer,x.sales_customer_id,
-    x.town,x.phone,x.attrs,x.latitude,x.longitude,x.geo_source,x.geo_accuracy_m,x.geo_verified,
+    x.town,x.outlet_class,x.phone,x.attrs,x.latitude,x.longitude,x.geo_source,x.geo_accuracy_m,x.geo_verified,
     x.geo_tagged_at,x.decision_reason,x.version,x.updated_at,
     o.sequence AS beat_sequence
   FROM trade_customers x
@@ -236,6 +253,7 @@ const WRITE_COLUMNS = [
   'sales_customer_id',
   'town',
   'phone',
+  'outlet_class',
   'attrs',
 ];
 
@@ -267,6 +285,7 @@ const EDIT_COLUMNS = [
   'sales_customer_id',
   'town',
   'phone',
+  'outlet_class',
   'attrs',
 ];
 

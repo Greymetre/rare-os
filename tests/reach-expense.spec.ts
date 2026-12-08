@@ -9,7 +9,7 @@
 // another.
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { openScreen } from './helpers/nav';
 import { execFileSync } from 'node:child_process';
@@ -60,17 +60,7 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     financeContext: any,
     settingsBefore: any = null;
 
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
 
   await page.goto('/');
@@ -252,7 +242,9 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     ).id;
     await ok(`reach/expense/policies/${policyId}/rates`, 'PUT', {
       rates: [
-        { category_id: cats.KM, key: 'BIKE', rate: '3.5000' },
+        // AS-R31: 150 km a day, counted in kilometres and not in money so the number stays
+        // true when the rate beside it moves.
+        { category_id: cats.KM, key: 'BIKE', rate: '3.5000', day_units_cap: '150' },
         { category_id: cats.KM, key: 'CAR', rate: '9.0000' },
         { category_id: cats.DAILY, key: 'HQ', rate: '250.00' },
         { category_id: cats.DAILY, key: 'EX_HQ', rate: '400.00' },
@@ -275,6 +267,15 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       { rates: [{ category_id: cats.KM, key: 'BUS' }] },
       400,
       /has to set a rate, a limit/,
+    );
+    // A daily limit with no rate to pay it at can only ever mean "nothing more today", which
+    // is not a thing anybody means to type.
+    await rejected(
+      `reach/expense/policies/${policyId}/rates`,
+      'PUT',
+      { rates: [{ category_id: cats.KM, key: 'BUS', day_units_cap: '50' }] },
+      400,
+      /sets no rate to pay them at/,
     );
     // A period has to be one this module knows how to measure.
     await rejected(
@@ -478,6 +479,10 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     // ---------- The milestone acceptance ----------
     const line = (input: Record<string, unknown>) =>
       okRep('reach/expense/my-claim/lines', 'POST', input);
+    // The reasons that moved the money, without the flags that did not. A flag is a thing for
+    // a person to look at and changes no amount, so a section about an amount reads past it.
+    const FLAGS = ['NOT_WORKED_DAY', 'POSSIBLE_DUPLICATE'];
+    const took = (l: any) => (l.reasons ?? []).filter((r: string) => !FLAGS.includes(r));
 
     const dayOut = await line({
       category_id: cats.DAILY,
@@ -608,6 +613,14 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       expense_fortnightly: beforeDesks.expense_fortnightly,
       expense_window_days: beforeDesks.expense_window_days,
       expense_finance_above: 0,
+      // Nought here too: this section is about what two desks do, and a claim approved as it
+      // was sent would never reach either of them.
+      expense_auto_approve_upto: 0,
+      // No age limit while the rest of this file runs: several sections deliberately reach
+      // months back to prove things about periods, and a window judging them would make those
+      // sections fail for a reason they are not about. The window gets its own proof below.
+      expense_line_age_days: 0,
+      expense_duplicate_check: beforeDesks.expense_duplicate_check,
       version: beforeDesks.version,
     });
 
@@ -705,6 +718,9 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       // by before.
       expense_window_days: 0,
       expense_finance_above: 5000,
+      expense_auto_approve_upto: 0,
+      expense_line_age_days: 0,
+      expense_duplicate_check: setup.expense_duplicate_check,
       version: setup.version,
     });
 
@@ -835,7 +851,10 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       claimed_amount: 400,
     });
     expect(monthEarly.allowed).toBe(400);
-    expect(monthEarly.reasons).toEqual([]);
+    // Nothing was taken off. These two months back have no attendance behind them, so every
+    // line here now also carries the not-worked flag — which is correct and is proved on its
+    // own below. This section is about the cap, so it reads the reasons that moved the money.
+    expect(took(monthEarly)).toEqual([]);
 
     const secondPeriod = await okRep('reach/expense/my-claim?date=' + secondHalf);
     expect(secondPeriod.period.from).toBe(`${pastMonth}-16`);
@@ -849,7 +868,9 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     expect(monthLate.claim.id).not.toBe(monthEarly.claim.id);
     // 100 of the month's 500 is left, and the line says which period ran out.
     expect(monthLate.allowed).toBe(100);
-    expect(monthLate.reasons).toEqual(['MONTH_CAPPED']);
+    expect(took(monthLate)).toEqual(['MONTH_CAPPED']);
+    // And the flag really is there, on a line the cap also bit: the two are independent.
+    expect(monthLate.reasons).toContain('NOT_WORKED_DAY');
 
     // Reading the second fortnight does not change the first. Two claims writing the same number
     // is how whichever one you opened last would win.
@@ -871,6 +892,134 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
       });
       expect(phone.allowed, `phone on ${date}`).toBe(400);
     }
+
+    // ---------- RCH-6 depth: flags, the daily cap, the window, and a claim nobody signs ----------
+    // Three months back, so neither period here can collide with the current claim, the small
+    // claim on the day before it, or the two fortnights the monthly cap uses two months back.
+    const olderMonth = new Date(monthStart(`${pastMonth}-01`) - 86400000).toISOString().slice(0, 7);
+    // A day with no attendance at all, and a day the register says was worked. Different
+    // fortnights, so they are different claims and the clean one stays clean.
+    const flagDay = `${olderMonth}-10`;
+    const cleanDay = `${olderMonth}-20`;
+    sql(
+      `INSERT INTO attendance_days(id,tenant_id,rep_id,work_date,work_type_id,started_at,ended_at)
+       VALUES('${randomUUID()}','${tenantId}','${repId}','${cleanDay}','${workType}',
+              ('${cleanDay}'::date + time '09:30') AT TIME ZONE 'Asia/Kolkata',
+              ('${cleanDay}'::date + time '18:00') AT TIME ZONE 'Asia/Kolkata')`,
+    );
+
+    // AS-R31. 150 km a day on this version. Split across two lines the per-line cap never fires
+    // and the fortnight's own limit is nowhere near, which is exactly how 180 km got paid.
+    const firstRide = await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: cats.KM,
+      spend_date: flagDay,
+      vehicle: 'BIKE',
+      km: 100,
+      claimed_amount: 350,
+    });
+    const secondRide = await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: cats.KM,
+      spend_date: flagDay,
+      vehicle: 'BIKE',
+      km: 80,
+      claimed_amount: 280,
+    });
+    const flagClaim = await okRep('reach/expense/my-claim?date=' + flagDay);
+    const rides = flagClaim.priced.lines
+      .filter((l: any) => l.category_id === cats.KM)
+      .sort((a: any, b: any) => Number(b.units) - Number(a.units));
+    expect(rides.map((l: any) => l.allowed)).toEqual([350, 175]);
+    // Only the second one lost anything, and it says which rule took it.
+    expect(rides[0].reasons).not.toContain('DAY_CAPPED');
+    expect(rides[1].reasons).toContain('DAY_CAPPED');
+    // Travel on a day the register says was not worked is flagged and **paid**. The fuel was
+    // really bought; whether the company wants to pay for it is a person's call, not a rule's.
+    for (const ride of rides) expect(ride.reasons).toContain('NOT_WORKED_DAY');
+    // What the rep was told as each line was saved. The first ride had the whole day to itself,
+    // so it was allowed the lot; the second was told its 280 had become 175 before the rep left
+    // the screen, which is the point of pricing the claim on every add rather than the line alone.
+    expect(firstRide.allowed).toBe(350);
+    expect(secondRide.allowed).toBe(175);
+    expect(secondRide.reasons).toContain('DAY_CAPPED');
+
+    // AR-EXP2. The same category, the same day and the same amount, twice. Both copies are
+    // marked, because an approver has to see the pair to judge it, and neither loses a rupee.
+    for (const note of ['Parking, morning', 'Parking, again'])
+      await okRep('reach/expense/my-claim/lines', 'POST', {
+        category_id: cats.ACTUAL,
+        spend_date: flagDay,
+        claimed_amount: 120,
+        note,
+      });
+    const withDupes = await okRep('reach/expense/my-claim?date=' + flagDay);
+    const parking = withDupes.priced.lines.filter((l: any) => l.category_id === cats.ACTUAL);
+    expect(parking).toHaveLength(2);
+    expect(parking.every((l: any) => l.reasons.includes('POSSIBLE_DUPLICATE'))).toBe(true);
+    expect(parking.map((l: any) => l.allowed)).toEqual([120, 120]);
+    // 350 + 175 + 120 + 120. The flags cost nothing; only the daily cap did.
+    expect(withDupes.priced.allowed).toBe(765);
+    expect(withDupes.priced.flagged).toBe(4);
+
+    // AS-R37, the claim window, which is a different question from the deadline for sending a
+    // claim in. These lines are three months old, so a thirty-day window zeroes every one of
+    // them — and putting the window back brings the amounts back, because nothing was stored.
+    const windowSetup = (await ok('reach/expense/setup')).settings;
+    const setAge = async (days: number, upto: number) =>
+      ok('reach/expense/settings', 'PUT', {
+        expense_fortnightly: windowSetup.expense_fortnightly,
+        expense_window_days: 0,
+        expense_finance_above: 5000,
+        expense_auto_approve_upto: upto,
+        expense_line_age_days: days,
+        expense_duplicate_check: windowSetup.expense_duplicate_check,
+        version: (await ok('reach/expense/setup')).settings.version,
+      });
+    await setAge(30, 0);
+    const tooOld = await okRep('reach/expense/my-claim?date=' + flagDay);
+    expect(tooOld.priced.allowed).toBe(0);
+    expect(tooOld.priced.lines.every((l: any) => l.reasons.includes('TOO_OLD'))).toBe(true);
+    await setAge(0, 100000);
+    expect((await okRep('reach/expense/my-claim?date=' + flagDay)).priced.allowed).toBe(765);
+
+    // AS-R38. The limit is now far above both claims, so the amount cannot be what tells them
+    // apart — only the flags can. A flag exists so that a person looks at it, and that is the
+    // one thing an automatic approval must never skip.
+    const flagged = await okRep('reach/expense/my-claim?date=' + flagDay);
+    const flagSubmit = await okRep('reach/expense/my-claim/submit', 'POST', {
+      claim_id: flagged.claim.id,
+      version: flagged.claim.version,
+    });
+    expect(flagSubmit.auto ?? false).toBe(false);
+    expect((await ok(`reach/expense/claims/${flagged.claim.id}`)).status).toBe('SUBMITTED');
+
+    // The same company, the same limit, a clean claim: approved as it is sent, and it reaches
+    // no desk at all.
+    await okRep('reach/expense/my-claim/lines', 'POST', {
+      category_id: cats.KM,
+      spend_date: cleanDay,
+      vehicle: 'BIKE',
+      km: 20,
+      claimed_amount: 70,
+    });
+    const cleanClaim = await okRep('reach/expense/my-claim?date=' + cleanDay);
+    expect(cleanClaim.priced.flagged).toBe(0);
+    expect(cleanClaim.priced.allowed).toBe(70);
+    const autoSent = await okRep('reach/expense/my-claim/submit', 'POST', {
+      claim_id: cleanClaim.claim.id,
+      version: cleanClaim.claim.version,
+    });
+    expect(autoSent.auto).toBe(true);
+    expect(autoSent.message).toMatch(/approved as it was sent/);
+    const autoClaim = await ok(`reach/expense/claims/${cleanClaim.claim.id}`);
+    expect(autoClaim.status).toBe('APPROVED');
+    // Nobody signed it, and that is the record: an automatic approval is findable afterwards
+    // precisely because no person's name is against it. The moment is still there — that is what
+    // makes it a decision at all, and the table's own check now says so in those words.
+    expect(autoClaim.manager_by ?? null).toBe(null);
+    expect(autoClaim.manager_at).toBeTruthy();
+    expect(autoClaim.finance_by ?? null).toBe(null);
+    expect(autoClaim.manager_note).toMatch(/Approved automatically/);
+    await setAge(0, 0);
 
     // ---------- Boundaries ----------
     // A rep reads their own claims and nobody else's.

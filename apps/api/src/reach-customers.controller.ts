@@ -110,6 +110,7 @@ async function customerBody(db: PoolClient, req: Request, typeRow: any, editing:
     'sales_customer',
     'town',
     'phone',
+    'outlet_class',
     'answers',
     ...(editing ? ['version'] : ['code', 'type']),
   ];
@@ -126,6 +127,14 @@ async function customerBody(db: PoolClient, req: Request, typeRow: any, editing:
   const phone = raw.phone === undefined ? '' : String(raw.phone).trim();
   if (phone.length > 20)
     errors.push({ column: 'phone', message: 'Phone must be at most 20 characters.' });
+  // AS-R26..R29. Blank is a real answer and the usual one: an ungraded outlet keeps its
+  // customer type's norm, which is what every outlet in this build did before classes existed.
+  const outletClass =
+    raw.outlet_class === undefined || raw.outlet_class === null || raw.outlet_class === ''
+      ? null
+      : String(raw.outlet_class).trim().toUpperCase();
+  if (outletClass !== null && !['A', 'B', 'C', 'D'].includes(outletClass))
+    errors.push({ column: 'outlet_class', message: 'An outlet is class A, B, C or D.' });
   // References are given as codes, as they are in every import and every other master.
   const refs: Record<string, string | null> = {};
   for (const [field, sql, noun] of [
@@ -165,6 +174,7 @@ async function customerBody(db: PoolClient, req: Request, typeRow: any, editing:
     name,
     town,
     phone,
+    outlet_class: outletClass,
     attrs: answers.value,
     territory_id: refs.territory,
     beat_id: refs.beat,
@@ -702,6 +712,13 @@ export class ReachCustomersController {
       duplicate_within_m: [5, 1000],
       retag_approval_m: [10, 5000],
       kyc_reminder_days: [1, 365],
+      // How many calls a month each class of shop is owed. A class beats the norm on the outlet
+      // type, so these are the numbers that drive the beat plan for a graded shop. Nought means
+      // the class is not called on by a norm at all, which is a real answer for a D counter.
+      visit_norm_class_a: [0, 31],
+      visit_norm_class_b: [0, 31],
+      visit_norm_class_c: [0, 31],
+      visit_norm_class_d: [0, 31],
     } as const;
     const raw = body(req, [...Object.keys(bounds), 'version']);
     // Version 0 is a company that has never saved these settings, so the usual check, which

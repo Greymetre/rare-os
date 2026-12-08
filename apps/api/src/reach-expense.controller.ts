@@ -23,6 +23,7 @@ import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
 import {
   APPROVAL_STAGES,
+  autoApprove,
   canDecide,
   needsFinance,
   policyIsOpen,
@@ -165,6 +166,9 @@ export class ReachExpenseController {
           // numeric comes back from pg as text; the screen puts it in a box and sends a number
           // back, so it is made a number once here rather than in two places there.
           expense_finance_above: Number(settings.expense_finance_above),
+          expense_auto_approve_upto: Number(settings.expense_auto_approve_upto),
+          expense_line_age_days: settings.expense_line_age_days,
+          expense_duplicate_check: settings.expense_duplicate_check,
           version: settings.version,
         },
         categories: await categories(db, { includeInactive: true }),
@@ -344,6 +348,9 @@ export class ReachExpenseController {
       const rate = optionalRate(row.rate, `Rate ${index + 1}`);
       const cap = optionalAmount(row.cap, `Rate ${index + 1} limit`);
       const periodCap = optionalAmount(row.period_cap, `Rate ${index + 1} claim limit`);
+      // AS-R31. Counted in what the category measures — kilometres, nights — not in money, so
+      // the same number stays true when the rate beside it moves.
+      const dayUnits = optionalRate(row.day_units_cap, `Rate ${index + 1} daily limit`);
       // What the period limit is a period of. Left unsaid it is the claim, which is what every
       // row saved before this field existed meant — so no version in force changes its answer.
       const periodCapScope =
@@ -367,11 +374,20 @@ export class ReachExpenseController {
           },
         ]);
       // A row that sets neither a rate nor a limit says nothing at all, and the table agrees.
-      if (rate === null && cap === null && periodCap === null)
+      if (rate === null && cap === null && periodCap === null && dayUnits === null)
         invalid([
           {
             column: 'rate',
             message: `Rate ${index + 1} has to set a rate, a limit, or a limit for the whole claim.`,
+          },
+        ]);
+      // A daily limit with no rate to price it can only ever mean "nothing more today", which
+      // is almost certainly not what somebody meant to type.
+      if (dayUnits !== null && rate === null)
+        invalid([
+          {
+            column: 'day_units_cap',
+            message: `Rate ${index + 1} limits the units a day but sets no rate to pay them at.`,
           },
         ]);
       return {
@@ -384,6 +400,7 @@ export class ReachExpenseController {
         cap,
         period_cap: periodCap,
         period_cap_scope: periodCapScope,
+        day_units_cap: dayUnits,
       };
     });
     const seen = new Set<string>();
@@ -687,6 +704,39 @@ export class ReachExpenseController {
         claimed: priced.claimed,
         allowed: priced.allowed,
       });
+
+      // AS-R38. A small, clean claim is approved as it is sent and nobody is asked to look at
+      // it. Decided here rather than left for the manager's desk, because the handover's point
+      // is that the desk never sees it at all.
+      //
+      // It goes through the same `decideClaim` an approver uses, with no actor against it: the
+      // claim's own history then reads "approved, by nobody", which is the truth and is what
+      // makes an automatic approval findable afterwards. The audit entry is written under its
+      // own action so a company can count them.
+      const autoUpto = Number(settings.expense_auto_approve_upto ?? 0);
+      if (autoApprove({ totals: priced, upto: autoUpto })) {
+        const done = await decideClaim(db, null, {
+          id: claimId,
+          version: v + 1,
+          stage: 'MANAGER',
+          approve: true,
+          note: `Approved automatically: ${priced.allowed} is within the ${autoUpto} the company passes unseen.`,
+          toFinance: false,
+        });
+        if (done) {
+          await audit(db, actor, 'expense.claim_auto_approved', 'expense_claims', claimId, null, {
+            rep: rep.code,
+            period: `${claim!.period_from}..${claim!.period_to}`,
+            allowed: priced.allowed,
+            limit: autoUpto,
+          });
+          return {
+            message: `Claim for ${claim!.period_from} to ${claim!.period_to} approved as it was sent: ${priced.allowed} is within the ${autoUpto} this company passes unseen.`,
+            auto: true,
+          };
+        }
+      }
+
       return {
         message: `Claim for ${claim!.period_from} to ${claim!.period_to} sent in. The policy allows ${priced.allowed} of ${priced.claimed}.`,
       };
@@ -904,6 +954,9 @@ export class ReachExpenseController {
       'expense_fortnightly',
       'expense_window_days',
       'expense_finance_above',
+      'expense_auto_approve_upto',
+      'expense_line_age_days',
+      'expense_duplicate_check',
       'version',
     ]);
     if (!Number.isInteger(raw.version) || raw.version < 0)
@@ -923,6 +976,21 @@ export class ReachExpenseController {
         column: 'expense_finance_above',
         message: 'This must be an amount from 0 to 99999999. Zero sends every claim to finance.',
       });
+    const auto = raw.expense_auto_approve_upto;
+    if (typeof auto !== 'number' || !Number.isFinite(auto) || auto < 0 || auto > 99999999)
+      errors.push({
+        column: 'expense_auto_approve_upto',
+        message:
+          'This must be an amount from 0 to 99999999. Zero means every claim is signed by somebody.',
+      });
+    const age = raw.expense_line_age_days;
+    if (!Number.isInteger(age) || age < 0 || age > 365)
+      errors.push({
+        column: 'expense_line_age_days',
+        message: 'This must be a whole number of days from 0 to 365. Zero means no age limit.',
+      });
+    if (typeof raw.expense_duplicate_check !== 'boolean')
+      errors.push({ column: 'expense_duplicate_check', message: 'Say yes or no.' });
     if (errors.length) invalid(errors);
 
     return mutate(req, 'reach.setup', async (db, actor) => {
@@ -933,6 +1001,9 @@ export class ReachExpenseController {
         expense_fortnightly: raw.expense_fortnightly,
         expense_window_days: days,
         expense_finance_above: Math.round(Number(above) * 100) / 100,
+        expense_auto_approve_upto: Math.round(Number(auto) * 100) / 100,
+        expense_line_age_days: age,
+        expense_duplicate_check: raw.expense_duplicate_check,
       };
       await saveReachSettings(db, actor.tenant_id, value);
       await audit(

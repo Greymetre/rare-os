@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CLAIM_STATUSES,
+  FLAG_REASONS,
   HALF_AT_WORK,
   LINE_REASONS,
   NOT_AT_WORK,
+  autoApprove,
   canDecide,
   claimTotals,
   lineAmount,
@@ -535,4 +538,207 @@ test('the expense permissions exist and rest only on permissions that exist', ()
   // Making a claim is a rep's own right and must not drag the whole module in behind it, the
   // same way marking your own attendance does not.
   assert.deepEqual(requiredPermissions['reach.expense'] ?? [], []);
+});
+
+// ---------- RCH-6 depth, against the 13-Oct expenses build note ----------
+
+test('a claim reaches back only as far as the company allows, and never forwards', () => {
+  const category = { basis: 'ACTUAL', receipt_above: null };
+  const one = (date, ageDays) =>
+    lineAmount({
+      line: { spend_date: date, claimed_amount: 400 },
+      category,
+      today: '2026-03-31',
+      ageDays,
+    });
+  // Inside the window: thirty days back reaches the thirtieth day, counting today as one.
+  assert.equal(one('2026-03-02', 30).allowed, 400);
+  assert.deepEqual(one('2026-03-02', 30).reasons, []);
+  // Outside it: zero and a sentence, never a refusal — what the rep spent is still recorded.
+  const old = one('2026-03-01', 30);
+  assert.equal(old.allowed, 0);
+  assert.deepEqual(old.reasons, ['TOO_OLD']);
+  // Nought is "no age limit", which is what every company had before this setting existed.
+  assert.equal(one('2025-01-01', 0).allowed, 400);
+  // A date that has not happened earns nothing whatever the category is. Before the window,
+  // only a daily allowance asked this, so a cab booked for next week was simply paid.
+  const ahead = one('2026-04-01', 30);
+  assert.equal(ahead.allowed, 0);
+  assert.deepEqual(ahead.reasons, ['NOT_YET']);
+  // And with no day to read it on, a line is judged exactly as it was before any of this.
+  assert.equal(
+    lineAmount({ line: { spend_date: '2020-01-01', claimed_amount: 400 }, category }).allowed,
+    400,
+  );
+});
+
+test('spending on a day the register says was not worked is flagged, not taken away', () => {
+  const travel = { basis: 'KM', receipt_above: null };
+  const rate = { key: 'BIKE', rate: 3.5, cap: null };
+  for (const status of NOT_AT_WORK) {
+    const line = lineAmount({ line: { km: 20 }, category: travel, rate, dayStatus: status });
+    // The fuel was really bought. Whether the company wants to pay for it is a person's call.
+    assert.equal(line.allowed, 70, status);
+    assert.deepEqual(line.reasons, ['NOT_WORKED_DAY'], status);
+    assert.ok(FLAG_REASONS.includes('NOT_WORKED_DAY'));
+  }
+  // The daily allowance still earns nothing on such a day, which is a different rule and the
+  // one the milestone was accepted on. A flag never replaces it.
+  const da = lineAmount({
+    line: {},
+    category: { basis: 'DAILY', receipt_above: null },
+    rate: { key: 'HQ', rate: 250, cap: null },
+    dayStatus: 'LEAVE',
+  });
+  assert.equal(da.allowed, 0);
+  assert.deepEqual(da.reasons, ['NOT_AT_WORK']);
+});
+
+test('one day pays for only so many kilometres, however many lines they arrive on', () => {
+  const line = (id, km) => ({
+    id,
+    category_id: 'TA',
+    key: 'BIKE',
+    spend_date: '2026-03-10',
+    units: km,
+    rate: 3.5,
+    claimed: km * 3.5,
+    allowed: km * 3.5,
+    capped: false,
+    reasons: [],
+  });
+  // AS-R31: 150 km a day. Split across two lines of 100, the per-line cap never fires and the
+  // fortnight's own limit is nowhere near — which is exactly how 200 km got paid.
+  const split = claimTotals({
+    lines: [line('a', 100), line('b', 100)],
+    dayCaps: { 'TA|BIKE': 150 },
+    duplicateCheck: false,
+  });
+  assert.equal(split.allowed, 525);
+  assert.deepEqual(
+    split.lines.map((l) => [l.id, l.allowed]),
+    [
+      ['a', 350],
+      ['b', 175],
+    ],
+  );
+  assert.ok(split.lines[1].reasons.includes('DAY_CAPPED'));
+  assert.equal(split.lines[1].capped, true);
+  // The line entered first keeps what the rep was already shown; the later one is what loses.
+  // The id cannot decide this — it is a random uuid, so ordering by it meant a line added at
+  // five o'clock could take the day's room off one entered at nine and quietly change its
+  // amount. Here the ids run backwards on purpose and the entry moment still decides.
+  const typedOrder = claimTotals({
+    lines: [
+      { ...line('zzz', 100), created_at: '2026-03-10 09:00:00.000000' },
+      { ...line('aaa', 80), created_at: '2026-03-10 17:00:00.000000' },
+    ],
+    dayCaps: { 'TA|BIKE': 150 },
+    duplicateCheck: false,
+  });
+  assert.deepEqual(
+    typedOrder.lines.map((l) => [l.id, l.allowed]),
+    [
+      ['zzz', 350],
+      ['aaa', 175],
+    ],
+  );
+  assert.ok(!typedOrder.lines[0].reasons.includes('DAY_CAPPED'));
+  assert.ok(typedOrder.lines[1].reasons.includes('DAY_CAPPED'));
+  // The next day starts again: a cap on a day is a cap on that day.
+  const twoDays = claimTotals({
+    lines: [line('a', 150), { ...line('b', 150), spend_date: '2026-03-11' }],
+    dayCaps: { 'TA|BIKE': 150 },
+    duplicateCheck: false,
+  });
+  assert.equal(twoDays.allowed, 1050);
+  assert.equal(twoDays.capped, 0);
+  // A bike's limit is not a car's: the cap is found by the same key the rate was.
+  const car = claimTotals({
+    lines: [{ ...line('a', 100), key: 'CAR', rate: 9, claimed: 900, allowed: 900 }],
+    dayCaps: { 'TA|BIKE': 150 },
+    duplicateCheck: false,
+  });
+  assert.equal(car.allowed, 900);
+  // And with no cap set, nothing is capped — the claim costs what it cost before.
+  assert.equal(claimTotals({ lines: [line('a', 100), line('b', 100)] }).allowed, 700);
+});
+
+test('the same spend twice on one day is pointed out and nothing is taken off for it', () => {
+  const line = (id, date, claimed) => ({
+    id,
+    category_id: 'CAB',
+    spend_date: date,
+    units: 1,
+    rate: null,
+    claimed,
+    allowed: claimed,
+    capped: false,
+    reasons: [],
+  });
+  const totals = claimTotals({
+    lines: [
+      line('a', '2026-03-10', 240),
+      line('b', '2026-03-10', 240),
+      line('c', '2026-03-11', 240),
+    ],
+  });
+  // Both copies are marked, not just the second: an approver has to see the pair to judge it.
+  assert.deepEqual(
+    totals.lines.map((l) => l.reasons.includes('POSSIBLE_DUPLICATE')),
+    [true, true, false],
+  );
+  // The money is untouched. A flag that costs a rep anything has stopped being a flag.
+  assert.equal(totals.allowed, 720);
+  assert.equal(totals.capped, 0);
+  assert.equal(totals.flagged, 2);
+  // A different amount on the same day is a different expense, and so is the same amount under
+  // a different category.
+  const apart = claimTotals({
+    lines: [
+      line('a', '2026-03-10', 240),
+      { ...line('b', '2026-03-10', 241), claimed: 241, allowed: 241 },
+    ],
+  });
+  assert.equal(apart.flagged, 0);
+  // Switched off, nothing is marked and the amounts are the same either way.
+  const off = claimTotals({
+    lines: [line('a', '2026-03-10', 240), line('b', '2026-03-10', 240)],
+    duplicateCheck: false,
+  });
+  assert.equal(off.flagged, 0);
+  assert.equal(off.allowed, totals.allowed - 240);
+});
+
+test('a small clean claim is approved as it is sent, and a flagged one never is', () => {
+  const clean = { count: 2, allowed: 280, blocked: 0, flagged: 0 };
+  assert.equal(autoApprove({ totals: clean, upto: 300 }), true);
+  // At the limit, not merely under it: the handover says "at or under".
+  assert.equal(autoApprove({ totals: { ...clean, allowed: 300 }, upto: 300 }), true);
+  assert.equal(autoApprove({ totals: { ...clean, allowed: 300.01 }, upto: 300 }), false);
+  // A flag exists so that a person looks at it, so it is the one thing that cannot be skipped.
+  assert.equal(autoApprove({ totals: { ...clean, flagged: 1 }, upto: 300 }), false);
+  assert.equal(autoApprove({ totals: { ...clean, blocked: 1 }, upto: 300 }), false);
+  // An empty claim is not a claim to approve.
+  assert.equal(autoApprove({ totals: { ...clean, count: 0 }, upto: 300 }), false);
+  // Nought means every claim is signed by somebody, which is what this build did before.
+  assert.equal(autoApprove({ totals: { ...clean, allowed: 1 }, upto: 0 }), false);
+});
+
+test('every reason a line carries has a sentence, and a flag never reduces an amount', () => {
+  // A reason with no sentence reaches a rep as a bare code. The engine owns the list and the
+  // screen imports it, so this is the only place the two can fall apart.
+  for (const reason of [...FLAG_REASONS, 'TOO_OLD', 'DAY_CAPPED'])
+    assert.ok(LINE_REASONS[reason], `${reason} has no sentence`);
+  // The flags are flags: neither of them appears anywhere that changes `allowed`.
+  const engine = readFileSync(new URL('../packages/engines/expense.mjs', import.meta.url), 'utf8');
+  for (const flag of FLAG_REASONS) {
+    const near = engine.split(`'${flag}'`).slice(1);
+    for (const after of near)
+      assert.doesNotMatch(
+        after.slice(0, 160),
+        /\ballowed\s*=/,
+        `${flag} is pushed beside something that changes an amount`,
+      );
+  }
 });

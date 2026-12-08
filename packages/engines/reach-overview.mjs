@@ -61,6 +61,25 @@ export const PROPOSAL_KINDS = {
     title: 'A day change is waiting',
     why: 'The month is approved, so moving a day needs somebody to say yes.',
   },
+  // AR-TP3. The plan named a town; the calls came from somewhere else. Not an offence — a rep
+  // gets pulled off a round for good reasons — but the month said one thing and the day did
+  // another, and only a person can say which was right.
+  VISIT_OFF_PLAN: {
+    module: 'Tour plan',
+    screen: 'Plan vs actual',
+    severity: 'WATCH',
+    title: 'Calls were made away from the town the plan named',
+    why: 'The day was planned for one town and worked in another.',
+  },
+  // AR-TP4. Leave and an approved field day on the same date. Granting the leave does not move
+  // the day, so the month still says the rep walks a round they will not be there for.
+  LEAVE_ON_FIELD_DAY: {
+    module: 'Tour plan',
+    screen: 'Day changes',
+    severity: 'WARN',
+    title: 'Leave lands on a day the plan says is a field day',
+    why: 'The round is still on the month, so it will read as missed unless the day is moved.',
+  },
   VISIT_FLAGGED: {
     module: 'Field work',
     screen: 'Calls today',
@@ -70,7 +89,10 @@ export const PROPOSAL_KINDS = {
   },
   REPORT_UNFINISHED: {
     module: 'Field work',
-    screen: 'Visits',
+    // Calls today, not Visits: Visits is the rep's own screen and rests on reach.visit, while
+    // this proposal is offered to anybody who can read the module. Pointing it at Visits showed
+    // a manager an offer and then a closed tab.
+    screen: 'Calls today',
     severity: 'WATCH',
     title: 'A visit report is unfinished',
     why: 'The questions the customer type asks were not all answered.',
@@ -117,6 +139,27 @@ export const PROPOSAL_KINDS = {
     title: 'An expense claim is waiting at a desk',
     why: 'A rep has spent their own money and is waiting to be paid back.',
   },
+  // AR-EXP1. The other half of the same worry, and the half nobody sees: a claim that never
+  // arrived at a desk at all. It is not waiting for a decision, so no approver's queue shows
+  // it, and the rep is simply out of pocket until somebody notices.
+  CLAIM_NOT_SENT: {
+    module: 'Expenses',
+    screen: 'Expense claims',
+    severity: 'WARN',
+    title: 'A claim period has closed with the claim still unsent',
+    why: 'Nobody is waiting on it, so nothing will chase it, and the rep stays out of pocket.',
+  },
+  // AR-CUS1, and the reason `kyc_reminder_days` existed with nothing reading it: a shop that
+  // has been unable to order for longer than the company said it would tolerate. Different
+  // from KYC_WAITING, which counts paperwork somebody must decide — this counts paperwork
+  // nobody has even sent in.
+  KYC_BLOCKING_ORDERS: {
+    module: 'Trade',
+    screen: 'Paperwork',
+    severity: 'WARN',
+    title: 'A shop still cannot order for want of its papers',
+    why: 'The company set a number of days to tolerate this, and it has passed.',
+  },
 };
 
 // Loudest first: a thing somebody has to decide outranks a thing somebody should watch.
@@ -137,6 +180,8 @@ export const PROPOSAL_RIGHTS = {
   PLAN_LATE: 'reach.read',
   PLAN_WAITING: 'reach.plan_approve',
   DAY_CHANGE_WAITING: 'reach.plan_approve',
+  VISIT_OFF_PLAN: 'reach.plan',
+  LEAVE_ON_FIELD_DAY: 'reach.plan_approve',
   VISIT_FLAGGED: 'reach.read',
   REPORT_UNFINISHED: 'reach.read',
   CUSTOMER_WAITING: 'reach.approve',
@@ -145,6 +190,8 @@ export const PROPOSAL_RIGHTS = {
   ORDER_HELD: 'reach.credit',
   OVERDUE_CUSTOMER: 'reach.read',
   CLAIM_WAITING: 'reach.expense_approve',
+  CLAIM_NOT_SENT: 'reach.expense_approve',
+  KYC_BLOCKING_ORDERS: 'reach.kyc',
 };
 
 // Turn counted evidence into the proposals worth making.

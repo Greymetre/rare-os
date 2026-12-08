@@ -1,5 +1,6 @@
 export type DayStatus =
   | 'NOT_ON_ROSTER'
+  | 'WORKED_OFF_DAY'
   | 'HOLIDAY'
   | 'WEEK_OFF'
   | 'LEAVE'
@@ -52,6 +53,10 @@ export const WEEK_DAYS: Weekday[];
 export const DAY_STATUSES: DayStatus[];
 
 export function minutesOfDay(clock: unknown): number | null;
+export function notStartedAfter(
+  shift: Shift | null | undefined,
+  afterMinutes: number | string,
+): number | null;
 export function workedMinutes(start: unknown, end: unknown): number | null;
 export function weekdayOf(date: unknown): Weekday | null;
 export function datesBetween(from: unknown, to: unknown): string[];

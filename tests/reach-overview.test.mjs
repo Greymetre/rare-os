@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -10,7 +11,7 @@ import {
   cutoverVerdict,
   proposalsFrom,
 } from '../packages/engines/reach-overview.mjs';
-import { permissions } from '../packages/schema/permissions.mjs';
+import { requiredPermissions, permissions } from '../packages/schema/permissions.mjs';
 
 test('a proposal is only made when there is something to say', () => {
   // Nothing counted is nothing proposed. The system does not reassure anybody that all is well.
@@ -125,4 +126,29 @@ test('cutover is read from the data, never from somebody ticking a box', () => {
   assert.equal(live.done, 5);
   assert.equal(live.total, 7);
   assert.ok(loaded.find((s) => s.key === 'prices')?.blocking === false);
+});
+
+test('the right a proposal needs is enough to open the screen it points at', () => {
+  // A proposal is an offer to go and do something. If the right it is gated on does not open the
+  // tab it names, the person is shown an offer and then a closed door. The tab list lives on the
+  // screen, so the screen's own text is what this reads — nothing else holds the mapping.
+  const source = readFileSync(new URL('../apps/web/src/reach.tsx', import.meta.url), 'utf8');
+  const tabs = new Map(
+    [...source.matchAll(/\[\s*'([^']+)',\s*'(reach\.[a-z_]+(?:\|reach\.[a-z_]+)*)'\s*\]/g)].map(
+      (m) => [m[1], m[2].split('|')],
+    ),
+  );
+  assert.ok(tabs.size > 10, `only ${tabs.size} tabs were found on the Reach screen`);
+  // A right implies the ones it rests on, so plan_approve opens a reach.plan tab too.
+  const implied = (code) => new Set([code, ...(requiredPermissions[code] ?? [])]);
+  for (const [code, kind] of Object.entries(PROPOSAL_KINDS)) {
+    const needs = tabs.get(kind.screen);
+    assert.ok(needs, `${code} points at "${kind.screen}", which is not a tab on the Reach screen`);
+    // A tab may open to any one of several rights, so one of them being implied is enough.
+    const has = implied(PROPOSAL_RIGHTS[code]);
+    assert.ok(
+      needs.some((right) => has.has(right)),
+      `${code} is shown to anybody with ${PROPOSAL_RIGHTS[code]}, but "${kind.screen}" needs ${needs.join(' or ')}`,
+    );
+  }
 });

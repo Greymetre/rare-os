@@ -540,7 +540,7 @@ const SQL = {
   },
   leave_types: {
     select:
-      'SELECT x.id,x.code,x.name,x.paid,x.annual_quota,x.carry_forward,x.requires_approval,x.active,x.version,x.updated_at FROM leave_types x',
+      'SELECT x.id,x.code,x.name,x.paid,x.annual_quota,x.carry_forward,x.requires_approval,x.earned_from_off_days,x.active,x.version,x.updated_at FROM leave_types x',
     sort: ['lower(x.code)'],
     search: '(starts_with(lower(x.code),$q) OR starts_with(lower(x.name),$q))',
     keyWhere: 'lower(x.code)=ANY($1::text[])',
@@ -550,11 +550,45 @@ const SQL = {
       v.paid === r.paid &&
       dec(v.annual_quota) === dec(r.annual_quota) &&
       v.carry_forward === r.carry_forward &&
-      v.requires_approval === r.requires_approval,
-    columns: ['code', 'name', 'paid', 'annual_quota', 'carry_forward', 'requires_approval'],
-    types: ['text', 'text', 'boolean', 'numeric', 'boolean', 'boolean'],
+      v.requires_approval === r.requires_approval &&
+      v.earned_from_off_days === r.earned_from_off_days,
+    columns: [
+      'code',
+      'name',
+      'paid',
+      'annual_quota',
+      'carry_forward',
+      'requires_approval',
+      'earned_from_off_days',
+    ],
+    types: ['text', 'text', 'boolean', 'numeric', 'boolean', 'boolean', 'boolean'],
     conflict: '(tenant_id,lower(code)) WHERE deleted_at IS NULL',
-    mutable: ['name', 'paid', 'annual_quota', 'carry_forward', 'requires_approval'],
+    mutable: [
+      'name',
+      'paid',
+      'annual_quota',
+      'carry_forward',
+      'requires_approval',
+      'earned_from_off_days',
+    ],
+    softDelete: true,
+  },
+  tour_objectives: {
+    select:
+      'SELECT x.id,x.code,x.name,x.for_field,x.for_desk,x.sort_order,x.active,x.version,x.updated_at FROM tour_objectives x',
+    sort: ['x.sort_order', 'lower(x.code)'],
+    search: '(starts_with(lower(x.code),$q) OR starts_with(lower(x.name),$q))',
+    keyWhere: 'lower(x.code)=ANY($1::text[])',
+    keyOf: (r) => lc(r.code),
+    same: (v, r) =>
+      v.name === r.name &&
+      v.for_field === r.for_field &&
+      v.for_desk === r.for_desk &&
+      Number(v.sort_order) === Number(r.sort_order),
+    columns: ['code', 'name', 'for_field', 'for_desk', 'sort_order'],
+    types: ['text', 'text', 'boolean', 'boolean', 'integer'],
+    conflict: '(tenant_id,lower(code)) WHERE deleted_at IS NULL',
+    mutable: ['name', 'for_field', 'for_desk', 'sort_order'],
     softDelete: true,
   },
   holidays: {
@@ -969,6 +1003,16 @@ export async function upsertMasters(db, kind, tenantId, values) {
           [preferred.map((v) => v.item_id), preferred.map((v) => v.supplier_id)],
         );
     }
+    // Comp-offs land in exactly one leave type, the same way exactly one supplier is preferred:
+    // the new answer displaces the old one instead of being refused. A partial unique index on
+    // the table is the backstop, but it must never be what a person meets — reaching it would
+    // mean ticking a box and getting a database error, when the intent is never ambiguous.
+    if (kind === 'leave_types' && part.some((v) => v.earned_from_off_days))
+      await db.query(
+        `UPDATE leave_types SET earned_from_off_days=false,version=version+1,updated_at=now()
+         WHERE earned_from_off_days AND deleted_at IS NULL AND lower(code) <> ALL($1::text[])`,
+        [part.filter((v) => v.earned_from_off_days).map((v) => String(v.code).toLowerCase())],
+      );
     const params = [
       tenantId,
       ...s.columns.map((c) => part.map((v) => v[c] ?? (TEXT_DEFAULTS.has(c) ? '' : null))),

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   ADHERENCE_STATUSES,
   COUNTED_STATUSES,
+  DAY_TYPES,
   autoFill,
+  isFieldDay,
   beatRunsOn,
   dayAdherence,
   isoWeek,
@@ -169,7 +171,9 @@ test('the auto-fill lays a month out from the beats a rep already holds', () => 
     holidays: [{ holiday_date: '2026-12-25', name: 'Christmas' }],
     weekOff: 'SUN',
   });
-  const dates = days.map((d) => d.work_date);
+  // The days that walk a round: the beat calendar's own, with one of them turned into the joint
+  // day below. The desk days the fill adds are asserted separately, under their own rule.
+  const dates = days.filter((d) => isFieldDay(d.day_type)).map((d) => d.work_date);
   assert.deepEqual(dates, [
     '2026-12-03',
     '2026-12-07',
@@ -182,9 +186,34 @@ test('the auto-fill lays a month out from the beats a rep already holds', () => 
     '2026-12-31',
   ]);
   // Every proposed day carries the beat's town and size, so the rep corrects rather than types.
-  assert.equal(days[0].town, 'Rohtak');
-  assert.equal(days[0].outlet_count, 10);
-  assert.equal(days[0].source, 'AUTO');
+  const first = days.find((d) => d.work_date === '2026-12-03');
+  assert.equal(first.town, 'Rohtak');
+  assert.equal(first.outlet_count, 10);
+  assert.equal(first.source, 'AUTO');
+
+  // AR-TP2 asks for three days the beat calendar knows nothing about. Without them a month
+  // spent partly at a desk read as a month with those days unplanned, and adherence dropped
+  // them out of its denominator rather than counting them as days the rep did what was asked.
+  const typeOn = (date) => days.find((d) => d.work_date === date)?.day_type;
+  // 1 Dec 2026 is a Tuesday and the first working day of the month.
+  assert.equal(typeOn('2026-12-01'), 'MEETING');
+  // The last Saturday the rep actually works. The 26th, because the 25th is Christmas and the
+  // 27th is a Sunday.
+  assert.equal(typeOn('2026-12-26'), 'OFFICE');
+  // One joint day, from the middle of the month onwards: the 16th is the fourteenth working
+  // day, and the first field day on or after it is the 17th.
+  assert.equal(days.filter((d) => d.day_type === 'JOINT').length, 1);
+  assert.equal(typeOn('2026-12-17'), 'JOINT');
+  // A desk day walks no round, so it promises no outlets and holds no beat.
+  const office = days.find((d) => d.work_date === '2026-12-26');
+  assert.equal(office.beat_id, null);
+  assert.equal(office.outlet_count, 0);
+  assert.equal(office.source, 'AUTO');
+  // And the month comes back in date order, desk days included.
+  assert.deepEqual(
+    days.map((d) => d.work_date),
+    [...days.map((d) => d.work_date)].sort(),
+  );
   // The holiday and the Sundays are left out, and said so.
   assert.ok(skipped.some((s) => s.date === '2026-12-25' && s.reason === 'HOLIDAY'));
   assert.equal(skipped.filter((s) => s.reason === 'WEEK_OFF').length, 4);
@@ -192,7 +221,7 @@ test('the auto-fill lays a month out from the beats a rep already holds', () => 
 
 test('a fortnightly beat runs only in its own half of the fortnight', () => {
   const { days } = autoFill({ month: '2026-12', beats: [fortnightly], weekOff: 'SUN' });
-  const dates = days.map((d) => d.work_date);
+  const dates = days.filter((d) => isFieldDay(d.day_type)).map((d) => d.work_date);
   // Only the Wednesdays whose ISO week is odd.
   for (const date of dates) assert.equal(weekParityOf(date), 'ODD', date);
   assert.ok(
@@ -204,7 +233,7 @@ test('a fortnightly beat runs only in its own half of the fortnight', () => {
   const everyWeek = autoFill({
     month: '2026-12',
     beats: [{ ...fortnightly, frequency: 'WEEKLY', week_parity: 'ALL' }],
-  }).days;
+  }).days.filter((d) => isFieldDay(d.day_type));
   assert.equal(everyWeek.length, 5, 'December 2026 has five Wednesdays');
 });
 
@@ -212,14 +241,14 @@ test('a beat is not planned outside the window the rep holds it for', () => {
   const handedOver = { ...weekly, from_date: '2026-12-15' };
   const { days } = autoFill({ month: '2026-12', beats: [handedOver] });
   assert.ok(
-    days.every((d) => d.work_date >= '2026-12-15'),
+    days.filter((d) => isFieldDay(d.day_type)).every((d) => d.work_date >= '2026-12-15'),
     'a beat taken over mid-month is not planned for the days before',
   );
   const handedOn = { ...weekly, to_date: '2026-12-10' };
   assert.ok(
-    autoFill({ month: '2026-12', beats: [handedOn] }).days.every(
-      (d) => d.work_date <= '2026-12-10',
-    ),
+    autoFill({ month: '2026-12', beats: [handedOn] })
+      .days.filter((d) => isFieldDay(d.day_type))
+      .every((d) => d.work_date <= '2026-12-10'),
   );
 });
 
@@ -239,7 +268,7 @@ test('two beats claiming one day is reported, not silently resolved', () => {
   });
   // One day keeps one beat. The first by code wins, which is B-NORTH.
   assert.equal(new Set(days.map((d) => d.work_date)).size, days.length);
-  assert.equal(days[0].beat, 'B-NORTH');
+  assert.equal(days.find((d) => d.beat).beat, 'B-NORTH');
   assert.ok(clashes.length > 0);
   assert.equal(clashes[0].kept, 'B-NORTH');
   assert.equal(clashes[0].dropped, 'B-WEST');
@@ -466,4 +495,122 @@ test('the tour plan permissions exist and rest only on permissions that exist', 
   // Deciding someone else's month means reading the module the beats and reps live in, and
   // standing inside the plan screens where the queue is.
   assert.deepEqual(requiredPermissions['reach.plan_approve'], ['reach.read', 'reach.plan']);
+});
+
+test('a day spent at a desk is a day the rep did what the month asked', () => {
+  // The handover: office, meeting and training days count as followed unless Attendance says
+  // absent. Before this they had no type at all, so they were days with no beat — which
+  // adherence read as NOT_PLANNED and dropped out of the denominator. A month half spent in
+  // training was scored on half of itself, and the rep's number went up for not working.
+  const desk = (day_type, extra = {}) =>
+    dayAdherence({
+      date: '2026-12-08',
+      planned: { day_type, beat_id: null, outlet_count: 0 },
+      today: '2026-12-20',
+      ...extra,
+    });
+
+  for (const type of ['OFFICE', 'TRAINING', 'MEETING']) {
+    const row = desk(type);
+    assert.equal(row.status, 'FOLLOWED', type);
+    assert.equal(row.percent, 100, type);
+    assert.equal(row.dayType, type);
+    assert.ok(COUNTED_STATUSES.includes(row.status), `${type} must be counted, not excused`);
+  }
+
+  // The one exception the handover names itself.
+  assert.equal(desk('OFFICE', { verdict: { status: 'ABSENT' } }).status, 'MISSED');
+  // A holiday, a week off and approved leave still settle the day before the plan speaks.
+  assert.equal(desk('OFFICE', { verdict: { status: 'HOLIDAY' } }).status, 'HOLIDAY');
+  assert.equal(desk('OFFICE', { verdict: { status: 'LEAVE' } }).status, 'LEAVE');
+  // Being at work is not a reason to doubt it.
+  assert.equal(desk('MEETING', { verdict: { status: 'PRESENT' } }).status, 'FOLLOWED');
+
+  // And next Friday's review meeting has not been attended yet. Counted as followed it would
+  // let a rep bank a month's score on the first of the month by planning desk days.
+  assert.equal(desk('MEETING', { today: '2026-12-01' }).status, 'TO_COME');
+  assert.ok(!COUNTED_STATUSES.includes('TO_COME'));
+
+  // Leave written into the plan is neither a field day nor a failure.
+  assert.equal(desk('LEAVE').status, 'LEAVE');
+  assert.ok(!COUNTED_STATUSES.includes('LEAVE'));
+
+  // A joint day is a field day: it walks a round and is judged on the round.
+  const joint = dayAdherence({
+    date: '2026-12-08',
+    planned: { day_type: 'JOINT', beat_id: 'b1', outlets: ['c1', 'c2'], outlet_count: 2 },
+    visits: [{ customer_id: 'c1' }, { customer_id: 'c2' }],
+    followedPct: 60,
+    today: '2026-12-20',
+  });
+  assert.equal(joint.status, 'FOLLOWED');
+  assert.equal(joint.planned, 2);
+  assert.equal(joint.visited, 2);
+
+  // Every type the database will store has a reading here.
+  assert.deepEqual(DAY_TYPES, ['FIELD', 'JOINT', 'OFFICE', 'TRAINING', 'MEETING', 'LEAVE']);
+});
+
+test('a month owes at least one joint working day, and joint days are field days', () => {
+  const weekOff = 'SUN';
+  const holidays = [{ holiday_date: '2026-12-25', name: 'Christmas' }];
+  const settings = {
+    plan_max_outlets: 12,
+    plan_field_days_pct: 0,
+    plan_followed_pct: 60,
+    plan_joint_days_min: 1,
+  };
+  const field = (work_date, day_type = 'FIELD') => ({
+    work_date,
+    day_type,
+    beat_id: 'b1',
+    outlet_count: 8,
+  });
+
+  const alone = planChecks({
+    month: '2026-12',
+    days: [field('2026-12-03'), field('2026-12-07')],
+    holidays,
+    weekOff,
+    settings,
+  });
+  const jointCheck = (r) => r.checks.find((c) => c.code === 'JOINT_DAYS');
+  assert.equal(jointCheck(alone).ok, false);
+  assert.match(jointCheck(alone).message, /asks for 1/);
+  assert.equal(alone.ready, false);
+  assert.equal(alone.jointDays, 0);
+
+  const withJoint = planChecks({
+    month: '2026-12',
+    days: [field('2026-12-03'), field('2026-12-07', 'JOINT')],
+    holidays,
+    weekOff,
+    settings,
+  });
+  assert.equal(jointCheck(withJoint).ok, true);
+  assert.equal(withJoint.jointDays, 1);
+  // Both days still count towards the field-day share: a joint day is a field day the rep did
+  // not walk alone, and leaving it out would push reps away from the day the company asks for.
+  assert.equal(withJoint.fieldDays, 2);
+
+  // A desk day walks no round, so it is not a field day however many outlets somebody typed.
+  const deskMonth = planChecks({
+    month: '2026-12',
+    days: [field('2026-12-03'), { work_date: '2026-12-07', day_type: 'OFFICE', beat_id: 'b1' }],
+    holidays,
+    weekOff,
+    settings,
+  });
+  assert.equal(deskMonth.fieldDays, 1);
+
+  // Zero turns the rule off, and says so rather than disappearing.
+  const noneWanted = planChecks({
+    month: '2026-12',
+    days: [field('2026-12-03')],
+    holidays,
+    weekOff,
+    settings: { ...settings, plan_joint_days_min: 0 },
+  });
+  assert.equal(jointCheck(noneWanted).ok, true);
+  assert.match(jointCheck(noneWanted).message, /no joint working days/);
 });

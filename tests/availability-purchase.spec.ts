@@ -1,7 +1,7 @@
 import { openScreen } from './helpers/nav';
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -78,17 +78,7 @@ test('AV-5 purchase loop: order to shortage to proposal to approval to purchase 
   let roleId = '',
     identityId = '',
     context: any;
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
   await page.goto('/');
   await page.getByRole('link', { name: /sign in securely/i }).click();

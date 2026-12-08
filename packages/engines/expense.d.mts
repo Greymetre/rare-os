@@ -64,6 +64,8 @@ export function lineAmount(input: {
   place?: { place: string; town: string; source: string } | null;
   hasReceipt?: boolean;
   halfShare?: number | string | null;
+  today?: string | null;
+  ageDays?: number | string | null;
 }): PricedLine;
 
 export function claimTotals(input: {
@@ -73,6 +75,8 @@ export function claimTotals(input: {
     number | null | undefined | { limit?: number | null; scope?: 'CLAIM' | 'MONTH' | string }
   >;
   outsideLines?: any[];
+  dayCaps?: Record<string, number | null | undefined>;
+  duplicateCheck?: boolean;
 }): {
   lines: any[];
   count: number;
@@ -81,7 +85,15 @@ export function claimTotals(input: {
   disallowed: number;
   capped: number;
   blocked: number;
+  flagged: number;
 };
+
+export const FLAG_REASONS: string[];
+export function flagsOf(reasons?: string[]): string[];
+export function autoApprove(input: {
+  totals?: { allowed?: number | string; count?: number; blocked?: number; flagged?: number };
+  upto: number | string | null | undefined;
+}): boolean;
 
 export function periodOf(
   date: unknown,

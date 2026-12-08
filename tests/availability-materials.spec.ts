@@ -1,6 +1,6 @@
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { openScreen } from './helpers/nav';
 import { execFileSync } from 'node:child_process';
@@ -45,17 +45,7 @@ test('AV-8 materials decisions: expedite with maker-checker and supplier evidenc
   let roleId = '',
     identityId = '',
     context: any;
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
   await page.goto('/');
   await page.getByRole('link', { name: /sign in securely/i }).click();

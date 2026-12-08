@@ -4,7 +4,7 @@
 // who may read, maintain, approve, set up and remove, and what one company may see of another.
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { openScreen } from './helpers/nav';
 import { execFileSync } from 'node:child_process';
@@ -57,17 +57,7 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
     // This test changes the company's Reach settings, which are shared state, so what they were
     // before is kept and put back in the finally block.
     settingsBefore: any = null;
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
   await page.goto('/');
   await page.getByRole('link', { name: /sign in securely/i }).click();
@@ -639,6 +629,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
       duplicate_within_m: 30,
       retag_approval_m: 100,
       kyc_reminder_days: 7,
+      visit_norm_class_a: 4,
+      visit_norm_class_b: 2,
+      visit_norm_class_c: 1,
+      visit_norm_class_d: 1,
       version: 0,
     });
     await ok('reach/settings', 'PUT', {
@@ -646,6 +640,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
       duplicate_within_m: 30,
       retag_approval_m: 250,
       kyc_reminder_days: 7,
+      visit_norm_class_a: 4,
+      visit_norm_class_b: 2,
+      visit_norm_class_c: 1,
+      visit_norm_class_d: 1,
       version: 0,
     });
     expect((await ok('reach/settings')).settings).toMatchObject({
@@ -661,6 +659,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
         duplicate_within_m: 30,
         retag_approval_m: 250,
         kyc_reminder_days: 7,
+        visit_norm_class_a: 4,
+        visit_norm_class_b: 2,
+        visit_norm_class_c: 1,
+        visit_norm_class_d: 1,
         version: 0,
       },
       409,
@@ -674,6 +676,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
         duplicate_within_m: 30,
         retag_approval_m: 250,
         kyc_reminder_days: 7,
+        visit_norm_class_a: 4,
+        visit_norm_class_b: 2,
+        visit_norm_class_c: 1,
+        visit_norm_class_d: 1,
         version: 1,
       },
       400,
@@ -692,6 +698,81 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
       source: 'TYPED',
     });
     expect([stillInside.status, stillInside.moved! < 250]).toEqual(['APPLIED', true]);
+
+    // ---------- RCH-12: grading a shop, and what that changes ----------
+    // A shop that existed before grading is ungraded, and ungraded is a state, not a blank.
+    const ungraded = await find(p + 'r05');
+    expect(ungraded.outlet_class).toBe(null);
+    await ok(`reach/customers/${ungraded.id}`, 'PATCH', {
+      name: ungraded.name,
+      territory: p + 'T1',
+      beat: p + 'B1',
+      town: ungraded.town,
+      outlet_class: 'a',
+      phone: '',
+      rep: '',
+      buys_from: '',
+      sales_customer: '',
+      answers: { [p.toLowerCase() + '_trade_name']: 'Trade 5' },
+      version: ungraded.version,
+    });
+    // Typed in any case, kept as the one letter the list holds.
+    expect((await find(p + 'r05')).outlet_class).toBe('A');
+    // Four letters and nothing else. A shop cannot be graded into a class the company has no
+    // number for.
+    const badClass = await rejected(
+      `reach/customers/${ungraded.id}`,
+      'PATCH',
+      {
+        name: ungraded.name,
+        territory: p + 'T1',
+        beat: p + 'B1',
+        town: ungraded.town,
+        outlet_class: 'E',
+        phone: '',
+        rep: '',
+        buys_from: '',
+        sales_customer: '',
+        answers: { [p.toLowerCase() + '_trade_name']: 'Trade 5' },
+        version: (await find(p + 'r05')).version,
+      },
+      400,
+      /class A, B, C or D/,
+    );
+    expect(badClass.fields.map((f: any) => f.column)).toContain('outlet_class');
+    // A grade is given back, so the register and the phone read the same shop the same way.
+    const graded = sql(`SELECT outlet_class FROM trade_customers WHERE code='${p}R05'`);
+    expect(graded).toBe('A');
+    // The class norms are bounded, and nought is allowed: a class nobody calls on is an answer.
+    await rejected(
+      'reach/settings',
+      'PUT',
+      {
+        gps_verified_m: 25,
+        duplicate_within_m: 30,
+        retag_approval_m: 250,
+        kyc_reminder_days: 7,
+        visit_norm_class_a: 32,
+        visit_norm_class_b: 2,
+        visit_norm_class_c: 1,
+        visit_norm_class_d: 1,
+        version: (await ok('reach/settings')).settings.version,
+      },
+      400,
+      /whole number from 0 to 31/,
+    );
+    await ok('reach/settings', 'PUT', {
+      gps_verified_m: 25,
+      duplicate_within_m: 30,
+      retag_approval_m: 250,
+      kyc_reminder_days: 7,
+      visit_norm_class_a: 4,
+      visit_norm_class_b: 2,
+      visit_norm_class_c: 1,
+      visit_norm_class_d: 0,
+      version: (await ok('reach/settings')).settings.version,
+    });
+    expect((await ok('reach/settings')).settings.visit_norm_class_d).toBe(0);
 
     // ---------- Readiness ----------
     const readiness = await ok('reach/readiness');
@@ -893,6 +974,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
           duplicate_within_m: 30,
           retag_approval_m: 100,
           kyc_reminder_days: 7,
+          visit_norm_class_a: 4,
+          visit_norm_class_b: 2,
+          visit_norm_class_c: 1,
+          visit_norm_class_d: 1,
           version: 1,
         },
       ],
@@ -934,6 +1019,10 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
           duplicate_within_m: 30,
           retag_approval_m: 100,
           kyc_reminder_days: 7,
+          visit_norm_class_a: 4,
+          visit_norm_class_b: 2,
+          visit_norm_class_c: 1,
+          visit_norm_class_d: 1,
           version: 1,
         })
       ).status(),

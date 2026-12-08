@@ -32,7 +32,11 @@ export type PlannableBeat = {
   to_date?: string | null;
 };
 
+export type DayType = 'FIELD' | 'JOINT' | 'OFFICE' | 'TRAINING' | 'MEETING' | 'LEAVE';
+
 export type PlannedDay = {
+  day_type?: DayType | string;
+  joint_with?: string | null;
   work_date: string;
   beat_id: string | null;
   beat?: string;
@@ -68,11 +72,15 @@ export type PlanSettings = {
   plan_max_outlets?: number | string;
   plan_field_days_pct?: number | string;
   plan_followed_pct?: number | string;
+  plan_joint_days_min?: number | string;
 };
 
 export const WEEK_DAYS: Weekday[];
 export const PLAN_STATUSES: PlanStatus[];
 export const DAY_SOURCES: DaySource[];
+export const DAY_TYPES: DayType[];
+export const FIELD_DAY_TYPES: DayType[];
+export function isFieldDay(type: unknown): boolean;
 export const CHANGE_STATUSES: ChangeStatus[];
 export const ADHERENCE_STATUSES: AdherenceStatus[];
 export const COUNTED_STATUSES: AdherenceStatus[];

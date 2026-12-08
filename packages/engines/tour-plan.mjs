@@ -25,6 +25,25 @@ export const PLAN_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'SENT_BACK'];
 // refresh what it wrote without silently overwriting what a rep typed by hand.
 export const DAY_SOURCES = ['AUTO', 'MANUAL'];
 
+// What a planned day is for. The handover's v15 note names all six, and two of its rules cannot
+// be written down without them: office, meeting and training days count as followed, and a
+// month owes at least one joint working day (AS-R24).
+export const DAY_TYPES = ['FIELD', 'JOINT', 'OFFICE', 'TRAINING', 'MEETING', 'LEAVE'];
+
+// The two that walk a round. Everything that counts outlets, checks the outlet cap or measures
+// the field-day share asks this and not whether a beat happens to be attached — a joint day is
+// a field day the rep did not walk alone, and leaving it out of the share would push reps away
+// from the one kind of day the company asks for a minimum of.
+export const FIELD_DAY_TYPES = ['FIELD', 'JOINT'];
+
+export const isFieldDay = (type) => FIELD_DAY_TYPES.includes(String(type ?? 'FIELD'));
+
+// Days that are planned work but walk no round. The handover: "Office, meeting and training
+// days count as followed unless Attendance says absent." They are not field days, so nothing is
+// counted against a round — but they are days the company asked for, so they belong in the
+// denominator. Left out, a month half spent in training scored on half of itself.
+const DESK_DAY_TYPES = ['OFFICE', 'TRAINING', 'MEETING'];
+
 export const CHANGE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'];
 
 // Every verdict a date can carry. The first five are the milestone's own words; the last four
@@ -152,6 +171,10 @@ export function autoFill({ month, beats = [], holidays = [], weekOff = '' }) {
   const days = [];
   const clashes = [];
   const skipped = [];
+  // Every date the company expects work on, whether or not a beat was due. The three days the
+  // fill adds below are placed against this and not against the beat calendar: a month whose
+  // first working day has no beat still has a first working day.
+  const working = [];
 
   for (const date of dates) {
     if (holidayOn.has(date)) {
@@ -162,11 +185,13 @@ export function autoFill({ month, beats = [], holidays = [], weekOff = '' }) {
       skipped.push({ date, reason: 'WEEK_OFF', name: '' });
       continue;
     }
+    working.push(date);
     const due = ordered.filter((beat) => beatRunsOn(beat, date));
     if (!due.length) continue;
     const [chosen, ...rest] = due;
     days.push({
       work_date: date,
+      day_type: 'FIELD',
       beat_id: chosen.id,
       beat: chosen.code ?? '',
       town: chosen.town ?? '',
@@ -178,6 +203,51 @@ export function autoFill({ month, beats = [], holidays = [], weekOff = '' }) {
       clashes.push({ date, kept: chosen.code ?? '', dropped: other.code ?? '' });
   }
 
+  // Three days the handover's AR-TP2 asks the fill to lay out beyond the beat calendar: a
+  // review meeting on the first working day, office on the last Saturday, and one joint day.
+  //
+  // Each one takes a date the beat calendar may already have claimed, which is the point — the
+  // rep is not in two places at once. Taking the day replaces whatever was proposed for it, and
+  // because every row here is AUTO, re-running the fill still leaves a rep's own edits alone.
+  const byDate = new Map(days.map((d) => [d.work_date, d]));
+  const deskDay = (date, type, objective) => {
+    const row = {
+      work_date: date,
+      day_type: type,
+      beat_id: null,
+      beat: '',
+      town: '',
+      outlet_count: 0,
+      objective,
+      source: 'AUTO',
+    };
+    if (byDate.has(date)) Object.assign(byDate.get(date), row);
+    else {
+      days.push(row);
+      byDate.set(date, row);
+    }
+    return row;
+  };
+
+  const meetingOn = working[0] ?? null;
+  if (meetingOn) deskDay(meetingOn, 'MEETING', 'Monthly review meeting');
+
+  // The last Saturday the rep actually works. A company whose week off is Saturday has none,
+  // and then there is no office day — inventing one on a Friday would be guessing.
+  const officeOn = [...working].reverse().find((date) => weekdayOf(date) === 'SAT') ?? null;
+  if (officeOn && officeOn !== meetingOn) deskDay(officeOn, 'OFFICE', 'Office work');
+
+  // One joint day. The handover does not say which, so the rule is ours and is written down
+  // here rather than left to whichever date happened to sort first: the first field day from
+  // the middle of the month onwards, so the manager's day out lands mid-month and not on a
+  // rep's first morning. Falling back to the first field day covers a short month whose second
+  // half is all holidays.
+  const fieldDays = days.filter((d) => d.day_type === 'FIELD').map((d) => d.work_date);
+  const middle = working[Math.floor(working.length / 2)] ?? '';
+  const jointOn = fieldDays.find((date) => date >= middle) ?? fieldDays[0] ?? null;
+  if (jointOn) byDate.get(jointOn).day_type = 'JOINT';
+
+  days.sort((a, b) => (a.work_date < b.work_date ? -1 : 1));
   return { days, clashes, skipped };
 }
 
@@ -192,9 +262,15 @@ export function planChecks({ month, days = [], holidays = [], weekOff = '', sett
   const off = offDaysOf(weekOff);
   const working = dates.filter((d) => !holidayOn.has(d) && !off.includes(weekdayOf(d)));
 
-  const planned = (days ?? []).filter((d) => d.beat_id);
+  // A field day is one the rep walks a round on, which is now a question about the day's type
+  // and not about whether a beat happens to hang off it. Asked the old way, a joint working day
+  // with no beat chosen yet counted as no day at all, and an office day counted as a field day
+  // the moment somebody attached a beat to it.
+  const planned = (days ?? []).filter((d) => isFieldDay(d.day_type) && d.beat_id);
+  const jointDays = (days ?? []).filter((d) => String(d.day_type ?? '') === 'JOINT');
   const maxOutlets = Number(settings.plan_max_outlets ?? 0);
   const minPct = Number(settings.plan_field_days_pct ?? 0);
+  const minJoint = Number(settings.plan_joint_days_min ?? 0);
   const fieldPct = working.length ? Math.round((planned.length / working.length) * 100) : 0;
   const over = planned.filter((d) => maxOutlets > 0 && Number(d.outlet_count ?? 0) > maxOutlets);
 
@@ -224,6 +300,18 @@ export function planChecks({ month, days = [], holidays = [], weekOff = '', sett
             .join(', ')}.`
         : `No day asks for more than ${maxOutlets} outlets.`,
     },
+    // AS-R24. Zero turns it off for a company that does not work jointly, which is why the
+    // check reports itself as met rather than disappearing: a check that vanishes leaves a rep
+    // wondering whether it passed or was never asked.
+    {
+      code: 'JOINT_DAYS',
+      ok: jointDays.length >= minJoint,
+      message: !minJoint
+        ? 'This company asks for no joint working days.'
+        : jointDays.length >= minJoint
+          ? `${jointDays.length} joint working ${jointDays.length === 1 ? 'day' : 'days'} planned.`
+          : `${jointDays.length} joint working ${jointDays.length === 1 ? 'day' : 'days'} planned; this company asks for ${minJoint}.`,
+    },
   ];
 
   return {
@@ -231,6 +319,7 @@ export function planChecks({ month, days = [], holidays = [], weekOff = '', sett
     ready: checks.every((c) => c.ok),
     workingDays: working.length,
     fieldDays: planned.length,
+    jointDays: jointDays.length,
     fieldPct,
   };
 }
@@ -259,6 +348,9 @@ export function dayAdherence({
   const base = {
     date,
     status: 'NOT_PLANNED',
+    // Every row carries it, so a screen never has to ask the plan a second question to find
+    // out why a day it is looking at was counted the way it was.
+    dayType: planned ? String(planned.day_type ?? 'FIELD') : '',
     beat: planned?.beat ?? '',
     town: planned?.town ?? '',
     planned: 0,
@@ -270,6 +362,7 @@ export function dayAdherence({
   const wanted = idsOf(planned?.outlets);
   const onPlan = (visits ?? []).filter((v) => wanted.has(String(v.customer_id)));
   const offPlan = (visits ?? []).length - onPlan.length;
+  const dayType = String(planned?.day_type ?? 'FIELD');
 
   if (settled)
     return {
@@ -279,6 +372,27 @@ export function dayAdherence({
       offPlan,
       leave: verdict.leave ?? '',
     };
+
+  // A day the rep planned to spend at a desk. The handover counts it as followed — they did
+  // what the month said they would — with one exception it names itself: unless attendance says
+  // they were not there at all. Attendance has already settled a holiday, a week off and
+  // approved leave above, so the only verdict that can still contradict an office day is a
+  // plain absence, and that is a missed day like any other.
+  //
+  // The future cut comes first for the same reason it does on a field day: next Friday's review
+  // meeting has not been attended yet, and a month read today must not score itself on days
+  // that have not happened.
+  if (planned && DESK_DAY_TYPES.includes(dayType)) {
+    const desk = { ...base, dayType, offPlan, visited: onPlan.length };
+    if (today && String(date) >= String(today)) return { ...desk, status: 'TO_COME' };
+    if (verdict && verdict.status === 'ABSENT') return { ...desk, status: 'MISSED', percent: 0 };
+    return { ...desk, status: 'FOLLOWED', percent: 100 };
+  }
+
+  // Leave the rep wrote into the month before applying for it. It is not a field day and it is
+  // not a failure; the day is simply not one the plan asked anybody to walk. If the leave was
+  // actually approved, the attendance verdict settled it above and this is never reached.
+  if (planned && dayType === 'LEAVE') return { ...base, dayType, status: 'LEAVE', offPlan };
 
   if (!planned || !planned.beat_id)
     return {
@@ -290,7 +404,7 @@ export function dayAdherence({
   // What the round asked for. The stop list is the truth; the number typed into the plan is the
   // fallback for a beat whose outlets have not been listed yet.
   const target = wanted.size || Number(planned.outlet_count ?? 0);
-  const row = { ...base, planned: target, visited: onPlan.length, offPlan };
+  const row = { ...base, dayType, planned: target, visited: onPlan.length, offPlan };
 
   // A day that has not finished yet is not a day anybody missed.
   //

@@ -24,6 +24,7 @@ import {
   fenceVerdict,
   fieldDay,
   roundSummary,
+  visitNorm,
   visitVerdict,
 } from '../engines/visit.mjs';
 
@@ -55,10 +56,11 @@ export async function visitFormFor(db, typeId) {
 
 // What the fence is measured against, and what the type says a real call takes. A customer that
 // is not active is still readable, because a visit may be read back long after a shop closed.
-export async function callableCustomer(db, customerId) {
+export async function callableCustomer(db, customerId, settings = null) {
   const row = (
     await db.query(
       `SELECT c.id,c.code,c.name,c.town,c.status,c.beat_id,c.latitude,c.longitude,c.type_id,
+              c.outlet_class,
               t.code AS type,t.name AS type_name,t.checkin_radius_m,t.min_visit_minutes,
               -- RCH-11: what a counter of this kind is supposed to see in a month. Without it a
               -- count of visits on the outlet screen is a number with nothing to mean anything
@@ -71,14 +73,22 @@ export async function callableCustomer(db, customerId) {
       [customerId],
     )
   ).rows[0];
-  return row
-    ? {
-        ...row,
-        checkin_radius_m: n(row.checkin_radius_m),
-        min_visit_minutes: n(row.min_visit_minutes),
-        visit_norm_per_month: n(row.visit_norm_per_month),
-      }
-    : null;
+  if (!row) return null;
+  // The grade decides the norm when the outlet has one; otherwise the type does, which is what
+  // every outlet did before grades existed. Resolved here rather than on each screen, so the
+  // phone and the browser cannot disagree about how many calls one shop is owed.
+  const norm = visitNorm({
+    outletClass: row.outlet_class,
+    typeNorm: row.visit_norm_per_month,
+    settings: settings ?? (await reachSettings(db)),
+  });
+  return {
+    ...row,
+    checkin_radius_m: n(row.checkin_radius_m),
+    min_visit_minutes: n(row.min_visit_minutes),
+    visit_norm_per_month: norm.norm,
+    visit_norm_from: norm.from,
+  };
 }
 
 // ---------- Reading visits ----------

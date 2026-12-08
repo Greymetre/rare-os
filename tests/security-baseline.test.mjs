@@ -301,7 +301,95 @@ test('RCH-2 attendance keeps every record it writes, and a rep marks only their 
   // The payout file has a column for them, or its counts no longer add up to `days` and the
   // difference reads as absence to whoever opens it.
   assert.match(attendanceDb, /to_come: register\.totals\.TO_COME/);
-  assert.match(attendanceDb, /'not_on_roster',\n  'to_come',\n  'paid_days',/);
+  assert.match(attendanceDb, /'not_on_roster',\n  'to_come',\n  'worked_off_day',\n  'paid_days',/);
+  // AR-ATT1 and the comp-off, which were both missing until the handover was cross-checked.
+  //
+  // A day off that was worked must outrank the day off it displaced, or the only evidence that
+  // the company owes a day back is lost — and because the whole register is recalculated on
+  // read, it is lost retrospectively, for every month already gone.
+  //
+  // Read the list out first and assert against that, never against the whole file with a lazy
+  // `[\s\S]*?` between the two names: the engine mentions WORKED_OFF_DAY in three other places,
+  // so such a pattern matches happily with the entry deleted from the list. The same shape of
+  // hole let a broken settings panel pass its own guard.
+  const dayStatuses = /DAY_STATUSES = \[[\s\S]*?\n\];/.exec(attendanceEngine)?.[0] ?? '';
+  assert.ok(dayStatuses, 'DAY_STATUSES is not declared where this test can read it');
+  assert.match(dayStatuses, /'WORKED_OFF_DAY',/);
+  for (const displaced of ["'HOLIDAY'", "'WEEK_OFF'"])
+    assert.ok(
+      dayStatuses.indexOf("'WORKED_OFF_DAY'") < dayStatuses.indexOf(displaced),
+      `a worked off-day must outrank ${displaced}`,
+    );
+  assert.match(
+    attendanceEngine,
+    /if \(\(holiday \|\| weekOff\) && punch && punch\.start_time && punch\.counts_present !== false\) \{/,
+  );
+  // It is paid like the worked day it was. The comp-off is the separate half of what is owed.
+  assert.match(
+    attendanceEngine,
+    /row\.status === 'PRESENT' \|\| row\.status === 'LATE' \|\| row\.status === 'WORKED_OFF_DAY'/,
+  );
+  // Which leave type collects the earned days is a flag on the type, never the code `CO`: a
+  // company names its own leave types, and a partial unique index is what stops two of them
+  // being credited with the same day.
+  const compOff = read('db/migrations/042_attendance_comp_off.sql');
+  assert.match(compOff, /ADD COLUMN earned_from_off_days boolean NOT NULL DEFAULT false/);
+  assert.match(
+    compOff,
+    /CREATE UNIQUE INDEX leave_types_earned_idx ON leave_types\(tenant_id\)\s*\n\s*WHERE earned_from_off_days AND deleted_at IS NULL/,
+  );
+  assert.doesNotMatch(attendanceDb, /code\s*===\s*'CO'/);
+  assert.match(attendanceDb, /type\.earned_from_off_days \? earned : 0/);
+  // The balance counts them with the register, not with a rule of its own, so the two screens
+  // cannot disagree about whether a given Sunday was worked.
+  assert.match(
+    attendanceDb,
+    /const earned = monthlyRegister\(\{[\s\S]*?\}\)\.totals\.WORKED_OFF_DAY;/,
+  );
+  assert.match(attendanceDb, /left: half\(quota \+ credited - taken - pending\)/);
+
+  // AR-ATT1: the reminder is counted from the shift START plus its grace. Measured from the end
+  // — which is what this build did — it arrives after everyone has gone home, which is a report
+  // and not a reminder. Both readers must agree, so the engine's rule and the Overview's SQL are
+  // pinned together, and the old column name must be gone from the code entirely.
+  assert.match(
+    attendanceEngine,
+    /export function notStartedAfter\(shift, afterMinutes\)[\s\S]*?return startsAt \+ Number\(shift\?\.grace_minutes \?\? 0\) \+ Number\(afterMinutes \?\? 0\);/,
+  );
+  assert.match(
+    attendanceDb,
+    /notStartedAfter\(shiftOf\(rep\), settings\.not_started_after_minutes\)/,
+  );
+  const overviewDb = read('packages/schema/reach-overview-db.mjs');
+  assert.match(
+    overviewDb,
+    /\(\(\$1::date \+ s\.starts_at\) AT TIME ZONE \$4\)\s*\n\s*\+ \(\(coalesce\(s\.grace_minutes,0\) \+ \$3\) \|\| ' minutes'\)::interval < now\(\)/,
+  );
+  assert.doesNotMatch(overviewDb, /s\.ends_at\) AT TIME ZONE \$4\) \+ \(\$3/);
+  for (const file of [
+    'packages/schema/attendance-db.mjs',
+    'packages/schema/reach-overview-db.mjs',
+    'packages/schema/customers-db.mjs',
+    'apps/api/src/reach-attendance.controller.ts',
+    'apps/web/src/reach-attendance.tsx',
+  ])
+    assert.doesNotMatch(read(file), /absent_after_minutes/, `${file} still reads the old setting`);
+
+  // Applying for leave makes the two checks the handover asks for and this build did not. Both
+  // are the register's own arithmetic — `leaveCost` is `leaveDays`, which settles holidays and
+  // weekly offs — so the refusal a rep sees agrees with the balance on the screen behind it.
+  const attendanceController = read('apps/api/src/reach-attendance.controller.ts');
+  assert.match(
+    attendanceController,
+    /const cost = await leaveCost\(db, rep, \{ from, to, halfDay \}\);/,
+  );
+  assert.match(attendanceController, /if \(cost === 0\)\n\s*invalid\(\[/);
+  assert.match(attendanceController, /if \(line && hasQuota && cost > line\.left\)/);
+  assert.match(
+    attendanceDb,
+    /export async function leaveCost\(db, rep, \{ from, to, halfDay = false \}\)/,
+  );
+
   // And the same date earns no allowance, by its own sentence rather than the absence one.
   const expenseEngine = read('packages/engines/expense.mjs');
   assert.doesNotMatch(expenseEngine, /NOT_AT_WORK = \[[^\]]*'TO_COME'/);
@@ -402,6 +490,179 @@ test('RCH-3 tour plans are built by the rep who walks them, and nothing is delet
   // A check-in from outside a shop's radius is recorded and flagged, never refused: rejecting it
   // loses a real visit and teaches the salesman to distrust the app.
   assert.match(migration, /out_of_fence boolean NOT NULL DEFAULT false/);
+
+  // ---------- What a planned day is for ----------
+  //
+  // Every planned day used to be a field day, because a day was a beat and nothing else. Two of
+  // the handover's rules cannot be stated without a type on the day, and both were missing: a
+  // desk day counts as followed, and a month owes at least one joint working day (AS-R24).
+  const dayTypes = read('db/migrations/044_tour_day_type.sql');
+  assert.match(
+    dayTypes,
+    /ADD COLUMN day_type text NOT NULL DEFAULT 'FIELD'\s*\n\s*CHECK \(day_type IN \('FIELD','JOINT','OFFICE','TRAINING','MEETING','LEAVE'\)\)/,
+  );
+  // A day that walks no round promises no outlets. Said in the table as well as in the code,
+  // because an office day carrying twelve outlets is a number somebody will eventually read.
+  assert.match(
+    dayTypes,
+    /tour_plan_days_outlets_need_field[\s\S]{0,200}day_type IN \('FIELD','JOINT'\) OR \(beat_id IS NULL AND outlet_count = 0\)/,
+  );
+  assert.match(dayTypes, /tour_plan_changes_outlets_need_field/);
+  // Out with somebody means somebody on the roster, and only on a joint day.
+  assert.match(
+    dayTypes,
+    /tour_plan_days_joint_with_type[\s\S]{0,120}joint_with IS NULL OR day_type = 'JOINT'/,
+  );
+  assert.match(
+    dayTypes,
+    /tour_plan_days_joint_with_rep[\s\S]{0,160}REFERENCES field_reps\(tenant_id, id\)/,
+  );
+  assert.match(dayTypes, /plan_joint_days_min integer NOT NULL DEFAULT 1/);
+
+  const tourEngine = read('packages/engines/tour-plan.mjs');
+  const dayTypeList = /DAY_TYPES = \[[\s\S]*?\];/.exec(tourEngine)?.[0] ?? '';
+  assert.ok(dayTypeList, 'DAY_TYPES is not declared where this test can read it');
+  for (const type of ['FIELD', 'JOINT', 'OFFICE', 'TRAINING', 'MEETING', 'LEAVE'])
+    assert.match(dayTypeList, new RegExp(`'${type}'`));
+  // A joint day is a field day. Left out of the share, the one kind of day the company asks a
+  // minimum of would be the one kind that costs a rep their field-day percentage.
+  assert.match(tourEngine, /FIELD_DAY_TYPES = \['FIELD', 'JOINT'\]/);
+  // The share is measured by what the day is for, not by whether a beat happens to hang off it.
+  assert.match(
+    tourEngine,
+    /\(days \?\? \[\]\)\.filter\(\(d\) => isFieldDay\(d\.day_type\) && d\.beat_id\)/,
+  );
+  // A desk day counts as followed, with the single exception the handover names — and the
+  // future cut comes first, or a month could be banked on days that have not happened.
+  assert.match(
+    tourEngine,
+    /if \(planned && DESK_DAY_TYPES\.includes\(dayType\)\) \{[\s\S]{0,400}?if \(today && String\(date\) >= String\(today\)\) return \{ \.\.\.desk, status: 'TO_COME' \};[\s\S]{0,200}?if \(verdict && verdict\.status === 'ABSENT'\) return \{ \.\.\.desk, status: 'MISSED', percent: 0 \};[\s\S]{0,120}?return \{ \.\.\.desk, status: 'FOLLOWED', percent: 100 \};/,
+  );
+  assert.match(tourEngine, /DESK_DAY_TYPES = \['OFFICE', 'TRAINING', 'MEETING'\]/);
+  // AR-TP2's three days: a review meeting on the first working day, office on the last Saturday
+  // the rep actually works, and one joint day.
+  assert.match(tourEngine, /deskDay\(meetingOn, 'MEETING', 'Monthly review meeting'\)/);
+  assert.match(tourEngine, /weekdayOf\(date\) === 'SAT'/);
+  assert.match(tourEngine, /byDate\.get\(jointOn\)\.day_type = 'JOINT'/);
+
+  // The type survives the round trip: it is written, read back, and carried through a change
+  // request. A column nothing writes to is worse than no column, because the screen above it
+  // looks like it works.
+  const tourDb = read('packages/schema/tour-db.mjs');
+  assert.match(tourDb, /day_type=EXCLUDED\.day_type/);
+  assert.match(tourDb, /d\.day_type, d\.joint_with/);
+  assert.match(tourDb, /dayType: change\.day_type \?\? 'FIELD'/);
+  assert.match(tourDb, /previous\?\.day_type \?\? 'FIELD'/);
+  // A desk day is stored with no round, whatever the screen sent up with it — and that has to
+  // hold in BOTH writers. The two functions carry the same three lines, so a pattern matched
+  // against the whole file is satisfied by either one of them and says nothing about the other:
+  // breaking the change-request writer alone would have passed. Each function is read out and
+  // asked separately.
+  for (const fn of ['savePlanDay', 'requestDayChange']) {
+    const body =
+      new RegExp(`export async function ${fn}\\([\\s\\S]*?\\n\\}`).exec(tourDb)?.[0] ?? '';
+    assert.ok(body, `${fn} is not declared where this test can read it`);
+    assert.match(body, /walks \? \(beatId \?\? null\) : null/, `${fn} keeps a round on a desk day`);
+    assert.match(body, /walks \? \(town \?\? ''\) : ''/, `${fn} keeps a town on a desk day`);
+    assert.match(
+      body,
+      /walks && beatId \? \(outletCount \?\? 0\) : 0/,
+      `${fn} keeps outlets on a desk day`,
+    );
+  }
+});
+
+test('RCH-12 grades a shop without storing its norm, and a day objective is picked, not typed', () => {
+  const grade = read('db/migrations/045_outlet_class_and_objectives.sql');
+  // A grade is optional: every shop that existed before grading is ungraded, and ungraded is a
+  // real state, not a blank waiting to be filled. A NOT NULL with a default would have graded
+  // the whole register overnight.
+  assert.match(
+    grade,
+    /ADD COLUMN outlet_class text\s*\n\s*CHECK \(outlet_class IS NULL OR outlet_class IN \('A','B','C','D'\)\)/,
+  );
+  assert.doesNotMatch(grade, /outlet_class text NOT NULL/);
+  // The norm per class is a number on the settings, not on the shop. Storing it on the shop
+  // would freeze today's answer onto every row and leave the company unable to change it.
+  for (const klass of ['a', 'b', 'c', 'd'])
+    assert.match(
+      grade,
+      new RegExp(`visit_norm_class_${klass} integer NOT NULL DEFAULT \\d+`),
+      `the class ${klass.toUpperCase()} norm is not a setting`,
+    );
+  assert.doesNotMatch(grade, /trade_customers ADD COLUMN visit_norm/);
+  // The objectives are a master: soft-deleted, tenant-scoped, and with no DELETE granted.
+  assert.match(grade, /CREATE TABLE tour_objectives/);
+  assert.match(
+    grade,
+    /CREATE POLICY tenant_scope ON tour_objectives[\s\S]{0,400}nullif\(current_setting\('app\.tenant_id', true\), ''\)::uuid[\s\S]{0,200}WITH CHECK/,
+  );
+  assert.match(grade, /GRANT SELECT, INSERT, UPDATE ON tour_objectives TO rare_app/);
+  assert.doesNotMatch(grade, /GRANT[^;]*DELETE[^;]*tour_objectives/);
+
+  // The class beats the type, and nought from a class is an answer, not a missing value. The
+  // engine is where this lives, so a screen cannot quietly resolve it a different way.
+  const visitEngine = read('packages/engines/visit.mjs');
+  const norm = /export function visitNorm\([\s\S]*?\n\}/.exec(visitEngine)?.[0] ?? '';
+  assert.ok(norm, 'visitNorm is not declared where this test can read it');
+  assert.match(norm, /return \{ norm, from: 'CLASS', outletClass: grade \}/);
+  // The class is only skipped when the company has said nothing at all for it. Treating 0 as
+  // nothing is the bug this guards: a class D shop owed no calls would fall back to its type.
+  assert.match(norm, /value !== undefined && value !== null && value !== ''/);
+  assert.doesNotMatch(norm, /if \(value\)/);
+  // Both readers resolve it through the engine. The phone's own bootstrap is the one that
+  // matters most: a norm resolved on the server and a different one on the handset is worse
+  // than no norm at all.
+  for (const file of ['packages/schema/visit-db.mjs', 'packages/schema/device-db.mjs'])
+    assert.match(
+      read(file),
+      /visitNorm\(\{/,
+      `${file} does not resolve the norm through the engine`,
+    );
+
+  // A day's purpose is a row in the company's list, and the name is copied onto the day so a
+  // plan still reads correctly after the list is edited. Both writers carry the column.
+  const tourDb = read('packages/schema/tour-db.mjs');
+  for (const fn of ['savePlanDay', 'requestDayChange']) {
+    const body =
+      new RegExp(`export async function ${fn}\\([\\s\\S]*?\\n\\}`).exec(tourDb)?.[0] ?? '';
+    assert.ok(body, `${fn} is not declared where this test can read it`);
+    assert.match(body, /objective_id/, `${fn} does not write the day's objective`);
+    assert.match(body, /objectiveId \?\? null/, `${fn} does not pass the day's objective through`);
+  }
+  // The list is split, and the split is enforced on the API, not only hidden on the screen.
+  const tourApi = read('apps/api/src/reach-tour.controller.ts');
+  const resolver = /async function objectiveFor\([\s\S]*?\n\}/.exec(tourApi)?.[0] ?? '';
+  assert.ok(resolver, 'objectiveFor is not declared where this test can read it');
+  assert.match(resolver, /walks \? !row\.for_field : !row\.for_desk/);
+  assert.match(resolver, /column: 'objective_id'/);
+  // Both routes run it. Accepting an objective on one route and not the other is how a desk
+  // objective would end up on a field day.
+  assert.equal(
+    (tourApi.match(/await objectiveFor\(db, askedObjective, dayType\)/g) ?? []).length,
+    2,
+    'a route accepts an objective without checking it against the day type',
+  );
+
+  // AR-TP3 and AR-TP4: both are counted in SQL and both name a right that opens their screen.
+  const overview = read('packages/engines/reach-overview.mjs');
+  const overviewDb = read('packages/schema/reach-overview-db.mjs');
+  for (const kind of ['VISIT_OFF_PLAN', 'LEAVE_ON_FIELD_DAY']) {
+    assert.match(overview, new RegExp(`${kind}: \\{`), `${kind} is not a proposal`);
+    assert.match(overview, new RegExp(`${kind}: 'reach\\.[a-z_]+'`), `${kind} needs no right`);
+    assert.match(overviewDb, new RegExp(`AS "${kind}"`), `${kind} is never counted`);
+  }
+  // A clash on a day already gone by is the adherence board's business, and a day somebody is
+  // already moving is not a clash anybody needs told of. Dropping either turns this proposal
+  // into a permanent number nobody can clear.
+  const clash =
+    /\(SELECT count\(\*\)::int FROM leave_requests l[\s\S]*?AS "LEAVE_ON_FIELD_DAY"/.exec(
+      overviewDb,
+    )?.[0] ?? '';
+  assert.ok(clash, 'the leave-on-a-field-day count is not where this test can read it');
+  assert.match(clash, /d\.work_date >= \$1::date/);
+  assert.match(clash, /ch\.status='PENDING'/);
+  assert.match(clash, /d\.day_type IN \('FIELD','JOINT'\) AND d\.beat_id IS NOT NULL/);
 });
 
 test('RCH-4 records every call, never refuses one for being far away, and never duplicates it', () => {
@@ -740,6 +1001,128 @@ test('RCH-6 freezes a policy once it governs, and stores no amount at all', () =
   // refuses a DELETE here outright, so this is the only shape that works.
   assert.doesNotMatch(layer, /DELETE FROM expense_/);
   assert.match(layer, /ON CONFLICT \(tenant_id,policy_id,category_id,key\) DO UPDATE/);
+});
+
+test('RCH-6 depth: the window, the flags, the daily cap and the unsigned claim', () => {
+  const sql = read('db/migrations/046_expense_depth.sql');
+  // Where each number lives is the whole argument of this module. A number that changes an
+  // amount goes on the policy version, which is frozen once it starts; a number that changes a
+  // route goes in settings. Putting the daily cap in settings would let somebody move what was
+  // approved last fortnight by typing in a box today.
+  assert.match(sql, /ALTER TABLE expense_policy_rates ADD COLUMN day_units_cap numeric/);
+  assert.doesNotMatch(sql, /reach_settings ADD COLUMN[^;]*day_units_cap/);
+  for (const key of [
+    'expense_auto_approve_upto',
+    'expense_line_age_days',
+    'expense_duplicate_check',
+  ])
+    assert.match(
+      sql,
+      new RegExp(`ALTER TABLE reach_settings ADD COLUMN ${key}`),
+      `${key} is not a setting`,
+    );
+  // The handover's submit-within is 5 and this build shipped 15. Only the default moves: an
+  // UPDATE here would shorten a live window under reps who are entitled to today's.
+  assert.match(sql, /ALTER COLUMN expense_window_days SET DEFAULT 5/);
+  assert.doesNotMatch(sql, /UPDATE reach_settings SET expense_window_days/);
+  // Nothing new is granted and no table is made, so no new right can have slipped in.
+  assert.doesNotMatch(sql, /\bGRANT\b/);
+  assert.doesNotMatch(sql, /CREATE TABLE/);
+
+  const engine = read('packages/engines/expense.mjs');
+  // A flag is a flag. The amount is untouched and only a person decides what to do about it —
+  // which is the difference between this build and one that quietly refuses a rep's fuel.
+  const flags = /export const FLAG_REASONS = \[([\s\S]*?)\];/.exec(engine)?.[1] ?? '';
+  assert.ok(flags, 'the flag reasons are not where this test can read them');
+  for (const flag of ['NOT_WORKED_DAY', 'POSSIBLE_DUPLICATE'])
+    assert.ok(flags.includes(flag), `${flag} is not counted as a flag`);
+  // Auto-approval skips a signature, never a flag and never a missing receipt.
+  const auto = /export function autoApprove\([\s\S]*?\n\}/.exec(engine)?.[0] ?? '';
+  assert.ok(auto, 'autoApprove is not where this test can read it');
+  assert.match(auto, /totals\.blocked[\s\S]{0,80}totals\.flagged/);
+  assert.match(auto, /limit <= 0\) return false/);
+  // Which of two lines on one day loses the day's allowance. It is the one entered later, and
+  // it has to be read from when it was entered: ordering by id looked settled and was not,
+  // because an id is a random uuid — so a line added in the evening could take the room from
+  // one added in the morning and change an amount the rep had already been shown.
+  const order = /const enteredFirst = \(a, b\) =>[\s\S]*?;\n/.exec(engine)?.[0] ?? '';
+  assert.ok(order, 'the line order is not where this test can read it');
+  assert.match(order, /created_at/);
+  assert.ok(
+    order.indexOf('created_at') < order.indexOf('a.id'),
+    'the id decides the order before the moment the line was entered does',
+  );
+  // And it has to reach the engine, or the comparator silently falls back to the id again.
+  assert.match(read('packages/schema/expense-db.mjs'), /AS created_at/);
+
+  // The claim window is asked of every category, not only the daily allowance: a cab booked for
+  // next Tuesday and a four-month-old hotel bill are both things a claim cannot answer for.
+  // The closing brace of the whole function, not the one that ends its argument list: the
+  // signature here is a destructured object, so `\n}` alone stops four lines in.
+  const line = /export function lineAmount\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? '';
+  assert.ok(line, 'lineAmount is not where this test can read it');
+  const window = line.slice(line.indexOf('const spendDate'), line.indexOf("'TOO_OLD'"));
+  assert.ok(window, 'the claim window is not where this test can read it');
+  assert.match(window, /if \(today && spendDate\)/);
+  assert.doesNotMatch(window, /basis === 'DAILY'/);
+
+  // The approval is written through the same route an approver uses, with nobody against it,
+  // so the claim's own history says plainly that no person signed it.
+  const api = read('apps/api/src/reach-expense.controller.ts');
+  const submit = /async submit\(@Req\(\) req: Request\) \{[\s\S]*?\n  \}/.exec(api)?.[0] ?? '';
+  assert.ok(submit, 'the submit route is not where this test can read it');
+  assert.match(submit, /autoApprove\(\{ totals: priced, upto: autoUpto \}\)/);
+  assert.match(submit, /decideClaim\(db, null, \{/);
+  assert.match(submit, /expense\.claim_auto_approved/);
+  // The limit is read from the saved settings and never from the request: `body()` is an
+  // allow-list, and a claim that carried its own approval limit would approve itself.
+  assert.match(submit, /settings\.expense_auto_approve_upto/);
+  assert.doesNotMatch(submit, /raw\.expense_auto_approve_upto/);
+  // And the table has to let that row exist. Its old check paired the signer and the moment so
+  // tightly that an approval nobody signed was a database error, which is how the first
+  // automatic approval came back as a 500. The pairing is replaced, never simply dropped: a
+  // name recorded at no time at all is still refused, because that is a half-written decision
+  // rather than a true one.
+  assert.match(sql, /DROP CONSTRAINT/);
+  assert.match(sql, /\(manager_by IS NULL\) = \(manager_at IS NULL\)/);
+  assert.match(
+    sql,
+    /ADD CONSTRAINT expense_claims_manager_decided_at\s*\n\s*CHECK \(manager_by IS NULL OR manager_at IS NOT NULL\)/,
+  );
+  // Finance still cannot have seen a claim the manager stage never settled — asked of the
+  // moment now, so an auto-passed claim sent on to finance is not refused for having no name.
+  assert.match(
+    sql,
+    /ADD CONSTRAINT expense_claims_finance_after_manager\s*\n\s*CHECK \(finance_by IS NULL OR manager_at IS NOT NULL\)/,
+  );
+  // A dropped constraint this migration cannot find is an error, not a skip: a half-applied
+  // migration would leave a table that refuses the rule the code above it now relies on.
+  assert.equal((sql.match(/RAISE EXCEPTION/g) ?? []).length, 3);
+
+  // AR-CUS1, and the setting that had a column, a default, a validator and a field on the
+  // settings screen with nothing in the build reading it.
+  const overviewDb = read('packages/schema/reach-overview-db.mjs');
+  assert.match(overviewDb, /settings\.kyc_reminder_days/);
+  assert.match(overviewDb, /AS "KYC_BLOCKING_ORDERS"/);
+  assert.match(overviewDb, /AS "CLAIM_NOT_SENT"/);
+  const blocked =
+    /\(SELECT count\(\*\)::int FROM trade_customers c[\s\S]*?AS "KYC_BLOCKING_ORDERS"/.exec(
+      overviewDb,
+    )?.[0] ?? '';
+  assert.ok(blocked, 'the blocked-shop count is not where this test can read it');
+  // Only a type that actually needs papers to order, only a document the type requires, and
+  // only where nothing is verified. Drop any one and this becomes a number nobody can clear.
+  assert.match(blocked, /t\.kyc_before_order/);
+  assert.match(blocked, /r\.requirement='R'/);
+  assert.match(blocked, /d\.status='VERIFIED'/);
+  assert.match(blocked, /\$5 \|\| ' days'/);
+  // An empty draft is the shell the screen opens, not a claim anybody is out of pocket for.
+  const unsent =
+    /\(SELECT count\(\*\)::int FROM expense_claims c[\s\S]*?AS "CLAIM_NOT_SENT"/.exec(
+      overviewDb,
+    )?.[0] ?? '';
+  assert.match(unsent, /EXISTS \(SELECT 1 FROM expense_lines l/);
+  assert.match(unsent, /c\.period_to < \$1::date/);
 });
 
 test('RCH-7 counts what is there and has no way to change any of it', () => {

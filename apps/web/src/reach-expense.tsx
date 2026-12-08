@@ -15,6 +15,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useApi, download } from './api-client';
 import { Modal } from './modal';
 import { scaleDown } from './reach';
+import { FLAG_REASONS, LINE_REASONS } from '../../../packages/engines/expense.mjs';
 
 const STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Being filled in',
@@ -36,16 +37,10 @@ const PLACE_LABEL: Record<string, string> = {
   OUTSTATION: 'Away overnight',
 };
 // The same sentences the engine gives, printed as they are.
-const REASON_LABEL: Record<string, string> = {
-  NOT_AT_WORK: 'the register says the rep was not at work that day',
-  HALF_DAY: 'the register says the rep worked half a day, so the policy pays its half-day share',
-  NO_RATE: 'the policy sets no rate for this',
-  NO_POLICY: 'no policy version was in force on that date',
-  CAPPED: 'the policy caps this',
-  PERIOD_CAPPED: 'the policy caps this over the whole claim',
-  MONTH_CAPPED: 'the policy caps this over the whole month, and the month is already spent',
-  RECEIPT_MISSING: 'a receipt is needed above the policy limit',
-};
+// Why a line is not simply what was asked for, in the engine's own words. Imported rather than
+// copied: the screen's own list had already fallen behind by one reason, which is how a rep ends
+// up reading a bare code where a sentence should be.
+const REASON_LABEL: Record<string, string> = LINE_REASONS;
 const BASIS_HELP: Record<string, string> = {
   KM: 'Kilometres, at the rate for the vehicle.',
   DAILY: 'One day’s allowance, at the rate for where the day was spent.',
@@ -89,10 +84,25 @@ function Pill({ status }: { status: string }) {
 // reading a total should never have to guess where the difference went.
 function Reasons({ reasons }: { reasons: string[] }) {
   if (!reasons?.length) return <span className="hint">—</span>;
+  // A flag is not a reason the line earns less — nothing was taken off for it. Printed apart
+  // and marked, so an approver can tell "the policy reduced this" from "somebody should look at
+  // this", which are different jobs and only one of them is theirs.
+  const flags = reasons.filter((r) => FLAG_REASONS.includes(r));
+  const took = reasons.filter((r) => !FLAG_REASONS.includes(r));
   return (
-    <span className={reasons.includes('RECEIPT_MISSING') ? 'field-error' : 'hint'}>
-      {reasons.map((r) => REASON_LABEL[r] ?? r).join('; ')}
-    </span>
+    <>
+      {took.length > 0 && (
+        <span className={took.includes('RECEIPT_MISSING') ? 'field-error' : 'hint'}>
+          {took.map((r) => REASON_LABEL[r] ?? r).join('; ')}
+        </span>
+      )}
+      {flags.length > 0 && (
+        <span className="line-flag" title="Nothing was taken off for this. Please look.">
+          {flags.map((r) => REASON_LABEL[r] ?? r).join('; ')}
+        </span>
+      )}
+      {took.length === 0 && flags.length === 0 && <span className="hint">—</span>}
+    </>
   );
 }
 
@@ -1081,6 +1091,9 @@ export function ExpenseSetup({
       expense_fortnightly: settings.expense_fortnightly === true,
       expense_window_days: Number(settings.expense_window_days),
       expense_finance_above: Number(settings.expense_finance_above),
+      expense_auto_approve_upto: Number(settings.expense_auto_approve_upto),
+      expense_line_age_days: Number(settings.expense_line_age_days),
+      expense_duplicate_check: settings.expense_duplicate_check === true,
       version: settings.version,
     })
       .then((d) => reload(d.message))
@@ -1238,6 +1251,59 @@ export function ExpenseSetup({
           {fieldErrors.expense_finance_above && (
             <span className="field-error">{fieldErrors.expense_finance_above}</span>
           )}
+        </label>
+        <label>
+          Approve a clean claim without asking anybody, up to
+          <input
+            value={settings.expense_auto_approve_upto}
+            inputMode="decimal"
+            disabled={busy || !canEdit}
+            onChange={(e) =>
+              setSettings({ ...settings, expense_auto_approve_upto: e.target.value })
+            }
+          />
+          <span className="hint">
+            A claim at or under this, with nothing flagged and nothing missing a receipt, is
+            approved as it is sent and reaches no desk. Nought means every claim is signed by
+            somebody, however small.
+          </span>
+          {fieldErrors.expense_auto_approve_upto && (
+            <span className="field-error">{fieldErrors.expense_auto_approve_upto}</span>
+          )}
+        </label>
+        <label>
+          How far back a claim may reach, in days
+          <input
+            value={settings.expense_line_age_days}
+            inputMode="numeric"
+            disabled={busy || !canEdit}
+            onChange={(e) => setSettings({ ...settings, expense_line_age_days: e.target.value })}
+          />
+          <span className="hint">
+            A spend older than this earns nothing and says so on the line; it is not refused, so the
+            rep&rsquo;s own record of it survives. This is a different question from the deadline
+            above: that one is about the claim, this one about the spend. Nought means no age limit.
+          </span>
+          {fieldErrors.expense_line_age_days && (
+            <span className="field-error">{fieldErrors.expense_line_age_days}</span>
+          )}
+        </label>
+        <label>
+          Point out possible duplicates
+          <select
+            value={settings.expense_duplicate_check ? 'ON' : 'OFF'}
+            disabled={busy || !canEdit}
+            onChange={(e) =>
+              setSettings({ ...settings, expense_duplicate_check: e.target.value === 'ON' })
+            }
+          >
+            <option value="ON">Yes — flag the same spend twice on one day</option>
+            <option value="OFF">No</option>
+          </select>
+          <span className="hint">
+            Only a flag for the approver to look at. No amount changes either way, and nothing is
+            ever refused for it.
+          </span>
         </label>
         {canEdit && (
           <button className="button primary" disabled={busy} onClick={saveSettings}>
@@ -1456,6 +1522,7 @@ function PolicyDialog({
       key: r.key,
       rate: r.rate ?? '',
       cap: r.cap ?? '',
+      day_units_cap: r.day_units_cap ?? '',
       period_cap: r.period_cap ?? '',
       period_cap_scope: r.period_cap_scope ?? 'CLAIM',
     })),
@@ -1472,6 +1539,7 @@ function PolicyDialog({
         key: r.key,
         rate: r.rate === '' ? null : Number(r.rate),
         cap: r.cap === '' ? null : Number(r.cap),
+        day_units_cap: r.day_units_cap === '' ? null : Number(r.day_units_cap),
         period_cap: r.period_cap === '' ? null : Number(r.period_cap),
         period_cap_scope: r.period_cap_scope || 'CLAIM',
       })),
@@ -1499,6 +1567,11 @@ function PolicyDialog({
         </p>
       )}
       <p className="hint">
+        <strong>Units a day</strong> is the most of this a single day is ever paid for — 150
+        kilometres, two nights — counted in what the category measures, not in money, so it stays
+        true when the rate beside it changes. Leave it blank for no daily limit.
+      </p>
+      <p className="hint">
         A half day earns <strong>{Math.round(Number(policy.da_half_share) * 10000) / 100}%</strong>{' '}
         of the daily allowance under this version. Attendance decides which days those are.
       </p>
@@ -1510,6 +1583,7 @@ function PolicyDialog({
             <th>Key</th>
             <th className="num">Rate</th>
             <th className="num">Limit per line</th>
+            <th className="num">Units a day</th>
             <th className="num">Limit per period</th>
             <th>Period is</th>
             {editable && <th className="actions">Actions</th>}
@@ -1548,7 +1622,7 @@ function PolicyDialog({
                     r.key || '—'
                   )}
                 </td>
-                {(['rate', 'cap', 'period_cap'] as const).map((field) => (
+                {(['rate', 'cap', 'day_units_cap', 'period_cap'] as const).map((field) => (
                   <td className="num" key={field}>
                     {editable ? (
                       <input
@@ -1634,6 +1708,7 @@ function PolicyDialog({
                   key: '',
                   rate: '',
                   cap: '',
+                  day_units_cap: '',
                   period_cap: '',
                   period_cap_scope: 'CLAIM',
                 },

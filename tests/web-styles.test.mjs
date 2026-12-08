@@ -24,6 +24,8 @@ import { join } from 'node:path';
 import { DAY_STATUSES } from '../packages/engines/attendance.mjs';
 import { ADHERENCE_STATUSES } from '../packages/engines/tour-plan.mjs';
 import { VISIT_STATUSES } from '../packages/engines/visit.mjs';
+import { MASTER_KINDS } from '../packages/schema/masters.mjs';
+import { LINE_REASONS } from '../packages/engines/expense.mjs';
 
 const SRC = 'apps/web/src';
 // Comments are stripped first. The block above names `.hint`, `.panel-body` and the rest while
@@ -135,4 +137,94 @@ test('the stylesheet declares nothing for the tile markup it used to miss', () =
   // bug report will look for.
   for (const name of ['tiles', 'tile', 'tile-value', 'tile-label', 'hint', 'panel-body'])
     assert.ok(declared.has(name), `.${name} is not declared`);
+});
+
+test('a dropdown on a stacked form reads like the text boxes beside it', () => {
+  // A browser gives a <select> its own smaller font and no focus ring. The app's base rules
+  // name `input` and not `select`, so the first dropdown added to one of these forms came out
+  // visibly smaller than the field above it and could not be seen by keyboard. The rule is the
+  // principle, not the one screen: wherever the stylesheet sizes these forms' text boxes, the
+  // dropdowns have to be sized with them.
+  const base = /(^|\n)[^{}]*\binput\b[^{}]*\{[^}]*font:\s*inherit/.test(css);
+  assert.ok(base, 'the base rules no longer give an input its font, so this guard is stale');
+  // Several rules name this selector, so every one of them is read and the font has to be in
+  // one of them: pinning only the first would break the next time the rules are reordered.
+  const blocks = [...css.matchAll(/\.company-form select[^{}]*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(
+    blocks.some((b) => /font:\s*inherit/.test(b)),
+    'a dropdown on a company form is left at the browser size',
+  );
+  assert.match(
+    css,
+    /\.company-form select:focus-visible \{[^}]*outline:/,
+    'a dropdown on a company form cannot be seen when it has the keyboard',
+  );
+});
+
+test('every master the API offers has a place on a screen', () => {
+  // A master kind with no screen is a table only an import can reach. The kinds live in the
+  // schema and the lists live on the screens, so nothing but a test holds the two together:
+  // tour_objectives shipped its API, its import and its seed rows before anybody noticed the
+  // Reach screen had no tab for it.
+  const listed = new Set();
+  for (const screen of ['reach.tsx', 'availability.tsx'])
+    for (const m of readFileSync(join(SRC, screen), 'utf8').matchAll(/'([a-z_]+)'/g))
+      listed.add(m[1]);
+  const kinds = Object.keys(MASTER_KINDS);
+  assert.ok(kinds.length > 20, `only ${kinds.length} master kinds were found`);
+  for (const kind of kinds)
+    assert.ok(listed.has(kind), `${kind} is a master with no tab on any screen`);
+});
+
+test('a settings screen sends every number its route demands', () => {
+  // These routes replace the whole set at once: a key left out of the body is not "unchanged",
+  // it is a 400. So the moment a new number joins a route's bounds, the screen that saves that
+  // route has to send it too, or the Save button stops working for everybody. This is how a new
+  // tour-plan number got through — the screen had it, an old caller did not, and the refusal
+  // arrived before the permission check, which turned a 403 test into a 400.
+  const routes = [
+    ['reach-customers.controller.ts', 'reach-customers.tsx', "'reach/settings'"],
+    ['reach-tour.controller.ts', 'reach-tour.tsx', "'reach/tour/settings'"],
+    ['reach-attendance.controller.ts', 'reach-attendance.tsx', "'reach/attendance/settings'"],
+  ];
+  let checked = 0;
+  for (const [controller, screen, route] of routes) {
+    const api = readFileSync(join('apps/api/src', controller), 'utf8');
+    const bounds = /const bounds = \{([\s\S]*?)\n    \} as const;/.exec(api)?.[1];
+    assert.ok(bounds, `${controller} no longer declares its bounds where this test can read it`);
+    const keys = [...bounds.matchAll(/^\s*([a-z_]+): \[/gm)].map((m) => m[1]);
+    assert.ok(keys.length, `${controller} declares no bounded settings`);
+    const ui = readFileSync(join(SRC, screen), 'utf8');
+    const call = new RegExp(`call\\(${route}, 'PUT', \\{([\\s\\S]*?)\\n    \\}\\)`).exec(ui)?.[1];
+    assert.ok(call, `${screen} no longer saves ${route} where this test can read it`);
+    for (const key of keys) {
+      assert.ok(call.includes(`${key}:`), `${screen} does not send ${key}, which ${route} demands`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked > 8, `only ${checked} settings were checked`);
+});
+
+test('a screen prints the engine’s own sentences, and a flag does not read as a deduction', () => {
+  // The expense screen kept its own copy of the reasons a line can carry, and the copy had
+  // already fallen a reason behind — which reaches a rep as a bare code where a sentence
+  // should be. The engine owns them; a screen imports them.
+  const screen = readFileSync(join(SRC, 'reach-expense.tsx'), 'utf8');
+  assert.match(screen, /import \{[^}]*LINE_REASONS[^}]*\} from '.*engines\/expense\.mjs'/);
+  for (const reason of Object.keys(LINE_REASONS))
+    assert.ok(
+      !new RegExp(`^\\s*${reason}:\\s*'`, 'm').test(screen),
+      `the screen keeps its own sentence for ${reason}`,
+    );
+
+  // A flag says "please look"; a deduction says "this is why you were paid less". They sit in
+  // the same cell, so they cannot look the same. `.badge` was the first attempt and was wrong
+  // twice over: it is set never to wrap, so a sentence in one stretched the row off the
+  // screen, and it is the same grey as every other label on the page.
+  assert.match(screen, /className="line-flag"/);
+  const rule = /\.line-flag \{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.ok(rule, '.line-flag has no rule of its own');
+  assert.match(rule, /display:\s*block/, 'a flag shares a line with the deduction beside it');
+  assert.match(rule, /white-space:\s*normal/, 'a long flag cannot wrap');
+  assert.match(rule, /background:/, 'a flag is not told apart from the text beside it');
 });

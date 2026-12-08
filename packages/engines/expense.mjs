@@ -69,7 +69,22 @@ export const LINE_REASONS = {
   PERIOD_CAPPED: 'the policy caps this over the whole claim',
   MONTH_CAPPED: 'the policy caps this over the whole month, and the month is already spent',
   RECEIPT_MISSING: 'a receipt is needed above the policy limit',
+  TOO_OLD: 'that spend is older than the company allows a claim to reach back',
+  DAY_CAPPED: 'the policy caps this over one day, and the day is already spent',
+  NOT_WORKED_DAY: 'the register says the rep was not at work that day',
+  POSSIBLE_DUPLICATE: 'another line in this claim asks for the same spend on the same day',
 };
+
+// Two of those reasons change nothing about the money. They exist so an approver is told where
+// to look, which is the whole of what the handover asks for: "travel or spend on a day
+// Attendance shows as not worked is flagged, not blocked", and "duplicates are flagged".
+//
+// Keeping them in one list rather than scattering the knowledge is what lets a screen, a total
+// and a decision all agree on what a flag is. Nothing here may ever reduce an amount: the moment
+// a flag starts costing a rep money it has stopped being a flag and nobody has been told.
+export const FLAG_REASONS = ['NOT_WORKED_DAY', 'POSSIBLE_DUPLICATE'];
+
+export const flagsOf = (reasons = []) => reasons.filter((r) => FLAG_REASONS.includes(r));
 
 export const money = (value) => {
   const n = Number(value);
@@ -180,6 +195,10 @@ export function lineAmount({
   place = null,
   hasReceipt = false,
   halfShare = 0.5,
+  // The day the claim is being read on, and how far back the company lets a claim reach. Both
+  // are optional: left out, a line is judged exactly as it was before the claim window existed.
+  today = null,
+  ageDays = 0,
 }) {
   const reasons = [];
   const claimed = money(line.claimed_amount);
@@ -207,6 +226,28 @@ export function lineAmount({
     return result;
   }
 
+  // AS-R37, the claim window: "future-dated or older than the claim window goes at zero". This
+  // is asked of every category and not only of the daily allowance, because a cab taken next
+  // Tuesday and a hotel bill from four months ago are both things a claim cannot answer for.
+  // Zero and a sentence, never a refusal: what the rep spent is still on the record.
+  const spendDate = String(line.spend_date ?? '');
+  if (today && spendDate) {
+    if (spendDate > String(today)) {
+      reasons.push('NOT_YET');
+      return result;
+    }
+    const limit = Number(ageDays);
+    if (Number.isFinite(limit) && limit > 0) {
+      // Inclusive of the oldest day still allowed: a window of 30 reaches back 30 days, so the
+      // thirtieth day is in and the thirty-first is out.
+      const span = datesBetween(spendDate, String(today));
+      if (span.length > limit) {
+        reasons.push('TOO_OLD');
+        return result;
+      }
+    }
+  }
+
   // A daily allowance is for a day spent working away. The register settles that, and it settles
   // it before this line is read: this is the milestone's own acceptance case.
   if (basis === 'DAILY' && dayStatus && NOT_AT_WORK.includes(dayStatus)) {
@@ -215,11 +256,18 @@ export function lineAmount({
   }
 
   // And a day in the future is not a day spent working away either. Same amount as above, its
-  // own sentence.
+  // own sentence. Kept for a claim read without a date to read it on, where the register is the
+  // only thing that knows the day has not happened.
   if (basis === 'DAILY' && dayStatus === DAY_TO_COME) {
     reasons.push('NOT_YET');
     return result;
   }
+
+  // Everything that is not a daily allowance, on a day the register says was not worked: the
+  // handover flags it and pays it. A rep who travelled on their week-off really did pay for the
+  // fuel, and whether the company wants to is a decision for a person, not for this function.
+  if (basis !== 'DAILY' && dayStatus && NOT_AT_WORK.includes(dayStatus))
+    reasons.push('NOT_WORKED_DAY');
 
   // A half day is settled by the register, not claimed by the rep, and it is not an absence: the
   // rep was at work, for half of it. So the day earns the policy's share of whatever its work
@@ -278,6 +326,14 @@ const capLimit = (cap) => {
 const capScope = (cap) =>
   cap !== null && typeof cap === 'object' && cap.scope === 'MONTH' ? 'MONTH' : 'CLAIM';
 
+// Which of two lines came first. The entry moment decides it, because that is the order the rep
+// typed them in and the order the screen shows them in; the id is only there to settle a dead
+// heat, so that one claim read twice never reports two different answers.
+const enteredFirst = (a, b) =>
+  String(a.spend_date ?? '').localeCompare(String(b.spend_date ?? '')) ||
+  String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')) ||
+  String(a.id ?? '').localeCompare(String(b.id ?? ''));
+
 // A claim's lines, priced, with the limits that only make sense across more than one line
 // applied afterwards. A phone bill capped at 500 cannot be judged one line at a time.
 //
@@ -287,7 +343,15 @@ const capScope = (cap) =>
 // that belong to the *other* claim. They are already priced, they are never changed here, and
 // they do one thing only, which is take up room. Without them each fortnight sat inside its own
 // limit and the company quietly paid the cap twice.
-export function claimTotals({ lines = [], periodCaps = {}, outsideLines = [] }) {
+export function claimTotals({
+  lines = [],
+  periodCaps = {},
+  outsideLines = [],
+  // The most units of a category a single day may be paid for, by the same key the rate was
+  // found under: `${categoryId}|${key}` to a number. AS-R31's 150 km a day.
+  dayCaps = {},
+  duplicateCheck = true,
+}) {
   const priced = lines.map((l) => ({ ...l }));
 
   const byCategory = new Map();
@@ -297,11 +361,10 @@ export function claimTotals({ lines = [], periodCaps = {}, outsideLines = [] }) 
   }
 
   // Oldest first, so the cap bites the last expense rather than an arbitrary one. The date alone
-  // is not a total order, so the id breaks the tie: the order has to be the same whichever claim
-  // is being read, or the two fortnights would disagree about which line the cap fell on.
-  const oldestFirst = (a, b) =>
-    String(a.line.spend_date ?? '').localeCompare(String(b.line.spend_date ?? '')) ||
-    String(a.line.id ?? '').localeCompare(String(b.line.id ?? ''));
+  // is not a total order, so the moment the line was entered breaks the tie, and the id only
+  // settles the dead heat that leaves. The order has to be the same whichever claim is being
+  // read, or the two fortnights would disagree about which line the cap fell on.
+  const oldestFirst = (a, b) => enteredFirst(a.line, b.line);
 
   for (const [categoryId, rows] of byCategory) {
     const cap = periodCaps[categoryId];
@@ -336,6 +399,68 @@ export function claimTotals({ lines = [], periodCaps = {}, outsideLines = [] }) 
     }
   }
 
+  // ---------- The most of something paid in one day (AS-R31) ----------
+  //
+  // Between the per-line cap and the per-claim one. A rep who entered one 172 km day as two
+  // lines of 86 passed both of them: each was inside its own cap and their sum was nowhere near
+  // the fortnight's. Counted in units and not in money, because that is what the company sets,
+  // and because 150 km means the same thing whatever the rate is this year.
+  //
+  // No outside lines here and none needed: a date belongs to exactly one claim period, so every
+  // line that could share a day's allowance is already in this claim.
+  const byDay = new Map();
+  for (const line of priced) {
+    const key = `${line.category_id ?? ''}|${line.key ?? ''}`;
+    if (dayCaps[key] === null || dayCaps[key] === undefined) continue;
+    const slot = `${key}|${line.spend_date ?? ''}`;
+    byDay.set(slot, [...(byDay.get(slot) ?? []), line]);
+  }
+  for (const [slot, rows] of byDay) {
+    const limit = Number(dayCaps[slot.slice(0, slot.lastIndexOf('|'))]);
+    if (!Number.isFinite(limit)) continue;
+    let spent = 0;
+    // Inside one day the date settles nothing, so the day's allowance goes to the lines in the
+    // order the rep entered them: the one typed first keeps what it was already shown, and the
+    // one typed later is what loses. Ordering by id instead looked deterministic and was not —
+    // an id is a random uuid, so a later line could silently take the room from an earlier one
+    // and change an amount the rep had already seen.
+    for (const line of [...rows].sort(enteredFirst)) {
+      const room = Math.max(limit - spent, 0);
+      const used = Number(line.units ?? 0);
+      if (used > room) {
+        // The line keeps the units it was asked for; what it earns is what the room it had left
+        // is worth. With no rate to price the room — a category claimed at actuals — the cap
+        // can only be read as "nothing more today".
+        const worth =
+          line.rate === null || line.rate === undefined ? 0 : money(room * money(line.rate));
+        if (worth < line.allowed) {
+          line.allowed = worth;
+          line.capped = true;
+          if (!line.reasons.includes('DAY_CAPPED')) line.reasons.push('DAY_CAPPED');
+        }
+      }
+      spent += Math.min(used, room);
+    }
+  }
+
+  // ---------- Duplicates (AR-EXP2) ----------
+  //
+  // The same category, the same day and the same amount, twice. That is a flag and nothing more:
+  // a rep genuinely can take two cabs of the same fare on one day, and the company's own answer
+  // to that is a person looking, not a rule. Switched off, nothing is marked and no amount
+  // changes either way — the check has never touched the money.
+  if (duplicateCheck) {
+    const seen = new Map();
+    for (const line of priced) {
+      const key = [line.category_id ?? '', line.spend_date ?? '', money(line.claimed)].join('|');
+      seen.set(key, [...(seen.get(key) ?? []), line]);
+    }
+    for (const rows of seen.values())
+      if (rows.length > 1)
+        for (const line of rows)
+          if (!line.reasons.includes('POSSIBLE_DUPLICATE')) line.reasons.push('POSSIBLE_DUPLICATE');
+  }
+
   const sum = (key) => money(priced.reduce((total, l) => total + Number(l[key] ?? 0), 0));
   return {
     lines: priced,
@@ -346,7 +471,29 @@ export function claimTotals({ lines = [], periodCaps = {}, outsideLines = [] }) 
     disallowed: money(sum('claimed') - sum('allowed')),
     capped: priced.filter((l) => l.capped).length,
     blocked: priced.filter((l) => l.reasons.includes('RECEIPT_MISSING')).length,
+    // How many lines somebody should look at before passing this. Counted apart from `capped`
+    // on purpose: a capped line is the policy working, a flagged one is a question.
+    flagged: priced.filter((l) => flagsOf(l.reasons).length > 0).length,
   };
+}
+
+// ---------- Auto-approval (AS-R38) ----------
+//
+// "A clean line at or under the auto-approve limit is approved on submit, logged as auto."
+//
+// Read against the claim, because this build passes or returns a claim whole and has no
+// per-line decision to make — the same reason the finance threshold compares the claim's
+// allowed total. The deviation is stated in migration 046.
+//
+// Clean means clean: nothing blocked for want of a receipt, and nothing flagged. A flag exists
+// so that a person looks, so a flag is the one thing that must never be skipped past. Nought
+// means no claim is ever small enough to go unsigned, which is what this build did before.
+export function autoApprove({ totals = {}, upto }) {
+  const limit = money(upto);
+  if (limit <= 0) return false;
+  if (Number(totals.blocked ?? 0) > 0 || Number(totals.flagged ?? 0) > 0) return false;
+  if (Number(totals.count ?? 0) === 0) return false;
+  return money(totals.allowed) <= limit;
 }
 
 // ---------- The claim period ----------

@@ -23,7 +23,10 @@ import { todayFor } from './attendance-db.mjs';
 // screen it points at uses, so opening that screen shows exactly the rows that were counted.
 export async function proposalCounts(db, { date, settings }) {
   const dueDay = Number(settings.plan_due_day ?? 25);
-  const lateMinutes = Number(settings.absent_after_minutes ?? 120);
+  const chaseMinutes = Number(settings.not_started_after_minutes ?? 60);
+  // AS-R42, and the setting this build carried without reading: how long a company is willing
+  // to let a shop sit unable to order before somebody is told about it.
+  const kycDays = Number(settings.kyc_reminder_days ?? 7);
   const zone = settings.timezone ?? 'Asia/Kolkata';
   const row = (
     await db.query(
@@ -33,7 +36,13 @@ export async function proposalCounts(db, { date, settings }) {
            WHERE r.deleted_at IS NULL AND r.active AND s.id IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM attendance_days a
                                WHERE a.rep_id=r.id AND a.work_date=$1::date)
-             AND (($1::date + s.ends_at) AT TIME ZONE $4) + ($3 || ' minutes')::interval < now()
+             -- AR-ATT1, and the same rule the day board uses for its reminder: shift start,
+             -- plus the shift's own grace, plus what the company is willing to wait. Counted
+             -- from the start and not the end, or the Overview would offer to chase people
+             -- after they had already gone home. notStartedAfter in the attendance engine is
+             -- this same rule in JS, and a baseline guard pins the two together.
+             AND (($1::date + s.starts_at) AT TIME ZONE $4)
+                   + ((coalesce(s.grace_minutes,0) + $3) || ' minutes')::interval < now()
         ) AS "DAY_NOT_STARTED",
         (SELECT count(*)::int FROM leave_requests WHERE status='PENDING') AS "LEAVE_WAITING",
         (SELECT count(*)::int FROM attendance_edits WHERE status='PENDING') AS "CORRECTION_WAITING",
@@ -46,6 +55,36 @@ export async function proposalCounts(db, { date, settings }) {
         ) AS "PLAN_LATE",
         (SELECT count(*)::int FROM tour_plans WHERE status='SUBMITTED') AS "PLAN_WAITING",
         (SELECT count(*)::int FROM tour_plan_changes WHERE status='PENDING') AS "DAY_CHANGE_WAITING",
+        -- AR-TP3. Only days the month actually named a town for are judged: a day the plan left
+        -- blank is the plan's own gap, which PLAN_LATE and the adherence board already say.
+        (SELECT count(*)::int FROM visits v
+           JOIN trade_customers c ON c.id=v.customer_id
+           WHERE v.visit_date=$1::date AND c.town <> ''
+             AND EXISTS (SELECT 1 FROM tour_plan_days d
+                           JOIN tour_plans p ON p.id=d.plan_id
+                           WHERE p.rep_id=v.rep_id AND p.status='APPROVED'
+                             AND d.work_date=v.visit_date AND d.town <> '')
+             AND NOT EXISTS (SELECT 1 FROM tour_plan_days d
+                               JOIN tour_plans p ON p.id=d.plan_id
+                               WHERE p.rep_id=v.rep_id AND p.status='APPROVED'
+                                 AND d.work_date=v.visit_date
+                                 AND lower(d.town)=lower(c.town))
+        ) AS "VISIT_OFF_PLAN",
+        -- AR-TP4. Today onwards only: a planned day already gone by reads as missed in the
+        -- adherence, and a day somebody is already moving is not a clash anybody needs told of.
+        (SELECT count(*)::int FROM leave_requests l
+           WHERE l.status IN ('PENDING','APPROVED')
+             AND EXISTS (SELECT 1 FROM tour_plan_days d
+                           JOIN tour_plans p ON p.id=d.plan_id
+                           WHERE p.rep_id=l.rep_id AND p.status='APPROVED'
+                             AND d.work_date BETWEEN l.from_date AND l.to_date
+                             AND d.work_date >= $1::date
+                             AND d.day_type IN ('FIELD','JOINT') AND d.beat_id IS NOT NULL
+                             AND NOT EXISTS (SELECT 1 FROM tour_plan_changes ch
+                                               WHERE ch.plan_id=d.plan_id
+                                                 AND ch.work_date=d.work_date
+                                                 AND ch.status='PENDING'))
+        ) AS "LEAVE_ON_FIELD_DAY",
         (SELECT count(*)::int FROM visits WHERE visit_date=$1::date AND out_of_fence) AS "VISIT_FLAGGED",
         (SELECT count(*)::int FROM visits v
            WHERE v.visit_date=$1::date AND v.checked_out_at IS NOT NULL
@@ -73,8 +112,31 @@ export async function proposalCounts(db, { date, settings }) {
             GROUP BY c.id) AS overdue
         ) AS "OVERDUE_CUSTOMER",
         (SELECT count(*)::int FROM expense_claims
-           WHERE status IN ('SUBMITTED','MANAGER_OK')) AS "CLAIM_WAITING"`,
-      [date, dueDay, lateMinutes, zone],
+           WHERE status IN ('SUBMITTED','MANAGER_OK')) AS "CLAIM_WAITING",
+        -- AR-EXP1. A claim with no lines on it is the empty shell the screen opens when a rep
+        -- first looks at a period, not a claim anybody is out of pocket for, so it is left out.
+        (SELECT count(*)::int FROM expense_claims c
+           WHERE c.status IN ('DRAFT','REJECTED') AND c.period_to < $1::date
+             AND EXISTS (SELECT 1 FROM expense_lines l
+                           WHERE l.claim_id=c.id AND l.deleted_at IS NULL)
+        ) AS "CLAIM_NOT_SENT",
+        -- AR-CUS1. A shop of a type that cannot order without verified papers, which has been
+        -- on the register longer than the company's reminder days and still has a required
+        -- document with nothing verified against it. Counted per shop, not per document: the
+        -- thing that is stuck is the shop.
+        (SELECT count(*)::int FROM trade_customers c
+           JOIN customer_types t ON t.id=c.type_id
+           WHERE c.deleted_at IS NULL AND c.status='ACTIVE' AND t.kyc_before_order
+             AND c.created_at < now() - ($5 || ' days')::interval
+             AND EXISTS (SELECT 1 FROM kyc_rules r
+                           WHERE r.type_id=c.type_id AND r.requirement='R'
+                             AND r.deleted_at IS NULL AND r.active
+                             AND NOT EXISTS (SELECT 1 FROM kyc_documents d
+                                               WHERE d.customer_id=c.id
+                                                 AND d.kyc_type_id=r.kyc_type_id
+                                                 AND d.status='VERIFIED'))
+        ) AS "KYC_BLOCKING_ORDERS"`,
+      [date, dueDay, chaseMinutes, zone, kycDays],
     )
   ).rows[0];
   return row;

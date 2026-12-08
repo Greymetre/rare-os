@@ -10,7 +10,13 @@
 //
 // Every function receives a pg client already inside a company-scoped (RLS) transaction.
 import { countRows, DEFAULT_PAGE_SIZE } from './paging.mjs';
-import { monthlyRegister, datesBetween, leaveDays, minutesOfDay } from '../engines/attendance.mjs';
+import {
+  monthlyRegister,
+  datesBetween,
+  leaveDays,
+  minutesOfDay,
+  notStartedAfter,
+} from '../engines/attendance.mjs';
 import { metresBetween } from '../engines/geo.mjs';
 import { reachSettings } from './customers-db.mjs';
 
@@ -292,15 +298,17 @@ export async function dayBoard(db, { date, territoryId = null }, settings) {
       today: now.d,
     }).rows[0];
 
-    // Only a working day with no punch at all can earn a reminder, and only once the shift has
-    // been over for longer than the company allows.
-    const endsAt = minutesOfDay(rep.ends_at);
+    // Only a working day with no punch at all can earn a reminder, and only once the rep is
+    // later than the company is willing to wait — counted from the shift *start* plus its grace,
+    // which is AR-ATT1 and is what makes this a reminder rather than a post-mortem. The rule
+    // itself lives in the engine so the Overview's count of the same reps cannot drift from it.
+    const chaseAt = notStartedAfter(shiftOf(rep), settings.not_started_after_minutes);
     const overdue =
       day.status === 'ABSENT' &&
       !punchOf.has(rep.id) &&
-      endsAt !== null &&
+      chaseAt !== null &&
       nowMinutes !== null &&
-      nowMinutes > endsAt + Number(settings.absent_after_minutes);
+      nowMinutes > chaseAt;
 
     return {
       rep_id: rep.id,
@@ -338,14 +346,14 @@ export async function dayBoard(db, { date, territoryId = null }, settings) {
 // request was approved on a balance that had already gone. Waiting leave is now held against the
 // balance and reported on its own line, because a number that quietly moved is worse than a
 // number that explains itself.
-export async function leaveBalance(db, repId, year) {
+export async function leaveBalance(db, repId, year, settings) {
   const from = `${year}-01-01`,
     to = `${year}-12-31`;
   const rep = await findRep(db, repId);
   if (!rep) return [];
-  const [types, spells, holidays] = await Promise.all([
+  const [types, spells, holidays, punches] = await Promise.all([
     db.query(
-      `SELECT id,code,name,paid,annual_quota FROM leave_types
+      `SELECT id,code,name,paid,annual_quota,earned_from_off_days FROM leave_types
        WHERE deleted_at IS NULL AND active ORDER BY lower(code)`,
     ),
     db.query(
@@ -358,7 +366,26 @@ export async function leaveBalance(db, repId, year) {
       [repId, from, to],
     ),
     holidaysFor(db, rep.territory_id, from, to),
+    db.query(
+      `SELECT ${PUNCH_COLUMNS('$4')} FROM attendance_days a JOIN work_types w ON w.id=a.work_type_id
+       WHERE a.rep_id=$1 AND a.work_date BETWEEN $2 AND $3 ORDER BY a.work_date`,
+      [repId, from, to, settings.timezone],
+    ),
   ]);
+
+  // Comp-offs earned in the year, counted by the register rather than by a rule of its own.
+  // Asking the engine is the whole point: whether a given Sunday was worked is decided in one
+  // place, so the balance can never credit a day the register does not show as `W+`, nor miss
+  // one it does. Leave is deliberately not passed in — a worked off-day outranks leave anyway,
+  // and a rep cannot be on leave and at work on the same day.
+  const earned = monthlyRegister({
+    from,
+    to,
+    punches: punches.rows,
+    shift: rep.shift,
+    holidays,
+    joinedOn: rep.joined_on,
+  }).totals.WORKED_OFF_DAY;
 
   const half = (value) => Math.round(value * 2) / 2;
   return types.rows.map((type) => {
@@ -378,14 +405,27 @@ export async function leaveBalance(db, repId, year) {
       else pending += days;
     }
     const quota = n(type.annual_quota);
+    // Only the one type a company has flagged collects the earned days; a partial unique index
+    // on the table is what stops two of them collecting the same day twice.
+    const credited = type.earned_from_off_days ? earned : 0;
     return {
       ...type,
       annual_quota: quota,
+      earned: credited,
       taken: half(taken),
       pending: half(pending),
-      left: half(quota - taken - pending),
+      left: half(quota + credited - taken - pending),
     };
   });
+}
+
+// What a spell of leave will actually cost this rep, in the register's own units.
+//
+// It exists so the apply route can ask the same question the balance answers, rather than
+// counting calendar days of its own and disagreeing with the screen the rep is looking at.
+export async function leaveCost(db, rep, { from, to, halfDay = false }) {
+  const holidays = await holidaysFor(db, rep.territory_id, from, to);
+  return leaveDays({ from, to, halfDay, shift: rep.shift, holidays });
 }
 
 // Two approved spells of leave may not cover the same day.
@@ -605,6 +645,10 @@ export async function payrollRows(db, { from, to, territoryId = null }, settings
       // other counts have to add up to `days`, and before it existed those days were counted as
       // absences, which is the one direction a payroll error must never go.
       to_come: register.totals.TO_COME,
+      // Holidays and weekly offs the rep worked anyway. Paid like a present day and, on top of
+      // that, owed back as a comp-off — so a payroll run that could not see them was both
+      // underpaying the day and hiding the debt.
+      worked_off_day: register.totals.WORKED_OFF_DAY,
       paid_days: register.paidDays,
     });
   }
@@ -625,5 +669,6 @@ export const PAYROLL_COLUMNS = [
   'open',
   'not_on_roster',
   'to_come',
+  'worked_off_day',
   'paid_days',
 ];

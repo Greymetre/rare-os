@@ -25,6 +25,7 @@ import {
   findRep,
   inFence,
   leaveBalance,
+  leaveCost,
   listEdits,
   listLeave,
   overlappingLeave,
@@ -286,7 +287,7 @@ export class ReachAttendanceController {
       ).rows;
       return {
         ...(await listLeave(db, { repId, status })),
-        balance: own ? await leaveBalance(db, own.id, year) : [],
+        balance: own ? await leaveBalance(db, own.id, year, await attendanceSettings(db)) : [],
         leaveTypes,
         canApprove: actor.permissions.includes('reach.leave'),
       };
@@ -316,6 +317,56 @@ export class ReachAttendanceController {
         )
       ).rows[0];
       if (!type) fail(404, 'RECORD_NOT_FOUND', 'That leave type was not found, or is inactive.');
+
+      // Two checks the handover asks for and this build did not make. Both are here rather than
+      // in the validation above because both need the rep: their shift decides which days are
+      // weekly offs, and their territory decides which are holidays.
+      //
+      // A spell costs what the register says it costs, so a Saturday-to-Sunday request against a
+      // Sat/Sun week off costs nothing at all. Stored, it would sit in the approval queue, take
+      // a manager's decision and move no balance — leave that is not leave. The rep almost
+      // certainly meant different dates, so the honest answer is to say so and not save it.
+      const cost = await leaveCost(db, rep, { from, to, halfDay });
+      if (cost === 0)
+        invalid([
+          {
+            column: 'from_date',
+            message:
+              'Every day in that range is already a holiday or a weekly off, so there is no leave to take.',
+          },
+        ]);
+
+      // And a rep may not ask for more than they have left. `leaveBalance` already holds waiting
+      // requests against the balance, so two requests for the last three days cannot both pass:
+      // whichever arrives second sees the first one's days already gone.
+      //
+      // The year is the one the spell starts in, which is the year the balance screen shows.
+      const balance = await leaveBalance(
+        db,
+        rep.id,
+        Number(String(from).slice(0, 4)),
+        await attendanceSettings(db),
+      );
+      //
+      // Only a type that has something to spend is checked. A leave type with no annual quota
+      // and no earned days is how this build has always recorded unpaid leave — there is no
+      // balance to exceed — and reading "zero quota" as "never allowed" would silently stop
+      // something companies are doing today.
+      const line = balance.find((b) => String(b.id) === String(type.id));
+      const hasQuota =
+        Boolean(line) && (Number(line!.annual_quota) > 0 || Number(line!.earned) > 0);
+      if (line && hasQuota && cost > line.left)
+        invalid([
+          {
+            column: 'to_date',
+            message:
+              `That is ${cost} day${cost === 1 ? '' : 's'} of ${type.name} and you have ` +
+              `${line.left} left` +
+              (line.pending ? ` (${line.pending} still waiting for a decision)` : '') +
+              '.',
+          },
+        ]);
+
       const clash = await overlappingLeave(db, { repId: rep.id, from, to });
       if (clash)
         fail(
@@ -548,7 +599,7 @@ export class ReachAttendanceController {
   @Put('reach/attendance/settings') async saveSettings(@Req() req: Request) {
     const raw = body(req, [
       'attendance_fence_m',
-      'absent_after_minutes',
+      'not_started_after_minutes',
       'selfie_required',
       'timezone',
       'version',
@@ -556,7 +607,10 @@ export class ReachAttendanceController {
     if (!Number.isInteger(raw.version) || raw.version < 0)
       fail(400, 'VERSION_REQUIRED', 'Settings version is missing. Refresh before saving.');
     const errors: { column: string; message: string }[] = [];
-    const bounds = { attendance_fence_m: [10, 10000], absent_after_minutes: [15, 1440] } as const;
+    const bounds = {
+      attendance_fence_m: [10, 10000],
+      not_started_after_minutes: [15, 1440],
+    } as const;
     const value: Record<string, unknown> = {};
     for (const [key, [low, high]] of Object.entries(bounds)) {
       const given = raw[key];

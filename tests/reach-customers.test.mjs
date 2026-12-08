@@ -1,11 +1,18 @@
 // RCH-1 Customers and Beats. The rules a customer type, a form question, a beat and a beat
 // assignment must pass, whether they arrive from a form or from a spreadsheet.
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MASTER_KINDS, validateFields, validateMaster } from '../packages/schema/masters.mjs';
-import { IMPORT_KINDS, readImport, templateCsv } from '../packages/schema/imports.mjs';
+import {
+  IMPORT_KINDS,
+  readImport,
+  templateCsv,
+  validateRows,
+} from '../packages/schema/imports.mjs';
 import { permissions, requiredPermissions } from '../packages/schema/permissions.mjs';
 import { choicesOf, customerForm, formSections } from '../packages/engines/customer-form.mjs';
+import { visitNorm } from '../packages/engines/visit.mjs';
 
 const SETUP_KINDS = ['customer_types', 'customer_form_fields', 'customer_form_rules'];
 const BEAT_KINDS = ['beats', 'beat_assignments'];
@@ -337,4 +344,102 @@ test('every input a form offers has a validator behind it', () => {
     // The descriptor has to be something validateFields can actually run.
     assert.deepEqual(validateFields([field.descriptor], {}).errors, [], input);
   }
+});
+
+// ---------- RCH-12: how often a shop is called on ----------
+
+test('a graded shop is called on by its class; an ungraded one by its outlet type', () => {
+  const settings = {
+    visit_norm_class_a: 4,
+    visit_norm_class_b: 2,
+    visit_norm_class_c: 1,
+    visit_norm_class_d: 0,
+  };
+  // The class beats the type. The handover is explicit about this: grading a counter is how a
+  // company says this shop is worth more calls than its type alone would earn it.
+  assert.deepEqual(visitNorm({ outletClass: 'A', typeNorm: 2, settings }), {
+    norm: 4,
+    from: 'CLASS',
+    outletClass: 'A',
+  });
+  // Nought is a real answer, not a missing one: a D counter is not called on by a norm at all,
+  // and must not quietly fall back to its type's number.
+  assert.deepEqual(visitNorm({ outletClass: 'D', typeNorm: 2, settings }), {
+    norm: 0,
+    from: 'CLASS',
+    outletClass: 'D',
+  });
+  // Ungraded falls back to the type, which is how every shop behaved before grading existed.
+  assert.deepEqual(visitNorm({ outletClass: null, typeNorm: 2, settings }), {
+    norm: 2,
+    from: 'TYPE',
+    outletClass: null,
+  });
+  // Graded, but the company has never set that class's number: the type still answers.
+  assert.deepEqual(visitNorm({ outletClass: 'B', typeNorm: 3, settings: {} }), {
+    norm: 3,
+    from: 'TYPE',
+    outletClass: 'B',
+  });
+  // Neither says anything. The answer is "nobody has said", not nought: a shop owed no calls
+  // and a shop nobody has decided about read very differently on a beat plan.
+  assert.deepEqual(visitNorm({ outletClass: null, typeNorm: null, settings }), {
+    norm: null,
+    from: 'NONE',
+    outletClass: null,
+  });
+  // Case and spacing come off a CSV, so they are not a reason to drop the grade.
+  assert.equal(visitNorm({ outletClass: ' c ', typeNorm: 9, settings }).from, 'CLASS');
+  assert.equal(visitNorm({ outletClass: ' c ', typeNorm: 9, settings }).norm, 1);
+  // A grade the list does not hold is not a grade. It falls back rather than inventing a norm.
+  assert.equal(visitNorm({ outletClass: 'E', typeNorm: 9, settings }).from, 'TYPE');
+});
+
+test('a day objective is split by whether the day walks a round', () => {
+  // The master carries both flags, and a row that is for neither is no use to anybody: it could
+  // never be picked on any day. The import template ships as the shape of the file, so this
+  // checks it validates and that both kinds of day have something to pick.
+  const checked = validateRows(
+    'tour_objectives',
+    readImport('tour_objectives', templateCsv('tour_objectives')),
+  );
+  for (const row of checked) {
+    assert.deepEqual(row.errors, [], `line ${row.line}: ${JSON.stringify(row.errors)}`);
+    assert.ok(
+      row.value.for_field || row.value.for_desk,
+      `${row.value.code} is an objective for neither a field day nor a desk day`,
+    );
+  }
+  assert.ok(
+    checked.some((r) => r.value.for_field),
+    'no example objective is for a field day',
+  );
+  assert.ok(
+    checked.some((r) => r.value.for_desk),
+    'no example objective is for a desk day',
+  );
+});
+
+test("the seeder plants the handover's fourteen day objectives, both kinds covered", () => {
+  // The list a new company starts with. It is in a script, not an engine, so the only thing that
+  // can pin it is the script's own text; without this, the office and review-meeting days the
+  // auto-fill plans have no purpose to offer and the picker on them comes up empty.
+  const source = readFileSync(new URL('../scripts/demo-reach.mjs', import.meta.url), 'utf8');
+  const block = source.match(/\['DM-OBJ-RETAIL'[\s\S]*?\]\.entries\(\)/);
+  assert.ok(block, 'the day objectives have moved out of demo-reach.mjs');
+  const rows = [
+    ...block[0].matchAll(/\['(DM-OBJ-[A-Z]+)', '([^']+)', (true|false), (true|false)\]/g),
+  ];
+  assert.equal(
+    rows.length,
+    14,
+    `the handover lists fourteen day objectives, the seeder has ${rows.length}`,
+  );
+  assert.equal(new Set(rows.map((r) => r[1])).size, 14, 'two day objectives share a code');
+  for (const [, code, , field, desk] of rows)
+    assert.ok(field === 'true' || desk === 'true', `${code} is for neither kind of day`);
+  assert.ok(
+    rows.some(([, , , , desk]) => desk === 'true'),
+    'no seeded objective can be the purpose of an office or review day',
+  );
 });

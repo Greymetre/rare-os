@@ -113,3 +113,10 @@ export function roundSummary(input?: {
   untouched: number;
   by_reason: Record<string, number>;
 };
+
+export const OUTLET_CLASSES: string[];
+export function visitNorm(input?: {
+  outletClass?: string | null;
+  typeNorm?: number | string | null;
+  settings?: Record<string, unknown>;
+}): { norm: number | null; from: 'CLASS' | 'TYPE' | 'NONE'; outletClass: string | null };

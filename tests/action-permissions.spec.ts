@@ -1,4 +1,5 @@
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
+import { identityToken } from './helpers/api';
 import { completeTestMfa } from './helpers/mfa';
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -60,17 +61,7 @@ test('independent role actions, user-sensitive actions and plant scope enforced 
     siteId = '',
     otherSite = '';
   let context: any;
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
   await page.goto('/');
   await page.getByRole('link', { name: /sign in securely/i }).click();

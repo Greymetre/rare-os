@@ -38,6 +38,7 @@ export type PlanDay = {
   town: string;
   outlet_count: number;
   objective: string;
+  objective_id: string | null;
   source: 'AUTO' | 'MANUAL';
   outlets: string[];
 };
@@ -72,6 +73,7 @@ export type DayChange = {
   town: string;
   outlet_count: number;
   objective: string;
+  objective_id: string | null;
   previous_beat_id: string | null;
   previous_beat: string;
   previous_town: string;
@@ -118,7 +120,10 @@ export function savePlanDay(
     town?: string;
     outletCount?: number;
     objective?: string;
+    objectiveId?: string | null;
     source?: 'AUTO' | 'MANUAL';
+    dayType?: string;
+    jointWith?: string | null;
   },
 ): Promise<void>;
 
@@ -171,13 +176,18 @@ export function requestDayChange(
     town?: string;
     outletCount?: number;
     objective?: string;
+    objectiveId?: string | null;
     reason: string;
     previous: {
       beat_id?: string | null;
       town?: string;
       outlet_count?: number;
       objective?: string;
+      objective_id?: string | null;
+      day_type?: string;
     } | null;
+    dayType?: string;
+    jointWith?: string | null;
   },
 ): Promise<string>;
 export function decideDayChange(

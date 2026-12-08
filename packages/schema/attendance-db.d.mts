@@ -8,7 +8,7 @@ export type ReachSettings = {
   retag_approval_m: number;
   kyc_reminder_days: number;
   attendance_fence_m: number;
-  absent_after_minutes: number;
+  not_started_after_minutes: number;
   selfie_required: boolean;
   timezone: string;
   version: number;
@@ -97,13 +97,14 @@ export function registerFor(
 export function dayBoard(
   db: Db,
   input: { date: string; territoryId?: string | null },
-  settings: { timezone: string; absent_after_minutes: number },
+  settings: { timezone: string; not_started_after_minutes: number },
 ): Promise<{ date: string; rows: any[]; totals: Record<string, number>; remind?: number }>;
 
 export function leaveBalance(
   db: Db,
   repId: string,
   year: number,
+  settings: { timezone: string },
 ): Promise<
   {
     id: string;
@@ -111,12 +112,21 @@ export function leaveBalance(
     name: string;
     paid: boolean;
     annual_quota: number;
+    // Comp-offs earned by working a holiday or a weekly off, counted by the register. Only the
+    // one type a company flagged ever has a number here.
+    earned: number;
     taken: number;
     // Leave asked for and not yet decided. Held against the balance, reported on its own.
     pending: number;
     left: number;
   }[]
 >;
+
+export function leaveCost(
+  db: Db,
+  rep: { territory_id?: string | null; shift?: unknown },
+  input: { from: string; to: string; halfDay?: boolean },
+): Promise<number>;
 
 export function overlappingLeave(
   db: Db,

@@ -22,7 +22,7 @@ import {
   rateKeyFor,
 } from '../engines/expense.mjs';
 import { SETTING_DEFAULTS, reachSettings } from './customers-db.mjs';
-import { findRep, registerFor } from './attendance-db.mjs';
+import { findRep, registerFor, todayFor } from './attendance-db.mjs';
 import { plannedDaysFor } from './tour-db.mjs';
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -102,7 +102,7 @@ export async function findPolicy(db, id) {
 export async function policyRates(db, policyId) {
   return (
     await db.query(
-      `SELECT r.policy_id,r.category_id,r.key,r.rate,r.cap,r.period_cap,r.period_cap_scope,
+      `SELECT r.policy_id,r.category_id,r.key,r.rate,r.cap,r.period_cap,r.period_cap_scope,r.day_units_cap,
               c.code AS category,c.name AS category_name,c.basis
        FROM expense_policy_rates r JOIN expense_categories c ON c.id=r.category_id
        WHERE r.policy_id=$1 AND r.deleted_at IS NULL ORDER BY lower(c.code), r.key`,
@@ -113,6 +113,7 @@ export async function policyRates(db, policyId) {
     rate: num(r.rate),
     cap: num(r.cap),
     period_cap: num(r.period_cap),
+    day_units_cap: num(r.day_units_cap),
   }));
 }
 
@@ -175,11 +176,11 @@ export async function savePolicyRates(db, tenantId, policyId, rows) {
     keys.push(`${row.category_id}|${key}`);
     await db.query(
       `INSERT INTO expense_policy_rates(tenant_id,policy_id,category_id,key,rate,cap,period_cap,
-                                        period_cap_scope)
-       VALUES($1,$2,$3,$4,$5,$6,$7,coalesce($8,'CLAIM'))
+                                        period_cap_scope,day_units_cap)
+       VALUES($1,$2,$3,$4,$5,$6,$7,coalesce($8,'CLAIM'),$9)
        ON CONFLICT (tenant_id,policy_id,category_id,key) DO UPDATE
          SET rate=EXCLUDED.rate, cap=EXCLUDED.cap, period_cap=EXCLUDED.period_cap,
-             period_cap_scope=EXCLUDED.period_cap_scope,
+             period_cap_scope=EXCLUDED.period_cap_scope, day_units_cap=EXCLUDED.day_units_cap,
              deleted_at=NULL, updated_at=now()`,
       [
         tenantId,
@@ -190,6 +191,7 @@ export async function savePolicyRates(db, tenantId, policyId, rows) {
         row.cap ?? null,
         row.period_cap ?? null,
         row.period_cap_scope ?? null,
+        row.day_units_cap ?? null,
       ],
     );
   }
@@ -284,6 +286,10 @@ export async function monthLinesElsewhere(db, { claimId, repId, from, to, catego
     await db.query(
       `SELECT l.id,l.version,l.category_id,l.km,l.vehicle,l.nights,l.town,l.claimed_amount,
               l.file_id,l.note,to_char(l.spend_date,'YYYY-MM-DD') AS spend_date,
+              -- The moment the line was entered, as a string that sorts. A cap shared by two
+              -- lines of one day has to fall on the one entered later, so the engine needs the
+              -- order the rep typed them in; the id is a random uuid and says nothing about it.
+              to_char(l.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') AS created_at,
               c.code AS category,c.name AS category_name,c.basis,c.receipt_above
        FROM expense_lines l
        JOIN expense_categories c ON c.id=l.category_id
@@ -292,7 +298,7 @@ export async function monthLinesElsewhere(db, { claimId, repId, from, to, catego
          AND cl.status<>'REJECTED'
          AND l.spend_date BETWEEN $3::date AND $4::date
          AND l.category_id = ANY($5::uuid[])
-       ORDER BY l.spend_date, l.id`,
+       ORDER BY l.spend_date, l.created_at, l.id`,
       [repId, claimId, from, to, categoryIds],
     )
   ).rows.map((r) => ({
@@ -310,6 +316,10 @@ export async function claimLines(db, claimId) {
     await db.query(
       `SELECT l.id,l.version,l.category_id,l.km,l.vehicle,l.nights,l.town,l.claimed_amount,
               l.file_id,l.note,to_char(l.spend_date,'YYYY-MM-DD') AS spend_date,
+              -- The moment the line was entered, as a string that sorts. A cap shared by two
+              -- lines of one day has to fall on the one entered later, so the engine needs the
+              -- order the rep typed them in; the id is a random uuid and says nothing about it.
+              to_char(l.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') AS created_at,
               c.code AS category,c.name AS category_name,c.basis,c.receipt_above
        FROM expense_lines l JOIN expense_categories c ON c.id=l.category_id
        WHERE l.claim_id=$1 AND l.deleted_at IS NULL
@@ -405,6 +415,10 @@ export async function findLine(db, id) {
 // line, which is the whole reason the version is dated rather than simply current.
 export async function priceClaim(db, claim, settings) {
   const rep = await findRep(db, claim.rep_id);
+  // The company's own today, in the company's own timezone — the same one the register and the
+  // day board read. A claim window measured against the server's clock would open and close an
+  // hour early for half the year.
+  const today = await todayFor(db, settings);
   const [lines, register, planned, cats] = await Promise.all([
     claimLines(db, claim.id),
     registerFor(
@@ -432,7 +446,7 @@ export async function priceClaim(db, claim, settings) {
   // One line, priced. Pulled out of the loop because a monthly cap has to price the other
   // fortnight's lines the same way — on their own dates, against their own policy version — and
   // two copies of this would be two chances to price the same line two different ways.
-  const priceOne = (line, { status, towns, caps = null }) => {
+  const priceOne = (line, { status, towns, caps = null, dayCaps = null }) => {
     const category = categoryOf.get(String(line.category_id)) ?? null;
     const { policy, rates } = inForce.get(line.spend_date) ?? { policy: null, rates: [] };
     const place =
@@ -458,6 +472,10 @@ export async function priceClaim(db, claim, settings) {
         // is the meaning they were saved with, so no frozen version changes under anybody.
         scope: rate.period_cap_scope === 'MONTH' ? 'MONTH' : 'CLAIM',
       };
+    // A day cap is per category **and key**: a bike's 150 km is not a car's. The key is the one
+    // the rate was found under, so the two cannot drift apart.
+    if (dayCaps && rate && rate.day_units_cap !== null && rate.day_units_cap !== undefined)
+      dayCaps[`${line.category_id}|${rate.key ?? ''}`] = rate.day_units_cap;
 
     const priced = lineAmount({
       line,
@@ -469,6 +487,11 @@ export async function priceClaim(db, claim, settings) {
       // From the version that governed this line's own date, like every other number here. A
       // fortnight that straddles a change in the share is priced on both sides of it.
       halfShare: policy?.da_half_share,
+      // The claim window is a company's rule about how far back a claim may reach, not a
+      // promise a policy version made, so it comes from settings and is read against the day
+      // the claim is being looked at.
+      today,
+      ageDays: Number(settings?.expense_line_age_days ?? 0),
     });
     // No policy at all is its own answer, and a different one from "the policy allows nothing".
     if (!policy && category?.basis !== 'ACTUAL' && !priced.reasons.includes('NO_RATE'))
@@ -477,8 +500,14 @@ export async function priceClaim(db, claim, settings) {
   };
 
   const periodCaps = {};
+  const dayCaps = {};
   const priced = lines.map((line) =>
-    priceOne(line, { status: statusOn.get(line.spend_date), towns: townOn, caps: periodCaps }),
+    priceOne(line, {
+      status: statusOn.get(line.spend_date),
+      towns: townOn,
+      caps: periodCaps,
+      dayCaps,
+    }),
   );
 
   // A cap scoped to the month is shared with the other fortnight, so the month's other lines in
@@ -517,7 +546,15 @@ export async function priceClaim(db, claim, settings) {
   }
 
   return {
-    ...claimTotals({ lines: priced, periodCaps, outsideLines }),
+    ...claimTotals({
+      lines: priced,
+      periodCaps,
+      outsideLines,
+      dayCaps,
+      // A flag a company has switched off is a flag nobody is shown, and it never touched the
+      // money either way.
+      duplicateCheck: settings?.expense_duplicate_check !== false,
+    }),
     period: { from: claim.period_from, to: claim.period_to },
     rep: rep ? { id: rep.id, code: rep.code, name: rep.name, hq_town: rep.hq_town } : null,
   };

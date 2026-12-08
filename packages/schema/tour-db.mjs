@@ -16,7 +16,13 @@
 import { countRows, DEFAULT_PAGE_SIZE } from './paging.mjs';
 import { reachSettings } from './customers-db.mjs';
 import { findRep, holidaysFor, registerFor, todayFor } from './attendance-db.mjs';
-import { autoFill, monthSpan, planAdherence, planChecks } from '../engines/tour-plan.mjs';
+import {
+  autoFill,
+  isFieldDay,
+  monthSpan,
+  planAdherence,
+  planChecks,
+} from '../engines/tour-plan.mjs';
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -118,10 +124,13 @@ const DAY_COLUMNS = `
   to_char(d.work_date,'YYYY-MM-DD') AS work_date,
   d.beat_id, coalesce(b.code,'') AS beat, coalesce(b.name,'') AS beat_name,
   d.town, d.outlet_count, d.objective, d.source,
+  d.day_type, d.joint_with, d.objective_id, coalesce(jw.code,'') AS joint_with_code,
+  coalesce(jw.name,'') AS joint_with_name,
   coalesce(o.stops, ARRAY[]::uuid[]) AS outlets`;
 
 const DAY_FROM = `tour_plan_days d
   LEFT JOIN beats b ON b.id=d.beat_id
+  LEFT JOIN field_reps jw ON jw.id=d.joint_with
   LEFT JOIN LATERAL (
     SELECT array_agg(bo.customer_id ORDER BY bo.sequence) AS stops
     FROM beat_outlets bo JOIN trade_customers c ON c.id=bo.customer_id
@@ -162,23 +171,42 @@ export async function plannedDaysFor(db, { repId, from, to }) {
 export async function savePlanDay(
   db,
   tenantId,
-  { planId, workDate, beatId, town = '', outletCount = 0, objective = '', source = 'MANUAL' },
+  {
+    planId,
+    workDate,
+    beatId,
+    town = '',
+    outletCount = 0,
+    objective = '',
+    source = 'MANUAL',
+    dayType = 'FIELD',
+    jointWith = null,
+    objectiveId = null,
+  },
 ) {
+  // A day that walks no round carries no round. The table says the same thing in a CHECK, but
+  // saying it here as well means a screen that forgets to clear the beat gets a clean day
+  // rather than a constraint violation it cannot explain to the rep.
+  const walks = isFieldDay(dayType);
   await db.query(
-    `INSERT INTO tour_plan_days(tenant_id,plan_id,work_date,beat_id,town,outlet_count,objective,source)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+    `INSERT INTO tour_plan_days(tenant_id,plan_id,work_date,beat_id,town,outlet_count,objective,source,day_type,joint_with,objective_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      ON CONFLICT (tenant_id,plan_id,work_date) DO UPDATE SET
        beat_id=EXCLUDED.beat_id, town=EXCLUDED.town, outlet_count=EXCLUDED.outlet_count,
-       objective=EXCLUDED.objective, source=EXCLUDED.source, changed_at=now()`,
+       objective=EXCLUDED.objective, source=EXCLUDED.source, day_type=EXCLUDED.day_type,
+       joint_with=EXCLUDED.joint_with, objective_id=EXCLUDED.objective_id, changed_at=now()`,
     [
       tenantId,
       planId,
       workDate,
-      beatId ?? null,
-      town ?? '',
-      beatId ? (outletCount ?? 0) : 0,
+      walks ? (beatId ?? null) : null,
+      walks ? (town ?? '') : '',
+      walks && beatId ? (outletCount ?? 0) : 0,
       objective ?? '',
       source,
+      dayType,
+      dayType === 'JOINT' ? (jointWith ?? null) : null,
+      objectiveId ?? null,
     ],
   );
 }
@@ -240,6 +268,7 @@ export async function autoFillPlan(db, tenantId, plan) {
       outletCount: day.outlet_count,
       objective: day.objective,
       source: 'AUTO',
+      dayType: day.day_type,
     });
     written += 1;
   }
@@ -249,12 +278,13 @@ export async function autoFillPlan(db, tenantId, plan) {
   const proposed = new Set(proposal.days.map((d) => d.work_date));
   for (const day of existing) {
     if (day.source !== 'AUTO' || proposed.has(String(day.work_date))) continue;
-    if (!day.beat_id) continue;
+    if (!day.beat_id && String(day.day_type ?? 'FIELD') === 'FIELD') continue;
     await savePlanDay(db, tenantId, {
       planId: plan.id,
       workDate: day.work_date,
       beatId: null,
       source: 'AUTO',
+      dayType: 'FIELD',
     });
   }
 
@@ -283,7 +313,8 @@ const CHANGE_COLUMNS = `
   to_char(c.work_date,'YYYY-MM-DD') AS work_date,
   to_char(p.plan_month,'YYYY-MM') AS month,
   c.plan_id, c.rep_id, r.code AS rep, r.name AS rep_name,
-  c.beat_id, coalesce(b.code,'') AS beat, c.town, c.outlet_count, c.objective,
+  c.beat_id, coalesce(b.code,'') AS beat, c.town, c.outlet_count, c.objective, c.objective_id,
+  c.day_type, c.joint_with, c.previous_day_type,
   c.previous_beat_id, coalesce(pb.code,'') AS previous_beat,
   c.previous_town, c.previous_outlet_count, c.previous_objective,
   coalesce(u.name,'') AS decided_by,
@@ -327,27 +358,50 @@ export async function listChanges(db, { repId = null, status = null, limit = DEF
 export async function requestDayChange(
   db,
   tenantId,
-  { id, planId, repId, workDate, beatId, town, outletCount, objective, reason, previous },
+  {
+    id,
+    planId,
+    repId,
+    workDate,
+    beatId,
+    town,
+    outletCount,
+    objective,
+    objectiveId = null,
+    reason,
+    previous,
+    dayType = 'FIELD',
+    jointWith = null,
+  },
 ) {
+  // The commonest reason a day moves at all is that it stops being a field day — the rep is
+  // called into the office or to a review. Without the type on the request, approving such a
+  // change silently put the day back to a field day with no round, which is a different thing.
+  const walks = isFieldDay(dayType);
   await db.query(
     `INSERT INTO tour_plan_changes(id,tenant_id,plan_id,rep_id,work_date,beat_id,town,outlet_count,
-       objective,previous_beat_id,previous_town,previous_outlet_count,previous_objective,reason)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+       objective,previous_beat_id,previous_town,previous_outlet_count,previous_objective,reason,
+       day_type,joint_with,previous_day_type,objective_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
     [
       id,
       tenantId,
       planId,
       repId,
       workDate,
-      beatId ?? null,
-      town ?? '',
-      beatId ? (outletCount ?? 0) : 0,
+      walks ? (beatId ?? null) : null,
+      walks ? (town ?? '') : '',
+      walks && beatId ? (outletCount ?? 0) : 0,
       objective ?? '',
       previous?.beat_id ?? null,
       previous?.town ?? '',
       previous?.outlet_count ?? 0,
       previous?.objective ?? '',
       reason,
+      dayType,
+      dayType === 'JOINT' ? (jointWith ?? null) : null,
+      previous?.day_type ?? 'FIELD',
+      objectiveId ?? null,
     ],
   );
   return id;
@@ -371,7 +425,10 @@ export async function decideDayChange(db, actorId, tenantId, { change, status, r
       town: change.town,
       outletCount: change.outlet_count,
       objective: change.objective,
+      objectiveId: change.objective_id ?? null,
       source: 'MANUAL',
+      dayType: change.day_type ?? 'FIELD',
+      jointWith: change.joint_with ?? null,
     });
   return true;
 }

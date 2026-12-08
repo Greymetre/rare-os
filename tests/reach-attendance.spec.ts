@@ -5,7 +5,7 @@
 // may see of another.
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
-import { withRateLimitRetry } from './helpers/api';
+import { identityToken, withRateLimitRetry } from './helpers/api';
 import { test, expect } from '@playwright/test';
 import { openScreen } from './helpers/nav';
 import { execFileSync } from 'node:child_process';
@@ -57,17 +57,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     repContext: any,
     settingsBefore: any = null;
 
-  const token = (
-    await (
-      await request.post(env.AUTH_URL + '/realms/rare-os/protocol/openid-connect/token', {
-        form: {
-          grant_type: 'client_credentials',
-          client_id: 'rare-os-identity',
-          client_secret: env.IDENTITY_CLIENT_SECRET,
-        },
-      })
-    ).json()
-  ).access_token;
+  const token = await identityToken(request, env);
   const kcHeaders = { Authorization: 'Bearer ' + token };
 
   await page.goto('/');
@@ -333,8 +323,34 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
       name: 'Dry Run Day',
       holiday_type: 'NATIONAL',
     });
+    // Two rules meet on this one date, and they have to be separated to be proved. WED carries
+    // approved leave AND a closed punch, so the punch is lifted out for a moment: with nobody
+    // at work, a holiday outranks the leave, and the rep does not spend a day on a day the
+    // company gave them.
+    const wedPunch = sql(
+      `SELECT started_at||'|'||ended_at FROM attendance_days
+       WHERE rep_id='${rep}' AND work_date='${WED}'`,
+    );
+    sql(`DELETE FROM attendance_days WHERE rep_id='${rep}' AND work_date='${WED}'`);
     register = await ok(`reach/attendance/register?from=${WED}&to=${WED}&rep=${rep}`);
     expect(register.rows[0].status, 'a holiday outranks approved leave').toBe('HOLIDAY');
+
+    // Put it back, and the day is none of those three things. Somebody worked a holiday they
+    // had already been given off: it is paid like the worked day it was, and a day is owed
+    // back. Read as HOLIDAY — which is what this build did — both of those disappear.
+    sql(
+      `INSERT INTO attendance_days(id,tenant_id,rep_id,work_date,work_type_id,started_at,ended_at)
+       SELECT gen_random_uuid(), r.tenant_id, r.id, '${WED}',
+              (SELECT id FROM work_types WHERE code='${p}O'),
+              split_part('${wedPunch}','|',1)::timestamptz,
+              split_part('${wedPunch}','|',2)::timestamptz
+       FROM field_reps r WHERE r.id='${rep}'`,
+    );
+    register = await ok(`reach/attendance/register?from=${WED}&to=${WED}&rep=${rep}`);
+    expect(register.rows[0].status, 'a holiday that was worked is not a holiday taken').toBe(
+      'WORKED_OFF_DAY',
+    );
+    expect(register.paidDays).toBe(1);
 
     register = await ok(`reach/attendance/register?from=${SUN}&to=${SUN}&rep=${rep}`);
     expect(register.rows[0].status, 'Sunday is a week off, not an absence').toBe('WEEK_OFF');
@@ -386,8 +402,8 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     // ---------- The day board ----------
     const board = await ok(`reach/attendance/board?date=${WED}`);
     const onBoard = board.rows.find((r: any) => r.code === p + 'R');
-    expect(onBoard.status).toBe('HOLIDAY');
-    expect(onBoard.remind, 'nobody is chased on a holiday').toBe(false);
+    expect(onBoard.status).toBe('WORKED_OFF_DAY');
+    expect(onBoard.remind, 'nobody is chased on a day they worked').toBe(false);
 
     // ---------- Payroll ----------
     const csv = await call(`reach/attendance/payroll.csv?from=${MON}&to=${WED}`);
@@ -396,13 +412,14 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     expect(csv.headers()['content-disposition']).toMatch(/attachment/);
     const lines = (await csv.text()).trim().split('\r\n');
     expect(lines[0]).toBe(
-      'code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,paid_days',
+      'code,name,days,present,late,half_day,leave,absent,week_off,holiday,open,not_on_roster,to_come,worked_off_day,paid_days',
     );
     const row = lines.find((l) => l.startsWith(p + 'R'));
-    // Mon present, Tue absent, Wed holiday: the same three days the register showed. This rep
-    // has no joining date on file, so none of the three is off the roster.
-    // These three dates are all behind us, so none of them is still to come either.
-    expect(row).toMatch(new RegExp(`^${p}R,Kiran Field,3,1,0,0,0,1,0,1,0,0,0,1$`));
+    // Mon present, Tue absent, Wed a holiday that was worked: the same three days the register
+    // showed. This rep has no joining date on file, so none of the three is off the roster, and
+    // all three are behind us, so none is still to come either. Two paid days, not one — the
+    // holiday the rep worked through used to be paid as nothing at all.
+    expect(row).toMatch(new RegExp(`^${p}R,Kiran Field,3,1,0,0,0,1,0,0,0,0,0,1,2$`));
 
     // ---------- A day that has not arrived is not a day anybody missed ----------
     // Every fixture above is pinned to March 2026 so the clock cannot drift onto it. This part
@@ -465,10 +482,11 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     expect(num(2), 'days').toBe(10);
     expect(num(7), 'absent').toBe(0);
     expect(num(12), 'to_come').toBeGreaterThan(0);
-    expect(num(13), 'paid_days').toBe(0);
-    // present..to_come, every day in the span accounted for exactly once.
+    expect(num(13), 'worked_off_day').toBe(0);
+    expect(num(14), 'paid_days').toBe(0);
+    // present..worked_off_day, every day in the span accounted for exactly once.
     expect(
-      [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].reduce((sum, i) => sum + num(i), 0),
+      [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].reduce((sum, i) => sum + num(i), 0),
       'the counts have to add up to the days in the span',
     ).toBe(10);
 
@@ -531,6 +549,109 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     expect(spell.totals.LEAVE).toBe(cl.taken);
     expect(spell.rows.map((r: any) => r.status)).toEqual(['LEAVE', 'LEAVE', 'WEEK_OFF', 'LEAVE']);
 
+    // ---------- A day off that was worked, and the two checks on applying for leave ----------
+    // All four of these come from the 27-Oct handover's v14 note and none of them was built.
+    //
+    // SUN is 2026-03-15, a Sunday, and this shift's week off. Worked, it is neither the week
+    // off it was meant to be nor an ordinary present day: the company owes a day back for it,
+    // and before this the only record that it happened was a row in a table nothing read.
+    await ok('masters/leave_types', 'POST', {
+      code: p + 'CO',
+      name: 'Comp-off',
+      paid: true,
+      annual_quota: '0',
+      earned_from_off_days: true,
+    });
+    const offBefore = await balanceOf(p + 'CO');
+    expect(offBefore.annual_quota, 'every day in it is earned, none is granted').toBe(0);
+    // One already: WED is the holiday this rep worked through, further up. The balance finds it
+    // without being told, because it counts with the register rather than with a rule of its
+    // own — so a day that reads `W+` on the month is a day owed back, always and everywhere.
+    expect(offBefore.earned, 'the worked holiday is already owed back').toBe(1);
+    expect(offBefore.left).toBe(1);
+
+    const sundayBefore = await ok(`reach/attendance/register?from=${SUN}&to=${SUN}&rep=${rep}`);
+    expect(sundayBefore.rows[0].status).toBe('WEEK_OFF');
+
+    punch(SUN, '10:00', '16:00');
+    const sunday = await ok(`reach/attendance/register?from=${SUN}&to=${SUN}&rep=${rep}`);
+    expect(sunday.rows[0].status, 'a Sunday that was worked is not a Sunday off').toBe(
+      'WORKED_OFF_DAY',
+    );
+    expect(sunday.rows[0].workedMinutes).toBe(360);
+    // Paid like the worked day it was. The comp-off is the other half of what is owed, not a
+    // substitute for the pay.
+    expect(sunday.paidDays).toBe(1);
+
+    const offAfter = await balanceOf(p + 'CO');
+    expect(offAfter.earned, 'a worked week off is owed back as surely as a worked holiday').toBe(2);
+    expect(offAfter.left).toBe(2);
+    // And it lands in the one type that was flagged, not in every type with a balance.
+    expect((await balanceOf(p + 'CL')).earned).toBe(0);
+
+    // The payout file carries the count for the same reason `not_on_roster` and `to_come` do:
+    // without a column of its own the day vanishes into the difference and reads as absence.
+    const offCsv = await call(`reach/attendance/payroll.csv?from=${SUN}&to=${SUN}`);
+    const offCols = (await offCsv.text())
+      .trim()
+      .split('\r\n')
+      .find((l) => l.startsWith(p + 'R'))!
+      .split(',');
+    expect(Number(offCols[13]), 'worked_off_day').toBe(1);
+    expect(Number(offCols[8]), 'and it is no longer counted as a week off').toBe(0);
+
+    // Now the comp-off can be spent, and only as far as it goes. One day is there to take.
+    const coTypeId = sql(`SELECT id FROM leave_types WHERE code='${p}CO'`);
+    await rejectedRep(
+      'reach/attendance/leave',
+      'POST',
+      {
+        leave_type_id: coTypeId,
+        from_date: '2026-03-24',
+        to_date: '2026-03-26',
+        half_day: false,
+        reason: 'three days off two comp-offs',
+      },
+      400,
+      /you have 2 left/i,
+    );
+
+    // The balance check holds against what is already waiting, not only what was approved: CL
+    // has 9 left of 12 after the three approved above, so ten is refused and nine is not.
+    await rejectedRep(
+      'reach/attendance/leave',
+      'POST',
+      {
+        leave_type_id: leaveTypeId,
+        from_date: '2026-04-06',
+        to_date: '2026-04-17',
+        half_day: false,
+        reason: 'eleven working days against nine left',
+      },
+      400,
+      /you have 9 left/i,
+    );
+
+    // A spell every day of which is already a holiday or a week off costs nothing, moves no
+    // balance and still takes a manager's decision. It is not leave, so it is not stored.
+    // 2026-03-28 and 2026-03-29 are the Saturday and Sunday... on this shift only Sunday is
+    // off, so the all-off case is the Sunday alone.
+    await rejectedRep(
+      'reach/attendance/leave',
+      'POST',
+      {
+        leave_type_id: leaveTypeId,
+        from_date: '2026-03-29',
+        to_date: '2026-03-29',
+        half_day: false,
+        reason: 'a Sunday',
+      },
+      400,
+      /already a holiday or a weekly off/i,
+    );
+    // Nothing of it was written: the balance is where it was.
+    expect((await balanceOf(p + 'CL')).left).toBe(9);
+
     // A span wider than a year is refused rather than silently truncated.
     await rejected(
       'reach/attendance/register?from=2020-01-01&to=2026-01-01',
@@ -590,7 +711,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
       'PUT',
       {
         attendance_fence_m: 5,
-        absent_after_minutes: 120,
+        not_started_after_minutes: 120,
         selfie_required: true,
         timezone: 'Asia/Kolkata',
         version: settingsBefore.version,
@@ -603,7 +724,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
       'PUT',
       {
         attendance_fence_m: 200,
-        absent_after_minutes: 120,
+        not_started_after_minutes: 120,
         selfie_required: true,
         timezone: 'Mars/Olympus',
         version: settingsBefore.version,
@@ -615,7 +736,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     const beforeSave = (await ok('reach/settings')).settings;
     await ok('reach/attendance/settings', 'PUT', {
       attendance_fence_m: 350,
-      absent_after_minutes: 90,
+      not_started_after_minutes: 90,
       selfie_required: false,
       timezone: 'Asia/Kolkata',
       version: beforeSave.version,
@@ -693,7 +814,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
       (
         await asRep('reach/attendance/settings', 'PUT', {
           attendance_fence_m: 400,
-          absent_after_minutes: 90,
+          not_started_after_minutes: 90,
           selfie_required: false,
           timezone: 'Asia/Kolkata',
           version: 99,
@@ -770,7 +891,7 @@ test('RCH-2 attendance and leave: the register, the day board, corrections and b
     else if (settingsBefore)
       await call('reach/attendance/settings', 'PUT', {
         attendance_fence_m: settingsBefore.attendance_fence_m,
-        absent_after_minutes: settingsBefore.absent_after_minutes,
+        not_started_after_minutes: settingsBefore.not_started_after_minutes,
         selfie_required: settingsBefore.selfie_required,
         timezone: settingsBefore.timezone,
         version: (await (await call('reach/settings')).json()).settings.version,

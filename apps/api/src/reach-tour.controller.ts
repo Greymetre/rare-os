@@ -19,7 +19,7 @@ import type { Request } from 'express';
 import { access, fail, scoped } from './core.js';
 import { audit, body, id, mutate, text, version } from './access.controller.js';
 import { datesBetween } from '../../../packages/engines/attendance.mjs';
-import { monthSpan } from '../../../packages/engines/tour-plan.mjs';
+import { DAY_TYPES, isFieldDay, monthSpan } from '../../../packages/engines/tour-plan.mjs';
 import { saveReachSettings } from '../../../packages/schema/customers-db.mjs';
 import { repForUser, findRep } from '../../../packages/schema/attendance-db.mjs';
 import {
@@ -79,6 +79,45 @@ function spanOf(req: Request) {
   if (days > MAX_SPAN_DAYS)
     fail(400, 'RANGE_TOO_WIDE', `Ask for at most ${MAX_SPAN_DAYS} days at a time.`);
   return { from, to };
+}
+
+// What a planned day is for. Anything the screen did not send is a field day, which is what
+// every day written before the column existed actually was.
+// The day's purpose, picked from the company's own list. The list is split: a objective meant for
+// a round cannot be the purpose of an office day, and the other way round. The name is copied into
+// `objective` so a plan still reads correctly after the list is edited or a row retired.
+async function objectiveFor(
+  db: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> },
+  objectiveId: string | null,
+  dayType: string,
+): Promise<{ id: string | null; name: string }> {
+  if (!objectiveId) return { id: null, name: '' };
+  const row = (
+    await db.query(
+      'SELECT id, name, for_field, for_desk FROM tour_objectives WHERE id=$1 AND deleted_at IS NULL',
+      [objectiveId],
+    )
+  ).rows[0];
+  if (!row) invalid([{ column: 'objective_id', message: 'That day objective was not found.' }]);
+  const walks = isFieldDay(dayType);
+  if (walks ? !row.for_field : !row.for_desk)
+    invalid([
+      {
+        column: 'objective_id',
+        message: walks
+          ? `"${row.name}" is not an objective for a field day.`
+          : `"${row.name}" is not an objective for a day off the round.`,
+      },
+    ]);
+  return { id: String(row.id), name: String(row.name) };
+}
+
+function dayTypeOf(given: unknown): string {
+  if (given === undefined || given === null || given === '') return 'FIELD';
+  const value = String(given).toUpperCase();
+  if (!(DAY_TYPES as readonly string[]).includes(value))
+    invalid([{ column: 'day_type', message: `A day is one of: ${DAY_TYPES.join(', ')}.` }]);
+  return value;
 }
 
 @Controller('api')
@@ -152,6 +191,7 @@ export class ReachTourController {
             ready: false,
             workingDays: 0,
             fieldDays: 0,
+            jointDays: 0,
             fieldPct: 0,
           };
       return {
@@ -160,10 +200,30 @@ export class ReachTourController {
         plan,
         ...read,
         beats,
+        // Who a joint day can be worked with. It travels with the screen for the same reason
+        // the rounds do: a rep building their own month is not given the right to read the
+        // whole field-rep master, and the list here is codes and names and nothing else.
+        reps: (
+          await db.query(
+            `SELECT id,code,name FROM field_reps
+             WHERE deleted_at IS NULL AND active AND id <> $1 ORDER BY lower(code)`,
+            [rep.id],
+          )
+        ).rows,
+        // The company's own list of day purposes, split by whether the day walks a round. Sent
+        // with the screen so the rep picks from the list instead of typing a sentence nobody
+        // can report on.
+        objectives: (
+          await db.query(
+            `SELECT id,code,name,for_field,for_desk FROM tour_objectives
+             WHERE deleted_at IS NULL ORDER BY sort_order, lower(code)`,
+          )
+        ).rows,
         limits: {
           due_day: settings.plan_due_day,
           max_outlets: settings.plan_max_outlets,
           field_days_pct: settings.plan_field_days_pct,
+          joint_days_min: settings.plan_joint_days_min,
           followed_pct: settings.plan_followed_pct,
         },
         mine: own?.id === rep.id,
@@ -222,9 +282,30 @@ export class ReachTourController {
 
   @Put('reach/tour/plan/:id/day') async setDay(@Req() req: Request, @Param('id') planId: string) {
     id(planId);
-    const raw = body(req, ['work_date', 'beat_id', 'outlet_count', 'objective', 'version']);
+    const raw = body(req, [
+      'work_date',
+      'beat_id',
+      'outlet_count',
+      'objective',
+      'objective_id',
+      'day_type',
+      'joint_with',
+      'version',
+    ]);
     const workDate = isoDate(raw.work_date, 'Date');
-    const beatId = raw.beat_id === undefined || raw.beat_id === null ? null : id(raw.beat_id);
+    const dayType = dayTypeOf(raw.day_type);
+    // A day that walks no round holds no round, whatever the screen sent. Silently dropping it
+    // beats refusing: the rep has just said the day is an office day, and that is the answer.
+    const beatId =
+      !isFieldDay(dayType) || raw.beat_id === undefined || raw.beat_id === null
+        ? null
+        : id(raw.beat_id);
+    const jointWith =
+      dayType === 'JOINT' && raw.joint_with !== undefined && raw.joint_with !== null
+        ? id(raw.joint_with)
+        : null;
+    const askedObjective =
+      raw.objective_id === undefined || raw.objective_id === null ? null : id(raw.objective_id);
     const objective = raw.objective === undefined ? '' : text(raw.objective, 'Objective', 0, 200);
     const v = version(raw.version);
 
@@ -238,7 +319,33 @@ export class ReachTourController {
         fail(400, 'VALIDATION_ERROR', `That date is not in ${plan.month}.`);
 
       const day = await this.dayFrom(db, rep.id, span, { beatId, raw, settings });
-      await savePlanDay(db, actor.tenant_id, { planId, workDate, ...day, source: 'MANUAL' });
+      // Out with somebody: that somebody has to exist, be on the roster, and not be the rep
+      // themselves. A joint day with yourself is a field day with a word on it.
+      if (jointWith) {
+        if (String(jointWith) === String(rep.id))
+          invalid([{ column: 'joint_with', message: 'A joint day is worked with somebody else.' }]);
+        const partner = (
+          await db.query(
+            'SELECT id FROM field_reps WHERE id=$1 AND deleted_at IS NULL AND active',
+            [jointWith],
+          )
+        ).rows[0];
+        if (!partner)
+          invalid([
+            { column: 'joint_with', message: 'That field rep was not found, or is not active.' },
+          ]);
+      }
+      const purpose = await objectiveFor(db, askedObjective, dayType);
+      await savePlanDay(db, actor.tenant_id, {
+        planId,
+        workDate,
+        ...day,
+        objective: purpose.id ? purpose.name : day.objective,
+        source: 'MANUAL',
+        dayType,
+        jointWith,
+        objectiveId: purpose.id,
+      });
       if (!(await touchPlan(db, { id: planId, version: v })))
         fail(409, 'STALE_RECORD', 'This month changed elsewhere. Refresh and try again.');
       await audit(db, actor, 'tour_plan.day_set', 'tour_plan_days', planId, null, {
@@ -246,6 +353,7 @@ export class ReachTourController {
         date: workDate,
         beat: day.beat ?? '',
         outlets: day.outletCount,
+        day_type: dayType,
       });
       return {
         message: beatId
@@ -407,9 +515,28 @@ export class ReachTourController {
     @Param('id') planId: string,
   ) {
     id(planId);
-    const raw = body(req, ['work_date', 'beat_id', 'outlet_count', 'objective', 'reason']);
+    const raw = body(req, [
+      'work_date',
+      'beat_id',
+      'outlet_count',
+      'objective',
+      'objective_id',
+      'day_type',
+      'joint_with',
+      'reason',
+    ]);
     const workDate = isoDate(raw.work_date, 'Date');
-    const beatId = raw.beat_id === undefined || raw.beat_id === null ? null : id(raw.beat_id);
+    const dayType = dayTypeOf(raw.day_type);
+    const beatId =
+      !isFieldDay(dayType) || raw.beat_id === undefined || raw.beat_id === null
+        ? null
+        : id(raw.beat_id);
+    const jointWith =
+      dayType === 'JOINT' && raw.joint_with !== undefined && raw.joint_with !== null
+        ? id(raw.joint_with)
+        : null;
+    const askedObjective =
+      raw.objective_id === undefined || raw.objective_id === null ? null : id(raw.objective_id);
     const reason = text(raw.reason, 'Reason', 1, 300);
 
     return mutate(req, 'reach.plan', async (db, actor) => {
@@ -427,6 +554,7 @@ export class ReachTourController {
         fail(400, 'VALIDATION_ERROR', `That date is not in ${plan!.month}.`);
 
       const day = await this.dayFrom(db, rep.id, span, { beatId, raw, settings });
+      const purpose = await objectiveFor(db, askedObjective, dayType);
       const previous =
         (await planDays(db, planId)).find((d: any) => d.work_date === workDate) ?? null;
 
@@ -440,9 +568,12 @@ export class ReachTourController {
           beatId: day.beatId,
           town: day.town,
           outletCount: day.outletCount,
-          objective: day.objective,
+          objective: purpose.id ? purpose.name : day.objective,
           reason,
           previous,
+          dayType,
+          jointWith,
+          objectiveId: purpose.id,
         });
       } catch (e: any) {
         if (e?.code === '23505')
@@ -515,6 +646,7 @@ export class ReachTourController {
       'plan_max_outlets',
       'plan_field_days_pct',
       'plan_followed_pct',
+      'plan_joint_days_min',
       'version',
     ]);
     if (!Number.isInteger(raw.version) || raw.version < 0)
@@ -524,6 +656,8 @@ export class ReachTourController {
       plan_max_outlets: [1, 100],
       plan_field_days_pct: [0, 100],
       plan_followed_pct: [1, 100],
+      // AS-R24. Zero is allowed, and means a company that does not work jointly.
+      plan_joint_days_min: [0, 31],
     } as const;
     const errors: { column: string; message: string }[] = [];
     const value: Record<string, unknown> = {};

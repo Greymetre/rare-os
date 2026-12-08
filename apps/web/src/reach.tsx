@@ -51,6 +51,9 @@ const FIELD_MASTERS = [
   'holidays',
   'beats',
   'beat_assignments',
+  // The purposes a planned day can be given. It belongs here because a month cannot be built
+  // without it: a day with no purpose on the list leaves the picker on the plan screen empty.
+  'tour_objectives',
 ];
 const CUSTOMER_SETUP = [
   'customer_types',

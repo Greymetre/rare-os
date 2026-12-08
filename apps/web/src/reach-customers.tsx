@@ -208,6 +208,25 @@ function CustomerForm({
         {fieldErrors.town && <small className="warning">{fieldErrors.town}</small>}
       </label>
       <label>
+        Class
+        <select
+          value={form.outlet_class ?? ''}
+          disabled={busy}
+          onChange={(e) => set('outlet_class', e.target.value)}
+        >
+          <option value="">Not graded</option>
+          <option value="A">A</option>
+          <option value="B">B</option>
+          <option value="C">C</option>
+          <option value="D">D</option>
+        </select>
+        <small>
+          How often the shop is called on. A graded shop uses its class's norm; an ungraded one
+          falls back to the norm on its outlet type.
+        </small>
+        {fieldErrors.outlet_class && <small className="warning">{fieldErrors.outlet_class}</small>}
+      </label>
+      <label>
         Phone
         <input
           value={form.phone ?? ''}
@@ -798,6 +817,8 @@ export function CustomerRegister({
       territory: form.territory ?? '',
       beat: form.beat ?? '',
       town: form.town ?? '',
+      // Blank is "not graded", which is a value the column holds, not a field left out.
+      outlet_class: form.outlet_class ? form.outlet_class : null,
       phone: form.phone ?? '',
       rep: form.rep ?? '',
       buys_from: form.buys_from ?? '',
@@ -1565,6 +1586,10 @@ export function ReachSetup({
       duplicate_within_m: Number(form.duplicate_within_m),
       retag_approval_m: Number(form.retag_approval_m),
       kyc_reminder_days: Number(form.kyc_reminder_days),
+      visit_norm_class_a: Number(form.visit_norm_class_a),
+      visit_norm_class_b: Number(form.visit_norm_class_b),
+      visit_norm_class_c: Number(form.visit_norm_class_c),
+      visit_norm_class_d: Number(form.visit_norm_class_d),
       version: form.version,
     })
       .then((d) => {
@@ -1634,6 +1659,26 @@ export function ReachSetup({
             'kyc_reminder_days',
             'Remind when missing papers have blocked ordering for (days)',
             'Read by the KYC work of a later milestone. The handover suggests 7 days.',
+          )}
+          {field(
+            'visit_norm_class_a',
+            'Calls a month owed to a class A shop',
+            'A graded shop uses its class; an ungraded one falls back to its outlet type. The handover suggests 4.',
+          )}
+          {field(
+            'visit_norm_class_b',
+            'Calls a month owed to a class B shop',
+            'The handover suggests 2.',
+          )}
+          {field(
+            'visit_norm_class_c',
+            'Calls a month owed to a class C shop',
+            'The handover suggests 1.',
+          )}
+          {field(
+            'visit_norm_class_d',
+            'Calls a month owed to a class D shop',
+            'Nought means a class D shop is not called on by a norm at all.',
           )}
           {canEdit ? (
             <button className="button primary" disabled={busy}>

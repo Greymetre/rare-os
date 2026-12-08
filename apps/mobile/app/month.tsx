@@ -30,6 +30,8 @@ const WORDS: Record<string, string> = {
   HOLIDAY: 'Holiday',
   SHORT: 'Short',
   NOT_COUNTED: 'Not counted',
+  // A holiday or weekly off this rep worked. Named for what they get back for it.
+  WORKED_OFF_DAY: 'Worked, comp-off',
   // This screen asks for the whole month, so on the seventh most of it has not happened yet.
   // Those days used to come back as absences and this was the screen that showed them.
   TO_COME: 'Not judged yet',

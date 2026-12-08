@@ -182,8 +182,11 @@ const EXAMPLES = {
     ['NIGHT', 'Night shift', '22:00', '06:00', '15', '240', '60', 'SAT,SUN'],
   ],
   leave_types: [
-    ['CL', 'Casual leave', 'yes', '12', 'no', 'yes'],
-    ['LWP', 'Leave without pay', 'no', '0', 'no', 'yes'],
+    ['CL', 'Casual leave', 'yes', '12', 'no', 'yes', 'no'],
+    ['LWP', 'Leave without pay', 'no', '0', 'no', 'yes', 'no'],
+    // The comp-off type: no annual quota, because every day in it is earned by working a
+    // holiday or a weekly off. Only one type a company may carry the flag.
+    ['CO', 'Comp-off', 'yes', '0', 'no', 'yes', 'yes'],
   ],
   holidays: [
     ['2026-01-26', 'Republic Day', 'NATIONAL', ''],
@@ -359,6 +362,14 @@ const EXAMPLES = {
   price_list_items: [
     ['RET', 'FG-CHAIR', '1150.0000', '18.00', '2026-04-01', ''],
     ['DIST', 'FG-CHAIR', '1020.0000', '18.00', '2026-04-01', ''],
+  ],
+  // Three of the handover's fourteen. The whole list is what the demo seeder lays down; this is
+  // a template somebody fills in, so it shows one field objective, one desk one, and one that
+  // belongs on both.
+  tour_objectives: [
+    ['OBJ-RETAIL', 'Retailer visit', 'yes', 'no', '10'],
+    ['OBJ-REVIEW', 'Monthly review meeting', 'no', 'yes', '110'],
+    ['OBJ-OTHER', 'Others', 'yes', 'yes', '140'],
   ],
   trade_schemes: [
     ['S-CHAIR-10', '10 chairs, 5% off', 'FG-CHAIR', '10', '5.00', '0', '2026-04-01', ''],

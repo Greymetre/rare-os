@@ -289,3 +289,34 @@ export function roundSummary({ stops = [], visits = [], skips = [] } = {}) {
     by_reason: byReason,
   };
 }
+
+// How many calls a month one outlet is owed.
+//
+// The handover grades outlets A / B / C / D and sets the norm from the grade (AS-R26..R29:
+// 4 / 2 / 1, with a distributor on 2). This build asked the customer *type* instead, so the
+// biggest counter in a town and the smallest were owed the same number of calls — which is the
+// one thing a grade exists to stop.
+//
+// The grade wins when there is one, and an ungraded outlet keeps its type's norm. That order is
+// what lets a company grade its outlets a few at a time instead of all at once: every outlet it
+// has not reached yet goes on behaving exactly as it does today. A distributor is a type and
+// not a grade, so its two calls a month still come from the type, and giving a distributor a
+// grade is how a company says it means something else for that one.
+export const OUTLET_CLASSES = ['A', 'B', 'C', 'D'];
+
+export function visitNorm({ outletClass = null, typeNorm = null, settings = {} } = {}) {
+  const grade = outletClass ? String(outletClass).trim().toUpperCase() : '';
+  if (OUTLET_CLASSES.includes(grade)) {
+    const value = settings[`visit_norm_class_${grade.toLowerCase()}`];
+    if (value !== undefined && value !== null && value !== '') {
+      const norm = Number(value);
+      if (Number.isFinite(norm)) return { norm, from: 'CLASS', outletClass: grade };
+    }
+  }
+  const fromType = typeNorm === null || typeNorm === undefined ? null : Number(typeNorm);
+  return {
+    norm: Number.isFinite(fromType) ? fromType : null,
+    from: fromType === null || !Number.isFinite(fromType) ? 'NONE' : 'TYPE',
+    outletClass: grade || null,
+  };
+}

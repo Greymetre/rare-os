@@ -202,7 +202,9 @@ export function priceClaim(db: Db, claim: ClaimRow, settings: unknown): Promise<
 export function submitClaim(db: Db, input: { id: string; version: number }): Promise<boolean>;
 export function decideClaim(
   db: Db,
-  actorId: string,
+  // Null where nobody decided: an automatic approval under the company's own limit. The claim
+  // then records that no person signed it, which is the point of logging it as automatic.
+  actorId: string | null,
   input: {
     id: string;
     version: number;

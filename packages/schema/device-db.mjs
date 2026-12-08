@@ -15,6 +15,9 @@
 // counts of what a phone is still carrying, so that a rep who says "my day did not go in" can be
 // answered with evidence instead of a shrug.
 
+import { reachSettings } from './customers-db.mjs';
+import { visitNorm } from '../engines/visit.mjs';
+
 // The round, the shops on it, and everything needed to serve each one. The prices come per
 // customer type rather than per shop because that is how the rate list is actually organised,
 // and sending one copy per shop would multiply the payload for nothing.
@@ -28,6 +31,8 @@ export async function bootstrapFor(db, { repId, workDate }) {
     )
   ).rows[0];
   if (!rep) return null;
+
+  const settings = await reachSettings(db);
 
   const workTypes = (
     await db.query(
@@ -45,7 +50,7 @@ export async function bootstrapFor(db, { repId, workDate }) {
       // already travelling, so Navigate needed nothing new at all.
       `SELECT o.customer_id, o.sequence, c.code, c.name, c.town, c.status, c.phone,
               c.latitude, c.longitude, c.type_id, t.code AS type, t.name AS type_name,
-              t.checkin_radius_m, t.visit_norm_per_month, t.min_visit_minutes,
+              t.checkin_radius_m, t.visit_norm_per_month, t.min_visit_minutes, c.outlet_class,
               d.beat_id, d.objective, coalesce(b.code,'') AS beat
          FROM tour_plan_days d
          JOIN tour_plans p ON p.id=d.plan_id
@@ -60,7 +65,13 @@ export async function bootstrapFor(db, { repId, workDate }) {
   ).rows.map((r) => ({
     ...r,
     checkin_radius_m: r.checkin_radius_m === null ? null : Number(r.checkin_radius_m),
-    visit_norm_per_month: r.visit_norm_per_month === null ? null : Number(r.visit_norm_per_month),
+    // The outlet's own grade when it has one, and its type's norm when it has not. Resolved
+    // here so the phone is told the same number the browser shows for the same shop.
+    visit_norm_per_month: visitNorm({
+      outletClass: r.outlet_class,
+      typeNorm: r.visit_norm_per_month,
+      settings,
+    }).norm,
     min_visit_minutes: r.min_visit_minutes === null ? null : Number(r.min_visit_minutes),
     latitude: r.latitude === null ? null : Number(r.latitude),
     longitude: r.longitude === null ? null : Number(r.longitude),
