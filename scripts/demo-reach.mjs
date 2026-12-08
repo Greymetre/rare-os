@@ -22,6 +22,7 @@
 //     --company "Nilkamal" --rep-login someone@example.com --town Rohtak
 import pg from 'pg';
 import { createHash } from 'node:crypto';
+import { DEFAULT_DAY_OBJECTIVES } from '../packages/engines/tour-plan.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, fallback = null) => {
@@ -193,31 +194,24 @@ try {
     ).rowCount;
   say('leave types', n);
 
-  // The handover's fourteen day objectives, in its own order. A company adds or deactivates its
-  // own in Setup; this is what a new company starts with so a plan has something to choose from
-  // on its first day.
+  // The handover's fourteen day objectives, read from the one place that holds them, under the
+  // DM prefix every demo row carries. A company adds or deactivates its own in Setup; this is
+  // what a demo starts with so a plan has something to choose from on its first day.
   n = 0;
-  for (const [i, [code, label, field, desk]] of [
-    ['DM-OBJ-RETAIL', 'Retailer visit', true, false],
-    ['DM-OBJ-DIST', 'Distributor visit', true, false],
-    ['DM-OBJ-ORDER', 'Order collection', true, false],
-    ['DM-OBJ-PAY', 'Payment collection', true, false],
-    ['DM-OBJ-DISPLAY', 'Display check', true, false],
-    ['DM-OBJ-PROSPECT', 'New dealer prospecting', true, false],
-    ['DM-OBJ-MEET', 'Retailer meet', true, false],
-    ['DM-OBJ-TRAIN', 'Product training', true, true],
-    ['DM-OBJ-COMPLAINT', 'Complaint resolution', true, false],
-    ['DM-OBJ-SCHEME', 'Scheme communication', true, false],
-    ['DM-OBJ-REVIEW', 'Monthly review meeting', false, true],
-    ['DM-OBJ-OFFICE', 'Office work', false, true],
-    ['DM-OBJ-JOINT', 'Joint working', true, false],
-    ['DM-OBJ-OTHER', 'Others', true, true],
-  ].entries())
+  for (const [i, o] of DEFAULT_DAY_OBJECTIVES.entries())
     n += (
       await db.query(
         `INSERT INTO tour_objectives(id,tenant_id,code,name,for_field,for_desk,sort_order)
          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-        [id('objective:' + code), t, code, label, field, desk, (i + 1) * 10],
+        [
+          id('objective:DM-OBJ-' + o.code),
+          t,
+          'DM-OBJ-' + o.code,
+          o.name,
+          o.forField,
+          o.forDesk,
+          (i + 1) * 10,
+        ],
       )
     ).rowCount;
   say('day objectives', n);

@@ -81,6 +81,12 @@ export const DAY_SOURCES: DaySource[];
 export const DAY_TYPES: DayType[];
 export const FIELD_DAY_TYPES: DayType[];
 export function isFieldDay(type: unknown): boolean;
+export const DEFAULT_DAY_OBJECTIVES: {
+  code: string;
+  name: string;
+  forField: boolean;
+  forDesk: boolean;
+}[];
 export const CHANGE_STATUSES: ChangeStatus[];
 export const ADHERENCE_STATUSES: AdherenceStatus[];
 export const COUNTED_STATUSES: AdherenceStatus[];

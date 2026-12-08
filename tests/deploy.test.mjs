@@ -150,6 +150,35 @@ test('a theme edit can actually reach a browser after the deploy restarts Keyclo
   assert.match(deploy, /docker compose up -d --no-build/);
 });
 
+test('a regression step asks the script whether it worked, not the grep reading it', () => {
+  // A shell pipeline reports the *last* command's status. `node seeder.mjs | grep -q "ok"` is
+  // therefore green the moment grep finds its line, however the script ended -- and grep closing
+  // the pipe the instant it matches is itself enough to kill a script that is still printing.
+  // On 8 Dec 2026 a step passed while its seeder died of EPIPE mid-sentence, so the step proved
+  // nothing at all. Hold the output in a variable instead: the script runs to the end, and `set
+  // -e` then asks the script, not grep, whether it worked.
+  const source = readFileSync('scripts/regression.mjs', 'utf8');
+  // Only `echo "$out" | grep` is allowed, because echo cannot fail and nothing is being killed.
+  const piped = [...source.matchAll(/'[^']*\|\s*grep[^']*'/g)]
+    .map((m) => m[0])
+    .filter((text) => !/echo "\$out"\s*\|\s*grep/.test(text));
+  assert.deepEqual(
+    piped,
+    [],
+    'a regression step pipes a script straight into grep, so the step passes whatever the ' +
+      'script did:\n  ' +
+      piped.join('\n  '),
+  );
+  // And every step that reads output this way has to stop at the first thing that fails.
+  for (const step of source.split('await step(').slice(1))
+    if (/echo "\$out"/.test(step))
+      assert.match(
+        step,
+        /'set -e; /,
+        'a step reads output without set -e, so a failure is passed over',
+      );
+});
+
 test('the CI job outlives the regression guard that is supposed to stop it', () => {
   // scripts/regression.mjs caps the browser suite so a runaway run is killed with a verdict and
   // a report. That only works if the job around it lives longer. It did not: `verify` was capped

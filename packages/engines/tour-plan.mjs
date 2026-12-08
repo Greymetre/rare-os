@@ -44,6 +44,31 @@ export const isFieldDay = (type) => FIELD_DAY_TYPES.includes(String(type ?? 'FIE
 // denominator. Left out, a month half spent in training scored on half of itself.
 const DESK_DAY_TYPES = ['OFFICE', 'TRAINING', 'MEETING'];
 
+// AS-R30. The fourteen reasons a day is planned, in the handover's own order, and which kind of
+// day each is offered on. A desk day is not offered "order collection" and a day on the round is
+// not offered "office work", so the picker asks `for_field` or `for_desk` and shows one or the
+// other.
+//
+// They live here rather than in a seeder because two seeders write them -- the demo company and
+// a real one being set up -- and two copies of a list like this drift without anybody noticing.
+// They are a company's *starting* list, not a fixed one: Setup adds, renames and deactivates.
+export const DEFAULT_DAY_OBJECTIVES = [
+  { code: 'RETAIL', name: 'Retailer visit', forField: true, forDesk: false },
+  { code: 'DIST', name: 'Distributor visit', forField: true, forDesk: false },
+  { code: 'ORDER', name: 'Order collection', forField: true, forDesk: false },
+  { code: 'PAY', name: 'Payment collection', forField: true, forDesk: false },
+  { code: 'DISPLAY', name: 'Display check', forField: true, forDesk: false },
+  { code: 'PROSPECT', name: 'New dealer prospecting', forField: true, forDesk: false },
+  { code: 'MEET', name: 'Retailer meet', forField: true, forDesk: false },
+  { code: 'TRAIN', name: 'Product training', forField: true, forDesk: true },
+  { code: 'COMPLAINT', name: 'Complaint resolution', forField: true, forDesk: false },
+  { code: 'SCHEME', name: 'Scheme communication', forField: true, forDesk: false },
+  { code: 'REVIEW', name: 'Monthly review meeting', forField: false, forDesk: true },
+  { code: 'OFFICE', name: 'Office work', forField: false, forDesk: true },
+  { code: 'JOINT', name: 'Joint working', forField: true, forDesk: false },
+  { code: 'OTHER', name: 'Others', forField: true, forDesk: true },
+];
+
 export const CHANGE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'];
 
 // Every verdict a date can carry. The first five are the milestone's own words; the last four

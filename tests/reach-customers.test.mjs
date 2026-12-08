@@ -1,6 +1,7 @@
 // RCH-1 Customers and Beats. The rules a customer type, a form question, a beat and a beat
 // assignment must pass, whether they arrive from a form or from a spreadsheet.
 import { readFileSync } from 'node:fs';
+import { DEFAULT_DAY_OBJECTIVES } from '../packages/engines/tour-plan.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MASTER_KINDS, validateFields, validateMaster } from '../packages/schema/masters.mjs';
@@ -420,26 +421,68 @@ test('a day objective is split by whether the day walks a round', () => {
   );
 });
 
-test("the seeder plants the handover's fourteen day objectives, both kinds covered", () => {
-  // The list a new company starts with. It is in a script, not an engine, so the only thing that
-  // can pin it is the script's own text; without this, the office and review-meeting days the
-  // auto-fill plans have no purpose to offer and the picker on them comes up empty.
-  const source = readFileSync(new URL('../scripts/demo-reach.mjs', import.meta.url), 'utf8');
-  const block = source.match(/\['DM-OBJ-RETAIL'[\s\S]*?\]\.entries\(\)/);
-  assert.ok(block, 'the day objectives have moved out of demo-reach.mjs');
-  const rows = [
-    ...block[0].matchAll(/\['(DM-OBJ-[A-Z]+)', '([^']+)', (true|false), (true|false)\]/g),
-  ];
+test("the handover's fourteen day objectives, both kinds covered, written from one place", () => {
+  // The list a company starts with. It used to live in the demo seeder and be pinned by a regex
+  // over that script's text; now two seeders plant it -- the demo and a real company being set
+  // up -- so it lives in the engine and this reads the value itself.
   assert.equal(
-    rows.length,
+    DEFAULT_DAY_OBJECTIVES.length,
     14,
-    `the handover lists fourteen day objectives, the seeder has ${rows.length}`,
+    `the handover lists fourteen day objectives, there are ${DEFAULT_DAY_OBJECTIVES.length}`,
   );
-  assert.equal(new Set(rows.map((r) => r[1])).size, 14, 'two day objectives share a code');
-  for (const [, code, , field, desk] of rows)
-    assert.ok(field === 'true' || desk === 'true', `${code} is for neither kind of day`);
+  assert.equal(
+    new Set(DEFAULT_DAY_OBJECTIVES.map((o) => o.code)).size,
+    14,
+    'two day objectives share a code',
+  );
+  for (const o of DEFAULT_DAY_OBJECTIVES) {
+    assert.ok(o.forField || o.forDesk, `${o.code} is for neither kind of day`);
+    assert.ok(o.name && o.name.length > 2, `${o.code} has no name a person would read`);
+  }
+  // Without this the office, training and review days the auto-fill plans have no purpose to
+  // offer and the picker on them comes up empty.
   assert.ok(
-    rows.some(([, , , , desk]) => desk === 'true'),
-    'no seeded objective can be the purpose of an office or review day',
+    DEFAULT_DAY_OBJECTIVES.some((o) => o.forDesk),
+    'no objective can be the purpose of an office or review day',
   );
+  assert.ok(
+    DEFAULT_DAY_OBJECTIVES.some((o) => o.forField),
+    'no objective can be the purpose of a day on the round',
+  );
+
+  // Both seeders read that list rather than carrying a copy, which is the whole reason it moved.
+  for (const script of ['demo-reach.mjs', 'reach-defaults.mjs']) {
+    const source = readFileSync(new URL('../scripts/' + script, import.meta.url), 'utf8');
+    assert.match(
+      source,
+      /import \{ DEFAULT_DAY_OBJECTIVES \} from '\.\.\/packages\/engines\/tour-plan\.mjs'/,
+      `${script} does not read the shared list`,
+    );
+    assert.match(source, /DEFAULT_DAY_OBJECTIVES\.entries\(\)/, `${script} does not plant them`);
+    assert.doesNotMatch(
+      source,
+      /'Retailer visit'/,
+      `${script} carries its own copy of the objectives`,
+    );
+  }
+});
+
+test('setting up a real company writes its settings down rather than leaving them to a default', () => {
+  // An empty reach_settings table is not "no settings": the API falls back to the code's
+  // defaults, so the company is served whatever this build happens to say today. The day a
+  // default moves, a company that never chose the old one is silently given the new one. This
+  // script is what turns today's answers into that company's own.
+  const source = readFileSync(new URL('../scripts/reach-defaults.mjs', import.meta.url), 'utf8');
+  assert.match(source, /INSERT INTO reach_settings\(tenant_id,/);
+  // It writes every column, so no setting is left to drift behind the others.
+  assert.match(source, /Object\.keys\(SETTING_DEFAULTS\)/);
+  // A row that is already there is somebody's decision on the Setup screen. Only the one number
+  // the run was asked for may move, and nothing else is overwritten.
+  assert.match(source, /const hadRow = current\.version > 0/);
+  assert.match(source, /UPDATE reach_settings SET expense_auto_approve_upto=\$2/);
+  assert.doesNotMatch(source, /ON CONFLICT \(tenant_id\) DO UPDATE/);
+  assert.doesNotMatch(source, /\bDELETE\b/);
+  // Zero is an answer, not a missing value: it turns automatic approval off.
+  assert.match(source, /autoApproveUpto < 0/);
+  assert.match(source, /--dry-run/);
 });

@@ -252,7 +252,8 @@ try {
     'seed',
     'sh',
     '-c',
-    'node scripts/demo-abc-corp.mjs && node scripts/demo-abc-corp.mjs | grep -q "already present"',
+    'set -e; node scripts/demo-abc-corp.mjs; ' +
+      'out=$(node scripts/demo-abc-corp.mjs); echo "$out" | grep -q "already present"',
   ]);
   // RCH-9: the Reach demo seeder builds ten masters that depend on each other, and a wrong
   // order shows up as an empty screen rather than an error. Run twice: the second run must write
@@ -265,9 +266,35 @@ try {
     'seed',
     'sh',
     '-c',
-    'node scripts/demo-reach.mjs --company "RARE OS Workspace" --rep-login "$SEED_ADMIN_EMAIL" ' +
-      '&& node scripts/demo-reach.mjs --company "RARE OS Workspace" --rep-login ' +
-      '"$SEED_ADMIN_EMAIL" | grep -q "already present"',
+    'set -e; ' +
+      'node scripts/demo-reach.mjs --company "RARE OS Workspace" --rep-login "$SEED_ADMIN_EMAIL"; ' +
+      'out=$(node scripts/demo-reach.mjs --company "RARE OS Workspace" ' +
+      '--rep-login "$SEED_ADMIN_EMAIL"); echo "$out" | grep -q "already present"',
+  ]);
+  // The script that sets a *real* company up: the fourteen day objectives and a settings row of
+  // its own. Run twice, and the second run must overturn nothing — the property that makes it
+  // safe to point at a company that is already live. The dry run comes first and must write
+  // nothing at all, because that is what a person checks with before touching production.
+  await step('Reach defaults are written once and never overturned', 'docker', [
+    'compose',
+    'run',
+    '--rm',
+    '--no-deps',
+    'seed',
+    'sh',
+    '-c',
+    // Held in a variable rather than piped into `grep -q`. A pipeline reports the *last*
+    // command's status, so a script that died halfway still read as a pass the moment grep
+    // found its line -- and grep closing the pipe was itself what killed it. `$(...)` lets the
+    // script finish, and `&&` then asks it, not grep, whether it worked.
+    'set -e; ' +
+      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace" --dry-run); ' +
+      'echo "$out" | grep -q "Nothing was written"; ' +
+      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace"); ' +
+      'echo "$out" | grep -q "14 day objectives"; ' +
+      'echo "$out" | grep -q "settings row"; ' +
+      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace"); ' +
+      'echo "$out" | grep -q "nothing was overturned"',
   ]);
   await step('Application and identity backup/restore verification', process.execPath, [
     'scripts/backup-local.mjs',
