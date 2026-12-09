@@ -286,15 +286,25 @@ try {
     // Held in a variable rather than piped into `grep -q`. A pipeline reports the *last*
     // command's status, so a script that died halfway still read as a pass the moment grep
     // found its line -- and grep closing the pipe was itself what killed it. `$(...)` lets the
-    // script finish, and `&&` then asks it, not grep, whether it worked.
+    // script finish, and the check then asks it, not grep, whether it worked.
+    //
+    // Holding the output also hides it, which cost a whole run: this step failed with nothing
+    // printed but "exit 1". So every check prints what the script actually said before it
+    // fails, and so does a script that exits non-zero.
     'set -e; ' +
-      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace" --dry-run); ' +
-      'echo "$out" | grep -q "Nothing was written"; ' +
-      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace"); ' +
-      'echo "$out" | grep -q "14 day objectives"; ' +
-      'echo "$out" | grep -q "settings row"; ' +
-      'out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace"); ' +
-      'echo "$out" | grep -q "nothing was overturned"',
+      'run() { out=$(node scripts/reach-defaults.mjs --company "RARE OS Workspace" "$@") ' +
+      '|| { echo "--- reach-defaults exited non-zero; it said: ---"; echo "$out"; exit 1; }; }; ' +
+      'check() { echo "$out" | grep -q "$1" ' +
+      '|| { echo "--- expected: $1 --- reach-defaults said: ---"; echo "$out"; exit 1; }; }; ' +
+      'run --dry-run; check "Nothing was written"; ' +
+      'run; check "settings row"; ' +
+      // The demo seeder ran first and planted its fourteen, so this must plant none beside
+      // them. The count in the sentence is the whole point: 14 means one list, 28 means the
+      // picker shows every objective twice, which is what both scripts did before this. The
+      // sentence names the demo seeder, because "already there" was also true of the objectives
+      // the browser suite leaves behind -- and counting those is what made this step wrong.
+      'check "14 day objectives from the demo seeder were already there"; ' +
+      'run; check "nothing was overturned"',
   ]);
   await step('Application and identity backup/restore verification', process.execPath, [
     'scripts/backup-local.mjs',

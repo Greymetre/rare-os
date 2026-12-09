@@ -24,6 +24,7 @@ import {
 import { demandStockReadiness } from '../../../packages/schema/demand-stock-db.mjs';
 import { bufferReadiness } from '../../../packages/schema/planning-db.mjs';
 import { scheduleReadiness } from '../../../packages/schema/schedule-db.mjs';
+import { shopfloorReadiness } from '../../../packages/schema/shopfloor-db.mjs';
 import { Controller, Get, Post, Patch, Put, Req, Param, HttpException } from '@nestjs/common';
 import type { Request } from 'express';
 import type { PoolClient } from 'pg';
@@ -92,6 +93,7 @@ export class PlantModelController {
           ...(await demandStockReadiness(db, plant.id, today())),
           await bufferReadiness(db, plant.id),
           await scheduleReadiness(db, plant.id, today()),
+          await shopfloorReadiness(db, plant.id),
         ],
       };
     });

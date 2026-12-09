@@ -506,6 +506,61 @@ test('the demo seeder leaves no shop on a beat plan without a beat', () => {
   );
 });
 
+test('neither script plants a second copy of the other one\u2019s list', () => {
+  // Two scripts plant the same fourteen objectives -- the demo under `DM-OBJ-` codes, a real
+  // company under their plain ones. A company that had both ended up with every objective twice
+  // in the picker: "Retailer visit" and "Retailer visit", neither wrong and nobody able to tell
+  // them apart. Whichever runs first owns the list; the other has to leave it alone, and it has
+  // to be both of them, or the reverse order brings the fault straight back.
+  for (const script of ['demo-reach.mjs', 'reach-defaults.mjs']) {
+    const source = readFileSync(new URL('../scripts/' + script, import.meta.url), 'utf8');
+    // The question is asked by CODE, over both sets of fourteen. The first attempt asked the
+    // coarser "does any objective exist at all", which looked right and was not: the browser
+    // suite makes objectives of its own in the same company before either seeder runs, so one
+    // stray row left the company with no list and nothing on screen to explain it.
+    assert.match(
+      source,
+      /code = ANY\(\$2::text\[\]\)/,
+      `${script} must ask by code, not by whether any objective exists`,
+    );
+    assert.doesNotMatch(
+      source,
+      /SELECT (1|count\(\*\)::int AS n) FROM tour_objectives WHERE tenant_id=\$1 AND deleted_at IS NULL'/,
+      `${script} still asks whether ANY objective exists`,
+    );
+    for (const codes of [
+      /DEFAULT_DAY_OBJECTIVES\.map\(\(o\) => 'DM-OBJ-' \+ o\.code\)/,
+      /DEFAULT_DAY_OBJECTIVES\.map\(\(o\) => o\.code\)/,
+    ])
+      assert.match(source, codes, `${script} does not look for both sets of codes`);
+    // Asking is not enough; the answer has to stop the loop, and on either set.
+    assert.match(
+      source,
+      /\|\|[^?]*\?\s*\[\]\s*:\s*DEFAULT_DAY_OBJECTIVES\.entries\(\)/,
+      `${script} asks whether the list exists and plants its own anyway`,
+    );
+    // Only live rows count. Counting soft-deleted ones would let a list somebody removed on
+    // purpose block the replacement; ignoring the flag would bring the removed rows back.
+    assert.match(source, /deleted_at IS NULL AND code = ANY/, `${script} ignores soft deletes`);
+  }
+});
+
+test('the step that checks the defaults script shows what it said when it fails', () => {
+  // This step failed a whole run with nothing printed but "exit 1", because holding the output
+  // in a variable to keep it out of a pipeline also kept it off the screen. A green check needs
+  // the script's own exit code; a red one needs the script's own words.
+  const source = readFileSync(new URL('../scripts/regression.mjs', import.meta.url), 'utf8');
+  const step = /'Reach defaults are written once and never overturned'[\s\S]*?\n {2}\]\);/.exec(
+    source,
+  )[0];
+  assert.doesNotMatch(step, /\| grep -q "\w[^"]*";/, 'a bare piped grep hides how the script died');
+  assert.match(step, /echo "\$out"; exit 1/, 'a failure must print what the script said');
+  assert.match(step, /expected: \$1/, 'and name the sentence it was looking for');
+  // The sentence names the demo seeder on purpose: "already there" was also true of the
+  // objectives the browser suite leaves behind, and counting those is what made this step wrong.
+  assert.match(step, /14 day objectives from the demo seeder were already there/);
+});
+
 test('setting up a real company writes its settings down rather than leaving them to a default', () => {
   // An empty reach_settings table is not "no settings": the API falls back to the code's
   // defaults, so the company is served whatever this build happens to say today. The day a

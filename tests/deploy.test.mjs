@@ -158,7 +158,8 @@ test('a regression step asks the script whether it worked, not the grep reading 
   // nothing at all. Hold the output in a variable instead: the script runs to the end, and `set
   // -e` then asks the script, not grep, whether it worked.
   const source = readFileSync('scripts/regression.mjs', 'utf8');
-  // Only `echo "$out" | grep` is allowed, because echo cannot fail and nothing is being killed.
+  // Only `echo "$out" | grep` is allowed: echo cannot fail and nothing is being killed. Anything
+  // else on the left of the pipe is a running command, and that is the whole fault.
   const piped = [...source.matchAll(/'[^']*\|\s*grep[^']*'/g)]
     .map((m) => m[0])
     .filter((text) => !/echo "\$out"\s*\|\s*grep/.test(text));
@@ -171,7 +172,7 @@ test('a regression step asks the script whether it worked, not the grep reading 
   );
   // And every step that reads output this way has to stop at the first thing that fails.
   for (const step of source.split('await step(').slice(1))
-    if (/echo "\$out"/.test(step))
+    if (/"\$out"/.test(step))
       assert.match(
         step,
         /'set -e; /,

@@ -1,0 +1,128 @@
+# AV-13 — Shop floor reporting (operator views) · plan
+
+**Source:** `Nilkamal_v16_14_Operator_Views_Vaibhav_09Dec2026` (v16.14, 17-Nov-2026), frozen v16.13 ke upar.
+**Plan likha:** 9 December 2026. Yeh plan hai, build nahi — approve karne ke baad hi kaam shuru hoga.
+
+## 1. v16.14 kya hai, ek line mein
+
+v16.13 ka planning/materials behaviour **bilkul waisa hi** hai. Uske upar ek poori nayi
+**shop-floor reporting layer** chadhi hai: operator/supervisor/plant-head ke apne views, machine-wise
+work list, lot slip print + QR scan, per-operation start/end with good/reject, breakdown se re-plan
+proposal → planner Accept, Live floor, shift report aur ek **simulated** SAP confirmation upload.
+
+Demo ki form: ek offline HTML, local browser state, simulated sign-in, simulated SAP. Yani **client ne
+behaviour tay kiya hai, architecture nahi.** Humein yeh sab apne real stack (Postgres + RLS, Keycloak,
+NestJS, React) mein banana hai.
+
+v16.14 ke source files jo matter karte hain: `source/shopfloor.js` (rules), `source/shopfloor_ui.js`
+(screens), `source/qr_encoder.js` (QR), `source/shopfloor_fixture.json` (reason masters + Shift A).
+
+## 2. Jo cheez AV-0..AV-12 mein **hai hi nahi** (naya banana padega)
+
+| v16.14 ki demand                                                                                                                                                                  | Aaj RARE OS mein                                                                                   | Faisla                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Saat **sections** jo operation codes ko group karti hain, aur operator sirf apni section dekhta hai                                                                               | section ka koi concept nahi; `resources` mein `code`/`op` hai                                      | nayi table `plant_sections` + `resources.section_id`                                               |
+| **Local roles** planner / supervisor / operator / plant head, landing bhi role se                                                                                                 | permission codes hain, par koi operator role nahi, na user-wise section                            | naye permission codes + per-user plant/section posting                                             |
+| **Approved machine list** — ek frozen revision jisme lane identity, sequence, times, material release ho                                                                          | `schedule_runs` publish hota hai, par shift-wise approved snapshot nahi                            | nayi tables `shift_approvals` + `shift_jobs`                                                       |
+| **Lot slip** A4 par 4 A6 slips, dashed cuts, route, target, print timestamp, QR mein sirf lot ID                                                                                  | kuch nahi                                                                                          | naya print screen + server-side QR (ya client-side encoder port)                                   |
+| **Scan gate** — selected next lot match ho tabhi Start khulega; out-of-sequence par reason; galat lane/section/unreleased/completed block                                         | kuch nahi                                                                                          | naya engine `shopfloor.mjs`                                                                        |
+| **Per-operation start/end** with incremental good/reject, sessions, ek lane par ek active run                                                                                     | order-level ek hi completion (`completed_quantity`, `elapsed_work_minutes`)                        | nayi table `operation_reports` + `report_sessions`                                                 |
+| **Whole-batch handover** — poora good quantity tabhi aage jaata hai jab operation complete ho; reject exclude                                                                     | kuch nahi                                                                                          | engine rule                                                                                        |
+| **Breakdown → proposal → planner Accept** with baseline revision + event count ka lock                                                                                            | `downtime_events` sirf minutes/din; at-risk recompute hota hai, proposal/accept nahi               | nayi table `replan_requests`, nayi engine rules                                                    |
+| **Split + reprint** — remaining work ko `~R1` milta hai doosri lane par; dono parts complete hone tak parent batch aage nahi                                                      | kuch nahi                                                                                          | `shift_jobs` mein segment lot_id; nayi table `slip_reprints`                                       |
+| **Live floor** — Running / Idle / Down / Not reported 30+ min; Down sabse upar; on-plan KPI poore lot ginta hai                                                                   | kuch nahi (Delivery dashboard order-level hai)                                                     | naya screen + engine                                                                               |
+| **Shift report** — planned = completed + partly done + not started; machine time closed sessions se; stopped time entered intervals se; reason aur bina-reason stops dono dikhein | kuch nahi                                                                                          | naya screen + engine                                                                               |
+| **Confirmation preview** → "ready for SAP upload", sirf planner mark kare, baad ki koi entry review invalid kar de                                                                | AV-12 mein import hai, confirmation upload nahi                                                    | nayi table `shift_confirmations`                                                                   |
+| **Shift** ka concept — carry open work, open next shift                                                                                                                           | scheduler `day_minutes` mein chalta hai; `calendar_shifts` master hai par schedule shift-wise nahi | shift clock chahiye (section 3 dekhein)                                                            |
+| **Tablet 1280×800**, touch ≥44 px, offline-tolerant, camera + manual + simulated scan                                                                                             | web desktop-first hai; Reach ka Expo app alag hai                                                  | web par naya tablet layout (Expo app **nahi** — yeh plant ka shared tablet hai, rep ka phone nahi) |
+
+## 3. Jo cheez **already hai par badlegi** — yahi asli risk hai
+
+Client ka message "availability aur scheduling mein kuch changes hain" — yeh woh changes hain:
+
+1. **Downtime ka shape badlega.** Aaj `downtime_events` = "ek resource par ek din ke kitne minute gaye",
+   reason free text, state open/closed. v16.14 chahta hai: **ek open stop** jisme expected return ho,
+   supervisor ki confirmation ho, aur **actual reported return** ho. Rule: _expected return time nikal
+   jaane se Start nahi khulta — supervisor ka recorded return chahiye._ Aur stop report hote hi Start
+   turant block. Yeh existing table par columns add karna hai (`machine`, `expected_return_at`,
+   `confirmed_by/at`, `returned_at`), minutes derive honge — reason master bhi configured list se aayega,
+   free text se nahi.
+
+2. **Completion ka shape badlega.** Aaj ek production order = ek completion. v16.14 mein reporting
+   **per operation per lane** hai, incremental. Iska matlab `production_orders.completed_quantity` /
+   `elapsed_work_minutes` ab **derive** hone chahiye operation reports se, store nahi
+   (humara purana rule: _verdicts aur amounts calculate hote hain, store nahi_). AV-9 ka cycle-time
+   self-audit (`cycle_time_adoptions`) bhi tab closed sessions se padhega, order-level se nahi.
+
+3. **Scheduler ka move behaviour badlega.** Aaj planner drag/move karta hai → preview → commit
+   (`planning_decisions` kind `move`), stale preview reject hota hai. v16.14: **jab shift ki reporting
+   shuru ho gayi**, tab manual adjustment seedha commit nahi hoga — woh ek **proposal** banega jo
+   planner ke inbox mein Accept hone par hi lagega. Yani existing commit path par ek naya gate.
+
+4. **Forward pass ko recorded work samajhna padega.** `forwardPass` mein `downtime` param pehle se hai,
+   par "yeh operation 4 of 8 ho chuka hai, baaki 4 ki remaining-work segment doosri lane par" — yeh
+   replay aaj nahi hota. v16.14 ka `sfConstrained` yahi karta hai: wahi routed units, predecessor
+   structure, machine counts, cycle minutes, setup — plus lane outage, entered work aur segments.
+   Humein `scheduler.mjs` mein ek naya constrained-replay entry point chahiye, **purana path chhuye
+   bina** (demo ne bhi exactly yahi kiya: `sfNormalForward` alag rakha).
+
+5. **Material gate ab operator list tak pahunchega.** AV-8 ka conditional commit lots ko gated rakhta
+   hai. Naya rule: _material-gated lot operator ki released machine list par aata hi nahi._ Yani gate
+   ka result ab ek aur consumer ko dena hai.
+
+6. **Shift clock.** Scheduler din ke minutes mein sochta hai. Shift report, carry-over aur "open next
+   shift" ke liye shift boundaries chahiye. `calendar_shifts` master already hai — usse shift window
+   derive karenge; schedule ko shift-wise todna **is milestone mein nahi** (warna AV-6 hil jaayega).
+
+7. **Released work silently re-sequence na ho** — yeh rule AV-9 mein already hai, par ab woh
+   per-operation reported work tak extend hoga, aur accepted proposal ka evaluation clock + record
+   snapshot freeze hona chahiye, taki baad mein koi render dubara schedule na kar de.
+
+## 4. Proposed milestones
+
+Chhote tukde, har tukda apne aap testable. Ek baar mein ek — jaisa hum Reach mein karte aaye.
+
+| #                                                  | Milestone                                | Kya banega                                                                                                                                                                                                                                                                                                                       | Exit condition                                                                                                                                                                                           |
+| -------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AV-13.0** · **ban gaya 9 Dec (local, unpushed)** | Sections, roles, posting                 | `plant_sections` + `resources.section_id` + `user_sections`; paanch permission codes `shopfloor.sections`, `.read`, `.report`, `.supervise`, `.confirm`; role se landing; plant readiness mein ek `sections` row. Slips ke liye alag code nahi bana — slip planner ya supervisor nikalta hai, aur plant head ko print nahi milta | Operator sirf apni section ki lanes dekhe; posting ke bina koi lane nahi mile aur wajah bhi dikhe; direct API call bhi deny ho; cross-plant blocked; jis section par lane ya log lage hain wo band na ho |
+| **AV-13.1**                                        | Shift approval snapshot                  | `shift_approvals` (revision, approved_by/at, evaluation clock) + `shift_jobs` (lot_id, parent, operation, resource+machine, sequence, planned start/finish, qty, material_released)                                                                                                                                              | Approve ke baad draft badalne par list na hile; done entries dikhti rahein; material-gated lot list mein na aaye                                                                                         |
+| **AV-13.2**                                        | Lot slips + QR                           | A4 grid, 4 A6 slips, dashed cut, SKU/description/size, lot qty, target, route, revision, print time, QR = sirf lot ID                                                                                                                                                                                                            | A4 bounds par print; ek independent QR decoder slip ka lot ID padh le                                                                                                                                    |
+| **AV-13.3**                                        | Scan gate + start/end                    | `operation_reports`, `report_sessions`; scan match, out-of-sequence reason, wrong lane/section/unreleased/completed block, upstream whole batch gate, ek lane ek active run, incremental good/reject, reject → remake request (auto release **nahi**)                                                                            | Engine unit tests + API permission tests; partial report batch open chhode                                                                                                                               |
+| **AV-13.4**                                        | Breakdown → proposal → Accept            | `downtime_events` ka naya shape; supervisor confirm → `replan_requests` (baseline revision + event count); constrained replay; segment `~R1`; `slip_reprints` preview→confirm                                                                                                                                                    | Accept stale proposal par fail ho; dono parts complete hone tak parent aage na badhe; koi lane overlap na ho                                                                                             |
+| **AV-13.5**                                        | Live floor + shift report + confirmation | Live floor counts (Down sabse upar, 30-min Not reported), on-plan whole lots; shift report reconcile; `shift_confirmations` planner-only "ready for SAP upload"; carry → open next shift                                                                                                                                         | Planned = completed + partly done + not started; baad ki entry review invalid kar de                                                                                                                     |
+| **AV-13.6**                                        | Tablet layout + offline tolerance        | 1280×800 view, touch ≥44 px, camera + manual + simulated scan fallback, network girne par saaf message                                                                                                                                                                                                                           | Browser suite mein tablet journey; koi JS error na ho                                                                                                                                                    |
+
+## 5. Parity ka tareeka (Nilkamal rule)
+
+Memory ka rule: _22 Sep se har Availability kaam Nilkamal demo ko mirror karta hai, parity checks ke
+saath._ Isliye:
+
+- v16.14 ke **25 VM checks** humare apne tests mein port honge — `tests/` mein `shopfloor_*_vm.cjs`
+  ke equivalents, hamare engine par.
+- **Shift A ka 16-event walkthrough** ek fixture banega (`.local/` mein, client data ki tarah) aur ek
+  parity script uske numbers match karega: planned 12 = completed 1 + partly done 4 + not started 7,
+  good entries 75, scrap 1.
+- 75 ka matlab **75 gaddey nahi** — woh ek hi lot ke multiple routing operations ka jod hai. Report
+  mein yeh line likhni hai, warna client isko output samjhega.
+
+## 6. Khule sawaal — client se poochne hain (build se pehle)
+
+1. **Reason masters.** Fixture khud kehta hai "Nilkamal-approved reason master supplied nahi tha".
+   Down / reject / sequence — teeno lists client se chahiye, warna hum illustrative list ship kar denge.
+2. **SAP handoff.** Demo mein simulated hai. Real integration AV-12 ke import ke saath kaise jodenge —
+   file, IDoc, ya API? Kaun post karega?
+3. **Operator sign-in.** Demo mein local simulated. Plant ke shared tablet par Keycloak password
+   feasible hai, ya badge/PIN chahiye? (RCH-10 jaisa direct-grant in-app login ek option hai.)
+4. **Shift calendar.** Barjora ke asli shift windows aur week-off — `calendar_shifts` mein daalne hain.
+5. **Non-Barjora plants.** v16.14 khud kehta hai doosre plants ki source coverage adhoori hai. Pilot
+   Barjora par hi rahega?
+6. **Camera.** Physical Android camera aur printer demo mein untested hain. Device aur printer model
+   client batayein, warna hum manual lot ID entry ko primary rakhenge.
+
+## 7. Jo is milestone mein **nahi** hoga
+
+- Schedule ko shift-wise todna (AV-6 ka day-minutes model waisa hi rahega).
+- Quilt-ready zero-capacity policy badalna — v16.14 bhi usse nahi chhedta; Shift A akela illustrative
+  quilting workload use karta hai.
+- Real SAP posting.
+- Reach ka koi kaam — woh parked hai, dekhein `rare-os-reach-where-we-stopped`.

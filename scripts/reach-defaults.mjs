@@ -98,13 +98,30 @@ try {
   await db.query("SELECT set_config('app.tenant_id', $1, true)", [t]);
 
   // ---------- The day objectives ----------
+  //
+  // The demo seeder plants the same fourteen names under `DM-OBJ-` codes, and a company that has
+  // had both ended up with every objective twice in the picker -- "Retailer visit" and "Retailer
+  // visit", neither of them wrong and nobody able to tell them apart. Whichever ran first is the
+  // company's list; this leaves it alone rather than adding a second one beside it.
+  //
+  // Asked by the two sets of codes, not by "does any objective exist at all". That coarser
+  // question looked right and the regression caught it: the browser suite makes objectives of its
+  // own in this company first, so one stray row would have left a live company with no list. A
+  // company's own hand-made objective must not block its starting list either.
+  const liveCodes = async (codes) =>
+    (
+      await db.query(
+        `SELECT count(*)::int AS n FROM tour_objectives
+          WHERE tenant_id=$1 AND deleted_at IS NULL AND code = ANY($2::text[])`,
+        [t, codes],
+      )
+    ).rows[0].n;
+  const fromDemo = await liveCodes(DEFAULT_DAY_OBJECTIVES.map((o) => 'DM-OBJ-' + o.code));
+  const mine = await liveCodes(DEFAULT_DAY_OBJECTIVES.map((o) => o.code));
   let objectives = 0;
-  for (const [i, o] of DEFAULT_DAY_OBJECTIVES.entries()) {
+  for (const [i, o] of fromDemo || mine ? [] : DEFAULT_DAY_OBJECTIVES.entries()) {
     if (DRY_RUN) {
-      const seen = (
-        await db.query('SELECT 1 FROM tour_objectives WHERE tenant_id=$1 AND code=$2', [t, o.code])
-      ).rowCount;
-      if (!seen) objectives += 1;
+      objectives += 1;
       continue;
     }
     objectives += (
@@ -116,7 +133,11 @@ try {
     ).rowCount;
   }
   if (objectives) console.log(`  + ${objectives} day objectives`);
-  else console.log('  = day objectives were already there');
+  else if (fromDemo)
+    console.log(
+      `  = ${fromDemo} day objectives from the demo seeder were already there, so none were added`,
+    );
+  else console.log(`  = ${mine} day objectives were already there, so none were added`);
 
   // ---------- The settings row ----------
   //

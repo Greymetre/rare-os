@@ -55,6 +55,23 @@ export const permissions = [
   ['purchase.approve', 'Materials', 'Approve or reject purchase proposals'],
   ['work_orders.update', 'Production', 'Record production progress'],
   ['downtime.create', 'Production', 'Record resource downtime'],
+  ['shopfloor.sections', 'Production', 'Maintain shop floor sections and post people to them'],
+  [
+    'shopfloor.read',
+    'Production',
+    'See the shop floor: machine lists, live floor and shift reports',
+  ],
+  ['shopfloor.report', 'Production', 'Operator reporting: scan, start, end, quantities and stops'],
+  [
+    'shopfloor.supervise',
+    'Production',
+    'Confirm stops, record machine returns, close the shift and reprint a slip',
+  ],
+  [
+    'shopfloor.confirm',
+    'Production',
+    'Approve the shift schedule, accept a re-plan and mark a shift ready for upload',
+  ],
   ['reports.export', 'Reporting', 'Export authorised records'],
   ['reach.read', 'Reach', 'View Reach field masters and readiness'],
   ['reach.manage', 'Reach', 'Maintain Reach field masters'],
@@ -98,6 +115,11 @@ export const permissions = [
 ];
 
 export const requiredPermissions = {
+  // Nobody can report on work they cannot see, and a posting is read from the users screen.
+  'shopfloor.sections': ['masters.read', 'users.read', 'sites.read'],
+  'shopfloor.report': ['shopfloor.read'],
+  'shopfloor.supervise': ['shopfloor.read'],
+  'shopfloor.confirm': ['shopfloor.read'],
   'users.create': ['users.read', 'roles.read'],
   'users.update': ['users.read', 'roles.read'],
   'users.change_status': ['users.read', 'users.update'],
@@ -248,6 +270,11 @@ export const livePermissionCodes = [
   'reach.stock',
   'reach.kyc_collect',
   'reach.tag',
+  'shopfloor.sections',
+  'shopfloor.read',
+  'shopfloor.report',
+  'shopfloor.supervise',
+  'shopfloor.confirm',
 ];
 
 // Where a permission is actually felt: the module in the sidebar, and the screens it opens or
@@ -308,6 +335,14 @@ export const permissionScreens = {
   'purchase.approve': ['Availability', 'Proposed Orders → approve or reject'],
   'work_orders.update': ['Production', 'Work Orders & Downtime'],
   'downtime.create': ['Production', 'Work Orders & Downtime'],
+  'shopfloor.sections': ['Production', 'Shop floor → Sections, Section postings'],
+  'shopfloor.read': ['Production', 'Shop floor → Machines, Live floor, Shift report'],
+  'shopfloor.report': ['Production', 'Shop floor → My machine (scan, start, end, stop)'],
+  'shopfloor.supervise': ['Production', 'Shop floor → Live floor, Shift report → close, reprint'],
+  'shopfloor.confirm': [
+    'Production',
+    'Scheduler → approve the shift, Re-plan requests, Confirmation',
+  ],
   'reports.export': ['Reporting', 'Exports'],
   'reach.read': ['Reach', 'Every Reach screen'],
   'reach.manage': [

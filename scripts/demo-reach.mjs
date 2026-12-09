@@ -200,8 +200,29 @@ try {
   // The handover's fourteen day objectives, read from the one place that holds them, under the
   // DM prefix every demo row carries. A company adds or deactivates its own in Setup; this is
   // what a demo starts with so a plan has something to choose from on its first day.
+  //
+  // `scripts/reach-defaults.mjs` plants the same fourteen names for a real company under their
+  // plain codes, and a company that has had both ended up with every objective twice in the
+  // picker -- "Retailer visit" and "Retailer visit", neither of them wrong and nobody able to
+  // tell them apart. Whichever ran first is the company's list; the second one leaves it alone.
+  //
+  // The question is "has the other script already planted this list", asked by ITS fourteen
+  // codes. Asking "does any objective exist at all" was wrong and the regression caught it: the
+  // browser suite makes objectives of its own in this same company before either seeder runs, so
+  // one stray row left a demo company with no list to pick from and nothing on screen to explain
+  // it. A company's own hand-made objective must not block the starting list either.
   n = 0;
-  for (const [i, o] of DEFAULT_DAY_OBJECTIVES.entries())
+  const liveCodes = async (codes) =>
+    (
+      await db.query(
+        `SELECT count(*)::int AS n FROM tour_objectives
+          WHERE tenant_id=$1 AND deleted_at IS NULL AND code = ANY($2::text[])`,
+        [t, codes],
+      )
+    ).rows[0].n;
+  const mineAlready = await liveCodes(DEFAULT_DAY_OBJECTIVES.map((o) => 'DM-OBJ-' + o.code));
+  const theirsAlready = await liveCodes(DEFAULT_DAY_OBJECTIVES.map((o) => o.code));
+  for (const [i, o] of mineAlready || theirsAlready ? [] : DEFAULT_DAY_OBJECTIVES.entries())
     n += (
       await db.query(
         `INSERT INTO tour_objectives(id,tenant_id,code,name,for_field,for_desk,sort_order)
@@ -218,6 +239,10 @@ try {
       )
     ).rowCount;
   say('day objectives', n);
+  if (theirsAlready && !mineAlready)
+    console.log(
+      `  = this company already has its own ${theirsAlready} day objectives, so none were added`,
+    );
 
   say(
     'field rep',

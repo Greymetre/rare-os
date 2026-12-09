@@ -1,5 +1,6 @@
 import { Pager, usePaging } from './pager';
 import { CycleTimeAudit, Downtime, Execution } from './execution';
+import { SectionPostings, Sections } from './shopfloor';
 import { Delivery, Today } from './delivery';
 import { Network, PlanningTools } from './planning-tools';
 import {
@@ -313,7 +314,7 @@ const TOOL_TABS: Record<string, string> = {
 // demo keeps in its Masters module. Pure, so the shell can draw it in the sidebar.
 function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
   const order = ['items', 'suppliers', 'item_suppliers', 'customers', 'unit_conversions'];
-  const has = (p: string) => permissions.includes(p);
+  const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
   // The menu follows the Nilkamal simulation handover (21-Sep-2026): Availability is two engines,
   // Scheduling & Execution (TOC / DBR) and Materials Planning (DDMRP), with the demo's own screen
   // names. Everything the demo keeps in its Masters module sits in the third group here. Every
@@ -358,6 +359,12 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
     ['Buffers & POs', 'purchase.read'],
     ['Assumptions', 'planning.read'],
   ];
+  // AV-13: the shop floor is its own group because its reader is not the planner. An operator
+  // opens one screen on a tablet in a section; a planner never does.
+  const SHOPFLOOR: [string, string][] = [
+    ['Shop floor sections', 'shopfloor.sections|shopfloor.read'],
+    ['Section postings', 'shopfloor.sections'],
+  ];
   const MASTERS: [string, string][] = [
     ['Readiness', 'masters.read'],
     ['Units', 'masters.read'],
@@ -391,6 +398,7 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
   const groups: [string, string, string[]][] = [
     ['Scheduling & Execution', 'TOC / DBR engine', allowed(SCHEDULING)],
     ['Materials Planning', 'DDMRP engine', allowed(MATERIALS)],
+    ['Shop floor', 'who reports which lane', allowed(SHOPFLOOR)],
     ['Masters & setup', 'one dataset behind every screen', allowed(MASTERS)],
   ];
   return { groups, companyWide, order };
@@ -460,7 +468,7 @@ export function Availability({
   if (!kinds) return <p role="status">Loading planning data…</p>;
   const { groups, companyWide, order } = menu!;
   const currentGroup = groups.find(([, , list]) => list.includes(tab)) ?? null;
-  const has = (p: string) => permissions.includes(p);
+  const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
   const current = kinds.find((k) => k.label === tab);
   return (
     <>
@@ -667,6 +675,24 @@ export function Availability({
       )}
       {tab === 'Order OTIF' && plantId && (
         <Delivery key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
+      )}
+      {tab === 'Shop floor sections' && plantId && (
+        <Sections
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
+      )}
+      {tab === 'Section postings' && plantId && (
+        <SectionPostings
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
       )}
       {tab === 'Execution Loop' && plantId && (
         <Execution

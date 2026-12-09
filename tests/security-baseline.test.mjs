@@ -1672,3 +1672,132 @@ test('the collections register adds no right, and shows a rep nobody else’s mo
   assert.match(listFn[0], /GROUP BY r\.status, r\.mode/, 'totals are grouped over the span');
   assert.match(listFn[0], /collectionSummary\(groups\)/, 'and shaped by the engine, not by SQL');
 });
+
+test('AV-13.0 a section belongs to one plant, and a posting cannot outlive its plant access', () => {
+  const sql = read('db/migrations/047_shopfloor_sections.sql');
+
+  // A section groups resources, not operation codes. An operation code in this build belongs to a
+  // routing, so grouping by it would move a lane into another section the moment somebody edits a
+  // routing; the operator standing at that lane would lose it from their list.
+  assert.match(sql, /ALTER TABLE resources\s+ADD COLUMN section_id uuid/);
+  assert.doesNotMatch(
+    sql,
+    /CREATE TABLE plant_section_operations/,
+    'sections must not be keyed by operation code',
+  );
+
+  // The foreign key carries site_id, so plant A's resource cannot borrow plant B's section. A key
+  // on (tenant_id, section_id) alone would let it, and nothing on screen would say so.
+  assert.match(
+    sql,
+    /ADD FOREIGN KEY \(tenant_id, site_id, section_id\) REFERENCES plant_sections\(tenant_id, site_id, id\)/,
+  );
+  assert.match(sql, /UNIQUE \(tenant_id, site_id, id\)/, 'that key needs this unique index');
+
+  // Inventing a machine table here would let the floor and the schedule disagree about how many
+  // lanes a resource has. A machine stays (resource, machine number), as the scheduler names it.
+  assert.doesNotMatch(sql, /CREATE TABLE (machines|lanes)\b/);
+
+  // A posting depends on plant access: take the access away and the posting goes with it, rather
+  // than leaving somebody posted to a section of a plant they can no longer open.
+  assert.match(
+    sql,
+    /FOREIGN KEY \(tenant_id, user_id, site_id\) REFERENCES user_sites\(tenant_id, user_id, site_id\) ON DELETE CASCADE/,
+  );
+  // One person, one section, per plant: the operator view has no meaning for two sections at once.
+  assert.match(sql, /PRIMARY KEY \(tenant_id, user_id, site_id\)/);
+
+  // Route position is not unique: a plant that cannot renumber cannot insert a section between two.
+  assert.doesNotMatch(sql, /UNIQUE[^;]*position/);
+
+  for (const table of ['plant_sections', 'user_sections'])
+    assert.match(sql, new RegExp(`'${table}'`), `${table} must be in the RLS loop`);
+
+  // The four floor roles are a permission set. Each code is created here so a later milestone can
+  // hang its mutations off one, instead of inventing a role column the audit log cannot explain.
+  for (const code of [
+    'shopfloor.sections',
+    'shopfloor.read',
+    'shopfloor.report',
+    'shopfloor.supervise',
+    'shopfloor.confirm',
+  ])
+    assert.match(sql, new RegExp(`'${code}'`), `${code} is not created`);
+
+  // And they are live, or the role screen cannot grant what the API already demands.
+  const catalog = read('packages/schema/permissions.mjs');
+  for (const code of ['shopfloor.sections', 'shopfloor.read', 'shopfloor.report'])
+    assert.match(catalog, new RegExp(`'${code}',?\\n`), `${code} is missing from the catalog`);
+
+  // Reporting without reading is a tablet showing nothing, so the floor codes require the read.
+  const required = /export const requiredPermissions = \{[\s\S]*?\n\};/.exec(catalog)[0];
+  for (const code of ['shopfloor.report', 'shopfloor.supervise', 'shopfloor.confirm'])
+    assert.match(
+      required,
+      new RegExp(`'${code}': \\['shopfloor\\.read'\\]`),
+      `${code} must require shopfloor.read`,
+    );
+});
+
+test('AV-13.0 the floor rule lives in the engine, and an empty machine list says why', () => {
+  const engine = read('packages/engines/shopfloor.mjs');
+  const db = read('packages/schema/shopfloor-db.mjs');
+  const controller = read('apps/api/src/shopfloor.controller.ts');
+
+  // The engine holds the rule; the database layer and the controller only read and write. A screen
+  // that assembled "which lanes may I see" itself would be one place for the rule to go stale.
+  assert.doesNotMatch(engine, /db\.query|await /, 'the engine must not touch the database');
+  assert.match(db, /from '\.\.\/engines\/shopfloor\.mjs'/);
+  assert.match(db, /floorAccess\(\{ permissions, posting, sections, resources \}\)/);
+  const screen = read('apps/web/src/shopfloor.tsx');
+  assert.doesNotMatch(
+    screen,
+    /sectionId === |lane\.sectionId/,
+    'the screen must not filter lanes itself',
+  );
+
+  // Every route that checks a version has to accept the field it checks. The status route listed
+  // only "active", so the whitelist refused the body with 400 before the check was reached, and
+  // `version(req)` passed the request where the helper wants the number — it can only ever answer
+  // "Record version is missing". Together they made Edit and Deactivate impossible to use.
+  assert.doesNotMatch(controller, /version\(req\)/, 'version() takes the value, not the request');
+  const routes = controller.split(/\n  @(?=Get|Post|Put|Patch|Delete)/).slice(1);
+  let checked = 0;
+  for (const route of routes) {
+    if (!route.includes('sameVersion(')) continue;
+    checked += 1;
+    const whitelist = /body\(req, \[([^\]]*)\]\)/.exec(route);
+    assert.ok(
+      whitelist && whitelist[1].includes("'version'"),
+      'a route that checks a version must accept it: ' + route.slice(0, route.indexOf('\n')),
+    );
+  }
+  // Both of them: editing a section and switching one off.
+  assert.equal(checked, 2);
+
+  // A refusal the server files against a field is printed under that field only. Printing it
+  // above the form as well put the same sentence on screen twice, the second copy behind the
+  // open dialog, which is how the browser suite found it.
+  assert.match(screen, /setError\(Object\.keys\(named\)\.length \? '' : e\.message\)/);
+
+  // An operator with no posting sees no lanes. Returning the whole plant instead would be the one
+  // failure nobody reports: the work would get done, by the wrong section.
+  const visible = /export function visibleLanes\([\s\S]*?\n\}/.exec(engine)[0];
+  assert.match(visible, /if \(!sectionId\) return \[\]/);
+
+  // Every empty list carries its reason, because "no machines" alone leaves the operator stuck
+  // with nobody to ask.
+  const access = /export function floorAccess\([\s\S]*?\n\}/.exec(engine)[0];
+  for (const reason of [
+    /not posted to a section/,
+    /no longer on this plant/,
+    /No machine is assigned/,
+  ])
+    assert.match(access, reason);
+
+  // Posting somebody whose role cannot report is refused with the fix named, not with "invalid".
+  assert.match(db, /cannot report work\. Give their role/);
+  // And switching a section off while lanes or people still point at it names them.
+  assert.match(controller, /is still in use/);
+  assert.match(controller, /Move them first/);
+});
