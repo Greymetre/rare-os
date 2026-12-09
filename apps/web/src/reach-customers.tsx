@@ -784,6 +784,10 @@ export function CustomerRegister({
                 territory: row.territory,
                 beat: row.beat ?? '',
                 town: row.town,
+                // Read back, not left out. `save` sends this column on every edit, so a form
+                // that opened without it showed "Not graded" for a shop that was graded and
+                // then wiped the grade the moment anything else on the form was saved.
+                outlet_class: row.outlet_class ?? '',
                 phone: row.phone,
                 rep: row.rep ?? '',
                 buys_from: row.buys_from ?? '',

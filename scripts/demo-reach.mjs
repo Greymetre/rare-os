@@ -10,8 +10,11 @@
 // prefixed rows.
 //
 // **Repeat-safe.** Every id is derived from the tenant and a fixed key, every insert is
-// `ON CONFLICT DO NOTHING`, and nothing is ever updated or deleted. Running it twice changes
-// nothing and says so.
+// `ON CONFLICT DO NOTHING`, and nothing is deleted. Running it twice changes nothing and says
+// so. There is exactly one statement that updates: it gives a shop the beat an earlier version
+// of this script forgot to give it, reaching only ids this script derives itself and only where
+// the column is still empty, so it can neither touch a row a person made nor move a shop
+// somebody has already placed.
 //
 // It does **not** create the login or the role: a login is a real person's account and a role is
 // a decision about what they may do. Both are made on the screens, and this script is told which
@@ -281,6 +284,23 @@ try {
   say('check-out questions', n);
 
   // ---------- The shops, and the round they sit on ----------
+  // The round comes first, because a shop on the beat plan carries the beat it belongs to and
+  // `trade_customers.beat_id` has a foreign key. Built the other way round the shops were
+  // inserted with no beat at all: the round still walked, because that is `beat_outlets`, but
+  // the register said "not on a beat" and -- worse -- the customer screen refused to save any
+  // edit to them, because the type is on the beat plan and the form had nothing to offer.
+  // Two records of one fact, disagreeing.
+  say(
+    'beat',
+    (
+      await db.query(
+        `INSERT INTO beats(id,tenant_id,code,name,territory_id,run_days)
+         VALUES($1,$2,'DM-B1',$3,$4,'MON,TUE,WED,THU,FRI,SAT,SUN') ON CONFLICT DO NOTHING`,
+        [id('beat'), t, `${TOWN} round (demo)`, id('territory')],
+      )
+    ).rowCount,
+  );
+
   // RCH-11 added the number, because the outlet screen's Call button only appears for a shop
   // that has one and the demo therefore could not show it at all.
   //
@@ -302,24 +322,26 @@ try {
       await db.query(
         // `geo_tagged_at` is not decoration: the table insists that a shop with coordinates
         // knows when they were put there, so a location can never look fresher than it is.
-        `INSERT INTO trade_customers(id,tenant_id,code,name,type_id,territory_id,town,phone,
+        `INSERT INTO trade_customers(id,tenant_id,code,name,type_id,territory_id,beat_id,town,phone,
             latitude,longitude,geo_source,geo_tagged_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PIN',now()) ON CONFLICT DO NOTHING`,
-        [id('shop:' + code), t, code, name, id('type'), id('territory'), TOWN, phone, lat, lon],
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PIN',now()) ON CONFLICT DO NOTHING`,
+        [
+          id('shop:' + code),
+          t,
+          code,
+          name,
+          id('type'),
+          id('territory'),
+          id('beat'),
+          TOWN,
+          phone,
+          lat,
+          lon,
+        ],
       )
     ).rowCount;
   say('shops', n);
 
-  say(
-    'beat',
-    (
-      await db.query(
-        `INSERT INTO beats(id,tenant_id,code,name,territory_id,run_days)
-         VALUES($1,$2,'DM-B1',$3,$4,'MON,TUE,WED,THU,FRI,SAT,SUN') ON CONFLICT DO NOTHING`,
-        [id('beat'), t, `${TOWN} round (demo)`, id('territory')],
-      )
-    ).rowCount,
-  );
   n = 0;
   let order = 0;
   for (const [code] of SHOPS) {
@@ -337,6 +359,24 @@ try {
     ).rowCount;
   }
   say('shops on the round', n);
+
+  // Shops this seeder planted before it knew to give them their beat. `ON CONFLICT DO NOTHING`
+  // never touches a row that already exists, so an earlier run's shops would stay unsaveable
+  // for ever. This is the one statement in the script that updates, and it is held to the
+  // narrowest thing that fixes the fault: only ids this seeder derives itself, only where the
+  // column is still empty, and only to the beat it just made. It cannot reach a row a person
+  // created, and it cannot move a shop somebody has already put on a different beat.
+  say(
+    'shops given the beat they were missing',
+    (
+      await db.query(
+        `UPDATE trade_customers SET beat_id=$2, updated_at=now()
+          WHERE tenant_id=$1 AND beat_id IS NULL AND deleted_at IS NULL
+            AND id = ANY($3::uuid[])`,
+        [t, id('beat'), SHOPS.map(([code]) => id('shop:' + code))],
+      )
+    ).rowCount,
+  );
 
   say(
     'beat assignment',
@@ -426,6 +466,28 @@ try {
   }
   say('tour plans', plans);
   say('planned days', days);
+
+  // ---------- What it promised to leave behind ----------
+  //
+  // The script's whole claim is "a walkable day". A shop whose type is on the beat plan but
+  // which carries no beat is not walkable and, worse, cannot be edited at all: the customer
+  // screen refuses to save one, so a person who opens it to grade or correct a shop meets a
+  // wall. That is exactly what the first version of this script left on a live system, and
+  // nothing noticed, because every insert had succeeded. So it is asked, not assumed, and a
+  // failure rolls the whole run back rather than reporting rows written.
+  const stranded = (
+    await db.query(
+      `SELECT x.code FROM trade_customers x JOIN customer_types t ON t.id=x.type_id
+        WHERE x.tenant_id=$1 AND x.deleted_at IS NULL AND t.on_beat_plan AND x.beat_id IS NULL
+        ORDER BY x.code`,
+      [t],
+    )
+  ).rows.map((r) => r.code);
+  if (stranded.length)
+    throw Error(
+      `${stranded.length} customer(s) are on the beat plan with no beat: ${stranded.join(', ')}. ` +
+        'The customer screen cannot save an edit to any of them, so this is not a walkable day.',
+    );
 
   await db.query('COMMIT');
 

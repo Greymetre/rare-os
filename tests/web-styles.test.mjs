@@ -228,3 +228,48 @@ test('a screen prints the engine’s own sentences, and a flag does not read as 
   assert.match(rule, /white-space:\s*normal/, 'a long flag cannot wrap');
   assert.match(rule, /background:/, 'a flag is not told apart from the text beside it');
 });
+
+test('an edit form reads back every field it will send, so saving cannot wipe one', () => {
+  // The customer form sends `outlet_class` on every save but never read it back when opening an
+  // existing shop. A graded shop therefore opened saying "Not graded", and saving anything else
+  // on the form silently wiped its grade. A field a form posts is a field it owns: if it does
+  // not load the current value, every save overwrites it with whatever the blank form had.
+  const source = readFileSync(
+    new URL('../apps/web/src/reach-customers.tsx', import.meta.url),
+    'utf8',
+  );
+  // The keys of an object literal, counting only the top level of it.
+  const keysOf = (from) => {
+    const open = source.indexOf('{', from);
+    let depth = 0;
+    const keys = [];
+    for (let i = open; i < source.length; i += 1) {
+      const ch = source[i];
+      if (ch === '{' || ch === '[' || ch === '(') depth += 1;
+      else if (ch === '}' || ch === ']' || ch === ')') {
+        depth -= 1;
+        if (depth === 0) return keys;
+      } else if (depth === 1 && /[A-Za-z_]/.test(ch) && !/[\w.'"]/.test(source[i - 1])) {
+        const word = /^(\w+)\s*:/.exec(source.slice(i));
+        if (word) keys.push(word[1]);
+      }
+    }
+    return keys;
+  };
+
+  const sent = keysOf(source.indexOf('const payload: any = '));
+  assert.ok(sent.includes('outlet_class'), 'the save payload is not where this test can read it');
+  const loaded = keysOf(source.indexOf('row\n            ? {'));
+  assert.ok(loaded.includes('version'), 'the edit form is not where this test can read it');
+
+  // `code` and `type` are only settable while creating, and the form says so; everything else
+  // the payload carries has to come back from the row.
+  const missing = sent.filter((key) => !loaded.includes(key));
+  assert.deepEqual(
+    missing,
+    [],
+    `the customer form posts ${missing.join(', ')} but never loads ${
+      missing.length === 1 ? 'it' : 'them'
+    }, so editing a saved customer blanks ${missing.length === 1 ? 'that field' : 'those fields'}`,
+  );
+});

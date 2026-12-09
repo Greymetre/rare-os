@@ -467,6 +467,45 @@ test("the handover's fourteen day objectives, both kinds covered, written from o
   }
 });
 
+test('the demo seeder leaves no shop on a beat plan without a beat', () => {
+  // Two tables record one fact. `beat_outlets` is the walking order; `trade_customers.beat_id`
+  // is which beat the shop belongs to, and the customer screen refuses to save a shop whose
+  // type is on the beat plan and whose beat is empty. The first version of this script wrote
+  // only the first of the two, so on a live system all six demo shops walked a round the
+  // register said they were not on, and **no edit to any of them could be saved** -- which is
+  // how it was found, by somebody trying to grade one.
+  const source = readFileSync(new URL('../scripts/demo-reach.mjs', import.meta.url), 'utf8');
+
+  // The beat has to exist before the shops, because `trade_customers.beat_id` has a foreign
+  // key. Ordering is the whole of the fix, so it is the thing pinned.
+  const beat = source.indexOf("'DM-B1'");
+  const shops = source.indexOf('INSERT INTO trade_customers(');
+  assert.ok(beat > 0 && shops > 0, 'the beat or the shops are not where this test can read them');
+  assert.ok(beat < shops, 'the shops are inserted before the beat they belong to');
+  assert.match(
+    source,
+    /INSERT INTO trade_customers\(id,tenant_id,code,name,type_id,territory_id,beat_id/,
+  );
+
+  // An earlier run's shops already exist, and `ON CONFLICT DO NOTHING` never touches them, so
+  // the fix has to reach back. That one update must stay narrow: only ids this script derives,
+  // only where the column is empty.
+  const repair = /UPDATE trade_customers SET beat_id[\s\S]*?`,/.exec(source)?.[0] ?? '';
+  assert.ok(repair, 'nothing repairs the shops an earlier run left without a beat');
+  assert.match(repair, /beat_id IS NULL/);
+  assert.match(repair, /id = ANY\(\$3::uuid\[\]\)/);
+
+  // And it asks the database whether it kept its promise rather than assuming it did: every
+  // insert had succeeded the first time too.
+  assert.match(source, /t\.on_beat_plan AND x\.beat_id IS NULL/);
+  assert.match(source, /are on the beat plan with no beat/);
+  // The check has to run before the work is kept, or it reports a fault it has already saved.
+  assert.ok(
+    source.indexOf('on the beat plan with no beat') < source.indexOf("db.query('COMMIT')"),
+    'the seeder commits before checking what it left behind',
+  );
+});
+
 test('setting up a real company writes its settings down rather than leaving them to a default', () => {
   // An empty reach_settings table is not "no settings": the API falls back to the code's
   // defaults, so the company is served whatever this build happens to say today. The day a
