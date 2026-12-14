@@ -400,6 +400,21 @@ const SQL = {
     conflict: `(tenant_id,from_unit_id,to_unit_id,coalesce(item_id,'${ZERO_UUID}'::uuid))`,
     mutable: ['factor'],
   },
+  shopfloor_reasons: {
+    select:
+      'SELECT x.id,x.code,x.name,x.kind,x.active,x.version,x.updated_at FROM shopfloor_reasons x',
+    sort: ['lower(x.code)'],
+    search: '(starts_with(lower(x.code),$q) OR starts_with(lower(x.name),$q))',
+    keyWhere: 'lower(x.code)=ANY($1::text[])',
+    keyOf: (r) => lc(r.code),
+    same: (v, r) => v.name === r.name && v.kind === r.kind,
+    columns: ['code', 'name', 'kind'],
+    types: ['text', 'text', 'text'],
+    conflict: '(tenant_id,lower(code))',
+    // What a reason is used for cannot be edited: a code that was a rejection yesterday and a
+    // sequence exception today changes the meaning of every report that already names it.
+    mutable: ['name'],
+  },
   // Reach field masters. softDelete tells every read here to skip removed rows, and makes the
   // uniqueness rule a partial index, so a removed code can be used again.
   territories: {

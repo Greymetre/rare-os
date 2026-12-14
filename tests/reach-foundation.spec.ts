@@ -715,6 +715,7 @@ test('RCH-0 Reach foundation: field masters, photos, soft delete, imports, isola
     sql(`DELETE FROM stored_files WHERE tenant_id='${otherCompany}';
       DELETE FROM territories WHERE tenant_id='${otherCompany}';
       DELETE FROM number_series WHERE tenant_id='${otherCompany}';
+      DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}';
       DELETE FROM tenants WHERE id='${otherCompany}';`);
     sql(`UPDATE field_reps SET photo_file_id=NULL WHERE code LIKE '${p}%';
       DELETE FROM import_rows WHERE batch_id IN (SELECT id FROM import_batches WHERE kind='field_reps');

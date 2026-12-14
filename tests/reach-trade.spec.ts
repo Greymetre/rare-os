@@ -919,6 +919,10 @@ test('RCH-5 Customer 360: the held order, both kinds of bill, collections and th
       sql(`DELETE FROM items WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
            DELETE FROM units WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';`),
     );
-    tidy('remove other company', () => sql(`DELETE FROM tenants WHERE id='${otherCompany}'`));
+    tidy('remove other company', () =>
+      sql(
+        `DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}'`,
+      ),
+    );
   }
 });

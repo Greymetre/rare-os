@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateMaster, MASTER_KINDS } from '../packages/schema/masters.mjs';
+import { decideAction } from '../packages/schema/masters-db.mjs';
 
 const errorsOf = (kind, raw) =>
   validateMaster(kind, raw).errors.map((e) => `${e.column}: ${e.message}`);
@@ -124,6 +125,10 @@ test('every master kind maps to a permission, table and unique key', () => {
         'customers.manage',
         'reach.manage',
         'reach.setup',
+        // The shop floor keeps its own lists under the right that maintains the floor, for the
+        // same reason Reach keeps its field masters under reach.manage: a supervisor should be
+        // able to correct a reject reason without being handed every planning master.
+        'shopfloor.sections',
       ].includes(def.permission),
       `${kind}: ${def.permission}`,
     );
@@ -133,5 +138,13 @@ test('every master kind maps to a permission, table and unique key', () => {
     assert.ok(['Availability', 'Reach'].includes(def.module), kind);
     // A kind that can be removed says so in both places, or in neither.
     assert.equal(!!def.softDelete, !!def.deletePermission, kind);
+    // And it has a database definition. The registry in `masters.mjs` is only half of a master:
+    // `masters-db.mjs` holds the SQL the screen reads through. A kind registered in one and not
+    // the other passes every other check here and then answers 500 on its own screen -- which is
+    // exactly what AV-13.3's `shopfloor_reasons` did until the UI audit photographed it.
+    assert.doesNotThrow(
+      () => decideAction(kind, {}, { id: 'probe' }),
+      `${kind} has no definition in masters-db.mjs`,
+    );
   }
 });

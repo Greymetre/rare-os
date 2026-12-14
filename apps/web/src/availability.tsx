@@ -1,5 +1,7 @@
 import { Pager, usePaging } from './pager';
 import { CycleTimeAudit, Downtime, Execution } from './execution';
+import { ShiftSchedule } from './shift';
+import { MyMachine, RemakesAndExceptions } from './report';
 import { SectionPostings, Sections } from './shopfloor';
 import { Delivery, Today } from './delivery';
 import { Network, PlanningTools } from './planning-tools';
@@ -314,6 +316,10 @@ const TOOL_TABS: Record<string, string> = {
 // demo keeps in its Masters module. Pure, so the shell can draw it in the sidebar.
 function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
   const order = ['items', 'suppliers', 'item_suppliers', 'customers', 'unit_conversions'];
+  // Masters that belong to the floor rather than to planning. They sit in the Shop floor group
+  // and carry its permission, so a supervisor keeps the reason lists without being handed the
+  // planning masters -- the same split Reach already makes for its field masters.
+  const floorMasters = ['shopfloor_reasons'];
   const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
   // The menu follows the Nilkamal simulation handover (21-Sep-2026): Availability is two engines,
   // Scheduling & Execution (TOC / DBR) and Materials Planning (DDMRP), with the demo's own screen
@@ -362,8 +368,15 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
   // AV-13: the shop floor is its own group because its reader is not the planner. An operator
   // opens one screen on a tablet in a section; a planner never does.
   const SHOPFLOOR: [string, string][] = [
+    ['Shift schedule', 'shopfloor.confirm|shopfloor.read'],
+    ['My machine', 'shopfloor.report'],
+    ['Remakes & exceptions', 'shopfloor.supervise|shopfloor.read'],
     ['Shop floor sections', 'shopfloor.sections|shopfloor.read'],
     ['Section postings', 'shopfloor.sections'],
+    ...floorMasters
+      .map((k) => kinds.find((x) => x.kind === k)?.label)
+      .filter(Boolean)
+      .map((label) => [label as string, 'shopfloor.sections|shopfloor.read'] as [string, string]),
   ];
   const MASTERS: [string, string][] = [
     ['Readiness', 'masters.read'],
@@ -394,6 +407,7 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
     'Network',
     'Parts & Buffer Profiles',
     ...order.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
+    ...floorMasters.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
   ] as string[]);
   const groups: [string, string, string[]][] = [
     ['Scheduling & Execution', 'TOC / DBR engine', allowed(SCHEDULING)],
@@ -675,6 +689,21 @@ export function Availability({
       )}
       {tab === 'Order OTIF' && plantId && (
         <Delivery key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
+      )}
+      {tab === 'Shift schedule' && plantId && (
+        <ShiftSchedule
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
+      )}
+      {tab === 'My machine' && plantId && (
+        <MyMachine key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
+      )}
+      {tab === 'Remakes & exceptions' && plantId && (
+        <RemakesAndExceptions key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
       )}
       {tab === 'Shop floor sections' && plantId && (
         <Sections

@@ -3,12 +3,19 @@ import type { APIRequestContext, APIResponse } from '@playwright/test';
 // The API allows 180 requests a minute per session. Long regression scenarios poll background
 // imports and planning runs, so on a slow runner they can reach that limit: wait the time the API
 // asks for and retry, as a real user would, instead of failing on RATE_LIMITED.
+// Every wait is printed, for the same reason `identityToken` below prints every failed try: a
+// silent sleep here puts minutes of real time inside a test and leaves nothing behind. RCH-4
+// reads a verdict that depends on elapsed time, and when it failed on 10 Dec 2026 there was no
+// way to tell from the log whether this function had slept through the window or not.
 export async function withRateLimitRetry(send: () => Promise<APIResponse>): Promise<APIResponse> {
   for (let attempt = 0; ; attempt++) {
     const r = await send();
     if (r.status() !== 429 || attempt >= 3) return r;
     const body = await r.json().catch(() => ({}));
     const seconds = Number(body?.error?.retryAfterSeconds) || 5;
+    console.warn(
+      `[rate-limit] ${r.url()} answered 429; waiting ${seconds + 1}s (try ${attempt + 1} of 3)`,
+    );
     await new Promise((done) => setTimeout(done, (seconds + 1) * 1000));
   }
 }

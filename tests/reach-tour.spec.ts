@@ -1096,6 +1096,10 @@ test('RCH-3 tour plan: the auto-fill, the checks, approval, day changes, plan ve
       sql(`DELETE FROM import_rows WHERE batch_id IN (SELECT id FROM import_batches WHERE tenant_id='${tenantId}' AND file_name='types.csv');
            DELETE FROM import_batches WHERE tenant_id='${tenantId}' AND file_name='types.csv';`),
     );
-    tidy('remove other company', () => sql(`DELETE FROM tenants WHERE id='${otherCompany}'`));
+    tidy('remove other company', () =>
+      sql(
+        `DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}'`,
+      ),
+    );
   }
 });

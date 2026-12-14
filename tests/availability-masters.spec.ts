@@ -494,7 +494,7 @@ test('AV-1 item masters: rules, sourcing, conversions, imports, scale, isolation
         `DELETE FROM role_permissions WHERE role_id='${roleId}'; DELETE FROM roles WHERE id='${roleId}';`,
       );
     sql(
-      `DELETE FROM items WHERE tenant_id='${otherCompany}'; DELETE FROM units WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}';`,
+      `DELETE FROM items WHERE tenant_id='${otherCompany}'; DELETE FROM units WHERE tenant_id='${otherCompany}'; DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}';`,
     );
     sql(`DELETE FROM item_suppliers WHERE item_id IN (SELECT id FROM items WHERE code LIKE '${p}%');
       DELETE FROM unit_conversions WHERE from_unit_id IN (SELECT id FROM units WHERE code LIKE '${p}%');

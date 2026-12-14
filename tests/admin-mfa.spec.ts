@@ -285,7 +285,7 @@ test('admin MFA is mandatory across companies; recovery login works once; normal
       sql(`DELETE FROM platform_admins WHERE identity_id='${id}';`);
     }
     sql(
-      `DELETE FROM audit_log WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM app_users WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM role_permissions WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM roles WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM tenants WHERE id IN ('${tenant}','${other}');`,
+      `DELETE FROM audit_log WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM app_users WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM role_permissions WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM roles WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM shopfloor_reasons WHERE tenant_id IN ('${tenant}','${other}'); DELETE FROM tenants WHERE id IN ('${tenant}','${other}');`,
     );
   }
 });

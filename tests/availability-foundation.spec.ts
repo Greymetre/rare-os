@@ -373,7 +373,7 @@ test('AV-0 availability foundation: units, staged CSV imports, duplicates, scale
         `DELETE FROM role_permissions WHERE role_id='${roleId}'; DELETE FROM roles WHERE id='${roleId}';`,
       );
     sql(
-      `DELETE FROM import_rows WHERE tenant_id='${otherCompany}'; DELETE FROM import_batches WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}';`,
+      `DELETE FROM import_rows WHERE tenant_id='${otherCompany}'; DELETE FROM import_batches WHERE tenant_id='${otherCompany}'; DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}';`,
     );
     sql(`DELETE FROM units WHERE code LIKE '${prefix}%';`);
   }

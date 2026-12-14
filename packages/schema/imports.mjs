@@ -157,6 +157,12 @@ const EXAMPLES = {
     ['SO', 'Sales Officer', '1'],
     ['ASM', 'Area Sales Manager', '3'],
   ],
+  // One row per kind, so a plant writing its own list can see what each is answering.
+  shopfloor_reasons: [
+    ['SEQ_RUSH', 'Rush order approved', 'sequence'],
+    ['REJ_STITCH', 'Stitch defect', 'reject'],
+    ['DOWN_ELECTRICAL', 'Electrical fault', 'down'],
+  ],
   // The login column is the email the rep signs in with. Leave it blank until there is a login.
   field_reps: [
     [

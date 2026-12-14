@@ -1055,6 +1055,7 @@ test('RCH-1 customers and beats: the per-type form, the round, the location tag,
       DELETE FROM trade_customers WHERE tenant_id='${otherCompany}';
       DELETE FROM customer_types WHERE tenant_id='${otherCompany}';
       DELETE FROM territories WHERE tenant_id='${otherCompany}';
+      DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}';
       DELETE FROM tenants WHERE id='${otherCompany}';`);
     sql(`DELETE FROM customer_geo_log WHERE customer_id IN (SELECT id FROM trade_customers WHERE code LIKE '${p}%');
       DELETE FROM beat_outlets WHERE customer_id IN (SELECT id FROM trade_customers WHERE code LIKE '${p}%');

@@ -143,6 +143,11 @@ try {
        'expedite_bundle','expedite_action','make_order','work_release','downtime')`,
     [WORKSPACE],
   );
+  // Every company carries the starting shop floor reason list (migration 049 seeds it on the
+  // company, by trigger), and the tenant row cannot go while its rows point at it.
+  await q('DELETE FROM shopfloor_reasons WHERE tenant_id=ANY($1::uuid[])', [
+    others.map((x) => x.id),
+  ]);
   await q('DELETE FROM tenants WHERE id=ANY($1::uuid[])', [others.map((x) => x.id)]);
   await q("SET LOCAL session_replication_role = 'origin'");
   await q("UPDATE tenants SET name=$2,code='NILKAMAL',version=version+1 WHERE id=$1", [

@@ -1,0 +1,346 @@
+// AV-13.3 reading and writing what the floor reported. The rules are in
+// `../engines/report.mjs`; this file fetches, inserts, and never decides.
+
+import {
+  endProblems,
+  laneBoard,
+  laneOperations,
+  nextOnLane,
+  operationKey,
+  remakeRequests,
+  scanResult,
+  sequenceExceptions,
+  startProblems,
+  tallies,
+} from '../engines/report.mjs';
+import { randomUUID } from 'node:crypto';
+
+// The revision the floor is working to: the newest approved one for this plant.
+export async function currentApproval(db, siteId) {
+  return (
+    await db.query(
+      `SELECT a.id, a.revision, a.shift_name, a.starts_at, a.ends_at,
+              to_char(a.shift_date,'YYYY-MM-DD') AS shift_date
+         FROM shift_approvals a WHERE a.site_id=$1 ORDER BY a.revision DESC LIMIT 1`,
+      [siteId],
+    )
+  ).rows[0];
+}
+
+async function jobsOf(db, approvalId) {
+  return (
+    await db.query(
+      `SELECT parent_lot, lot_id, sequence, operation_code, resource_id, machine,
+              production_order_id, quantity, planned_start, planned_finish, material_released
+         FROM shift_jobs WHERE approval_id=$1`,
+      [approvalId],
+    )
+  ).rows;
+}
+
+// Every entry of the revision, with the operation it belongs to. The quantities are summed by
+// the engine, not here: a SUM in SQL and a SUM in the engine would be the same rule in two
+// places, and only one of them is unit-tested.
+async function entriesOf(db, approvalId) {
+  return (
+    await db.query(
+      `SELECT r.id, r.good_quantity, r.reject_quantity, r.reported_at,
+              s.lot_id, s.sequence, j.parent_lot, j.operation_code,
+              n.name AS reject_reason_name, u.name AS reported_by_name
+         FROM operation_reports r
+         JOIN report_sessions s ON s.id=r.session_id
+         JOIN shift_jobs j
+           ON j.approval_id=s.approval_id AND j.lot_id=s.lot_id AND j.sequence=s.sequence
+         LEFT JOIN shopfloor_reasons n ON n.id=r.reject_reason_id
+         LEFT JOIN app_users u ON u.id=r.reported_by
+        WHERE s.approval_id=$1
+        ORDER BY r.reported_at`,
+      [approvalId],
+    )
+  ).rows;
+}
+
+async function sessionsOf(db, approvalId, { open = false } = {}) {
+  return (
+    await db.query(
+      `SELECT s.id, s.lot_id, s.sequence, s.resource_id, s.machine, s.started_at, s.ended_at,
+              s.sequence_reason_id, n.name AS sequence_reason_name, u.name AS started_by_name
+         FROM report_sessions s
+         LEFT JOIN shopfloor_reasons n ON n.id=s.sequence_reason_id
+         LEFT JOIN app_users u ON u.id=s.started_by
+        WHERE s.approval_id=$1 ${open ? 'AND s.ended_at IS NULL' : ''}
+        ORDER BY s.started_at`,
+      [approvalId],
+    )
+  ).rows;
+}
+
+export async function reasonsOf(db, kind) {
+  return (
+    await db.query(
+      `SELECT id, code, name, kind, active FROM shopfloor_reasons
+        WHERE kind=$1 AND active ORDER BY name`,
+      [kind],
+    )
+  ).rows;
+}
+
+// The machines an operator may pick. It is not the masters list: an operator holds no
+// `masters.read`, and needs nothing from a resource but its name and how many lanes it has.
+export async function machinesOf(db, siteId) {
+  return (
+    await db.query(
+      `SELECT r.id, r.code, r.name, r.machine_count, s.name AS section_name
+         FROM resources r LEFT JOIN plant_sections s ON s.id=r.section_id
+        WHERE r.site_id=$1 AND r.active
+        ORDER BY s.name NULLS FIRST, r.code`,
+      [siteId],
+    )
+  ).rows;
+}
+
+async function laneOf(db, siteId, resourceId) {
+  return (
+    await db.query(
+      `SELECT r.id, r.code, r.name, r.machine_count, r.section_id, s.name AS section_name
+         FROM resources r LEFT JOIN plant_sections s ON s.id=r.section_id
+        WHERE r.id=$1 AND r.site_id=$2`,
+      [resourceId, siteId],
+    )
+  ).rows[0];
+}
+
+// Everything one machine's screen needs in a single read, so no screen assembles a rule itself.
+export async function machineBoard(db, siteId, { resourceId, machine }) {
+  const approval = await currentApproval(db, siteId);
+  const lane = await laneOf(db, siteId, resourceId);
+  // A lane number past the resource's machine count is not an empty board, it is the wrong
+  // machine: the operator is reading a screen that can never show their work.
+  const wrongLane = lane && Number(machine) > Number(lane.machine_count);
+  if (!approval || !lane || wrongLane)
+    return {
+      approval: approval ?? null,
+      lane: lane ?? null,
+      jobs: [],
+      next: null,
+      running: null,
+      problems: [
+        !lane
+          ? 'That machine is not in this plant.'
+          : wrongLane
+            ? `${lane.name} has ${lane.machine_count} machine(s). Choose one of those.`
+            : 'No shift has been approved for this plant yet. Ask the planner to approve one.',
+      ],
+    };
+  const [jobs, entries, open] = await Promise.all([
+    jobsOf(db, approval.id),
+    entriesOf(db, approval.id),
+    sessionsOf(db, approval.id, { open: true }),
+  ]);
+  const totals = tallies(entries);
+  const mine = laneOperations(jobs, { resourceId, machine });
+  const onLane = open.filter(
+    (s) => s.resource_id === resourceId && Number(s.machine) === Number(machine),
+  );
+  return {
+    approval,
+    lane: { ...lane, machine: Number(machine) },
+    jobs: laneBoard(jobs, mine, totals, onLane),
+    next: nextOnLane(jobs, mine, totals, onLane),
+    running: onLane[0] ?? null,
+    problems: [],
+  };
+}
+
+// What a supervisor reads back: the entries of the revision, the remakes they imply, and the
+// lots somebody took out of the scheduler's order.
+export async function reportLog(db, siteId) {
+  const approval = await currentApproval(db, siteId);
+  if (!approval) return { approval: null, remakes: [], exceptions: [] };
+  const [entries, sessions] = await Promise.all([
+    entriesOf(db, approval.id),
+    sessionsOf(db, approval.id),
+  ]);
+  // The entries themselves are deliberately not returned. The shift report -- planned against
+  // completed, partly done and not started -- is AV-13.5's, and it will decide what that reading
+  // is. What AV-13.3 owes a supervisor is the two things reporting creates: rejections waiting to
+  // be remade, and lots started out of the scheduler's order.
+  return {
+    approval,
+    remakes: remakeRequests(entries),
+    exceptions: sequenceExceptions(sessions),
+  };
+}
+
+// Checking a scanned slip against a lane. Writes nothing: an operator may scan the wrong lot and
+// be told so without leaving a trace of having done it.
+export async function checkScan(db, siteId, { resourceId, machine, lotId, reasonCode }) {
+  const approval = await currentApproval(db, siteId);
+  if (!approval) return { ok: false, message: 'No shift has been approved for this plant yet.' };
+  const [jobs, entries, open, reasons] = await Promise.all([
+    jobsOf(db, approval.id),
+    entriesOf(db, approval.id),
+    sessionsOf(db, approval.id, { open: true }),
+    reasonsOf(db, 'sequence'),
+  ]);
+  const totals = tallies(entries);
+  const mine = laneOperations(jobs, { resourceId, machine });
+  const onLane = open.filter(
+    (s) => s.resource_id === resourceId && Number(s.machine) === Number(machine),
+  );
+  return {
+    ...scanResult({
+      jobs,
+      laneJobs: mine,
+      totals,
+      openSessions: onLane,
+      scannedLotId: lotId,
+      reasonCode,
+      reasons,
+    }),
+    revision: approval.revision,
+  };
+}
+
+// Starting a run. The scan is checked again here rather than trusted from the earlier call: in
+// between, another operator may have finished the upstream batch or started this very lane.
+export async function startRun(db, actor, siteId, { resourceId, machine, lotId, reasonCode }) {
+  const approval = await currentApproval(db, siteId);
+  if (!approval) return { problems: ['No shift has been approved for this plant yet.'] };
+  const [jobs, entries, open, reasons] = await Promise.all([
+    jobsOf(db, approval.id),
+    entriesOf(db, approval.id),
+    sessionsOf(db, approval.id, { open: true }),
+    reasonsOf(db, 'sequence'),
+  ]);
+  const totals = tallies(entries);
+  const mine = laneOperations(jobs, { resourceId, machine });
+  const onLane = open.filter(
+    (s) => s.resource_id === resourceId && Number(s.machine) === Number(machine),
+  );
+  const scan = scanResult({
+    jobs,
+    laneJobs: mine,
+    totals,
+    openSessions: onLane,
+    scannedLotId: lotId,
+    reasonCode,
+    reasons,
+  });
+  if (!scan.ok) return { problems: [scan.message], needsReason: scan.needsReason === true };
+  const job = mine.find(
+    (x) => operationKey(x.lot_id, x.sequence) === operationKey(scan.lotId, scan.sequence),
+  );
+  const problems = startProblems({ jobs, laneJobs: mine, totals, openSessions: onLane, job });
+  if (problems.length) return { problems };
+
+  const id = randomUUID();
+  try {
+    await db.query(
+      `INSERT INTO report_sessions
+         (id,tenant_id,site_id,approval_id,lot_id,sequence,resource_id,machine,started_by,sequence_reason_id)
+       VALUES($1,current_setting('app.tenant_id')::uuid,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        id,
+        siteId,
+        approval.id,
+        job.lot_id,
+        Number(job.sequence),
+        resourceId,
+        Number(machine),
+        actor.id,
+        scan.sequenceReasonId,
+      ],
+    );
+  } catch (e) {
+    // The partial unique index on open sessions. Two tablets on one machine is a race the
+    // database settles, and the loser is told in a sentence rather than a constraint name.
+    if (e?.code === '23505')
+      return {
+        problems: ['Another run was started on this machine just now. Refresh and read it.'],
+      };
+    throw e;
+  }
+  return {
+    id,
+    revision: approval.revision,
+    lotId: job.lot_id,
+    sequence: Number(job.sequence),
+    outOfSequence: scan.sequenceReasonId !== null,
+    message: `Started ${job.lot_id}${scan.sequenceReasonId ? ' · sequence exception recorded' : ''}.`,
+  };
+}
+
+// Ending a run and recording what came off it. The entry and the closing of the session are one
+// transaction (`scoped` holds it), so a run can never be closed with nothing reported against it.
+export async function endRun(db, actor, siteId, { resourceId, machine, good, reject, reasonCode }) {
+  const approval = await currentApproval(db, siteId);
+  if (!approval) return { problems: ['No shift has been approved for this plant yet.'] };
+  const [jobs, entries, open, reasons] = await Promise.all([
+    jobsOf(db, approval.id),
+    entriesOf(db, approval.id),
+    sessionsOf(db, approval.id, { open: true }),
+    reasonsOf(db, 'reject'),
+  ]);
+  const totals = tallies(entries);
+  const session =
+    open.find((s) => s.resource_id === resourceId && Number(s.machine) === Number(machine)) ?? null;
+  const job = session
+    ? jobs.find(
+        (x) =>
+          operationKey(x.lot_id, x.sequence) === operationKey(session.lot_id, session.sequence),
+      )
+    : null;
+  const problems = endProblems({
+    jobs,
+    totals,
+    job,
+    session,
+    good,
+    reject,
+    reasonCode,
+    reasons,
+  });
+  if (problems.length) return { problems };
+
+  const reason = Number(reject) > 0 ? reasons.find((r) => r.code === reasonCode) : null;
+  const id = randomUUID();
+  await db.query(
+    `INSERT INTO operation_reports
+       (id,tenant_id,session_id,good_quantity,reject_quantity,reject_reason_id,reported_by)
+     VALUES($1,current_setting('app.tenant_id')::uuid,$2,$3,$4,$5,$6)`,
+    [id, session.id, Number(good), Number(reject), reason?.id ?? null, actor.id],
+  );
+  const closed = await db.query(
+    'UPDATE report_sessions SET ended_at=now() WHERE id=$1 AND ended_at IS NULL',
+    [session.id],
+  );
+  if (!closed.rowCount)
+    return { problems: ['That run was already ended. Refresh and read what was reported.'] };
+
+  // Read the operation back through the engine so the answer is the same rule the screen uses.
+  const after = tallies([
+    ...entries,
+    {
+      lot_id: session.lot_id,
+      sequence: session.sequence,
+      good_quantity: good,
+      reject_quantity: reject,
+    },
+  ]);
+  const mine = laneOperations(jobs, { resourceId, machine });
+  const row = laneBoard(jobs, mine, after, []).find(
+    (x) => operationKey(x.lotId, x.sequence) === operationKey(session.lot_id, session.sequence),
+  );
+  return {
+    id,
+    revision: approval.revision,
+    lotId: session.lot_id,
+    status: row?.status ?? 'paused',
+    open: row?.open ?? 0,
+    message:
+      row?.status === 'done'
+        ? `${session.lot_id} finished on this operation.`
+        : `${session.lot_id} reported. ${row?.open ?? 0} still open on this operation.`,
+  };
+}

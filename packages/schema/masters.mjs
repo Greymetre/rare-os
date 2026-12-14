@@ -338,6 +338,38 @@ export const MASTER_KINDS = {
       `${v.from_unit.toLowerCase()}|${v.to_unit.toLowerCase()}|${(v.item ?? '').toLowerCase()}`,
     title: (v) => `1 ${v.from_unit} = ${v.factor} ${v.to_unit}${v.item ? ' for ' + v.item : ''}`,
   },
+  // ---------- Shop floor masters (AV-13.3) ----------
+  // Why the reasons an operator picks are rows and not a list in code: which reasons a plant
+  // records is the plant's own question -- still open with the client -- and the answer has to
+  // be correctable without a deploy. One list, three kinds; the seeded codes carry their kind
+  // as a prefix because a code is unique per company, and 'Changeover' is a real answer to both
+  // "why out of turn" and "why stopped".
+  shopfloor_reasons: {
+    label: 'Shop floor reasons',
+    singular: 'shop floor reason',
+    module: 'Availability',
+    permission: 'shopfloor.sections',
+    readPermission: 'shopfloor.read',
+    // Not removable, like every other Availability master: a reason named in a report that has
+    // already been written must never leave the list. Out of use is `active`, not gone.
+    table: 'shopfloor_reasons',
+    fields: [
+      code('Reason code'),
+      name,
+      {
+        name: 'kind',
+        label: 'Used for',
+        type: 'enum',
+        required: true,
+        // 'down' is answered in AV-13.4. It is listed now so that milestone adds rows and not a
+        // column, and so a plant can write its stop reasons before the screen that uses them.
+        options: ['sequence', 'reject', 'down'],
+        immutable: true,
+      },
+    ],
+    key: (v) => v.code.toLowerCase(),
+    title: (v) => `Shop floor reason ${v.code}`,
+  },
   // ---------- Reach field masters (RCH-0) ----------
   // Read and maintained under the Reach permissions rather than the planning ones, and removable:
   // a record taken off a list keeps its row in the database.

@@ -1,4 +1,80 @@
-# Current handoff — 30 November 2026 (RCH-9 and RCH-10, Claude Code)
+# Current handoff — 14 December 2026 (AV-13.1, AV-13.2 and AV-13.3, Claude Code)
+
+**This change is the shop floor's first three reporting milestones.** It carries **two
+migrations, 048 and 049**. Everything below the first divider is older and describes work that is
+already live; read this section for what is new.
+
+AV-13.0 (sections and operator postings) went live on 9 December as `19cbdcd` with 47 migrations.
+This change adds:
+
+- **AV-13.1 — the approved shift.** `048_shift_approvals.sql`: `shift_approvals` (revision, the
+  run it was copied from, the shift window) and `shift_jobs` (the copied operations). The floor
+  works to a frozen **copy**, not to the planner's live calculation, because a published run's
+  schedule rows are deleted once it is neither the plant's latest publication nor inside the
+  retention window — an approval that merely pointed at the run would lose an operator's job
+  mid-shift. A revision is never edited: approving again writes the next one. SELECT and INSERT
+  grants only.
+- **AV-13.2 — lot slips and their QR.** No migration: a slip is derived from the approved
+  revision every time it is drawn, so it cannot drift from the plan. An A4 sheet of four A6
+  slips, sized in millimetres. The code carries **the lot ID and nothing else**. The encoder is
+  ours (`packages/engines/qr.mjs`, QR version 2-L, byte mode, mask 0); `jsqr` is a **devDependency**
+  used only to prove an _independent_ decoder reads what we print, and a baseline test refuses it
+  in the production tree.
+- **AV-13.3 — the scan gate and per-operation start/end.** `049_operation_reports.sql`:
+  `shopfloor_reasons` (a master, with a starting list seeded per company by a trigger on
+  `tenants`), `report_sessions` (the clock) and `operation_reports` (the ledger). **No tally
+  column anywhere** — how much of an operation is done is summed from the report rows on read.
+  One open run per lane is a partial unique index, not an application check. Records are
+  append-only: `operation_reports` has no UPDATE or DELETE grant, and `report_sessions` takes
+  `GRANT UPDATE (ended_at)` on that single column. Remake requests and out-of-sequence starts are
+  **views** over what was reported, with no status of their own — accepting a remake is a
+  decision, and a decision is a new fact, which is AV-13.4.
+
+Three new screens, all under Availability → Shop floor: **Shift schedule**, **My machine**
+(operator) and **Remakes & exceptions** (supervisor), plus the **Shop floor reasons** master.
+
+## After deploying
+
+Nothing has to be run by hand. The reason list seeds itself for every company, the permission
+codes already existed (`shopfloor.report`, `shopfloor.supervise`, `shopfloor.confirm`,
+`shopfloor.read`), and `scripts/seed.mjs` grants every permission to each company's system role on
+every deploy.
+
+**But the floor still cannot be used on LIVE**, for the reason recorded on 10 December: nobody at
+Barjora holds `shopfloor.report` and nobody is posted to a section. In this order — a role
+carrying `shopfloor.report`, a person in it, and that person given access to the Barjora plant.
+The user's decision stands: leave LIVE empty until they ask.
+
+## Verification
+
+Full regression **PASSED** on 14 December 2026: 13/13 steps, 45/45 browser specs in 32.9 minutes,
+454/454 unit tests, 125 screens photographed. Not certified by local tests: live SMTP delivery,
+production rollback, offsite operations.
+
+It took four full runs. All three failures were real bugs, and two of them are worth knowing
+about because they will catch the next person:
+
+1. A master is registered in **two** files — `packages/schema/masters.mjs` (the registry) and
+   `packages/schema/masters-db.mjs` (the SQL its screen reads through). A kind in the first and
+   not the second passes every other check and then answers 500 on its own screen. The UI audit
+   caught it; `tests/masters.test.mjs` now refuses it.
+2. `removable` is a Reach property here — `reach-foundation` asserts
+   `kind.removable === (kind.module === 'Reach')`. An Availability master is deactivated, not
+   deleted, which is also the right rule for a reason named in a report that has already been
+   written.
+
+## Still to do
+
+AV-13.4 (breakdown → re-plan proposal → planner Accept), AV-13.5 (Live floor, shift report,
+confirmation) and AV-13.6 (tablet layout, offline tolerance). The plan is
+`docs/AV13_SHOPFLOOR_PLAN_HINGLISH.md` — **read its section 3 before section 4**: a milestone that
+only adds tables and screens will pass its own tests and still break AV-6 to AV-9. Six questions
+for the client are open in the plan's section 6, including whether the seeded reason lists are the
+ones Nilkamal actually uses.
+
+---
+
+# Handoff — 30 November 2026 (RCH-9 and RCH-10, Claude Code)
 
 **RCH-9 is new in this change and is NOT pushed.** It closes the three things the 27 October
 handover's designs have and the build did not: _Stock and display_ on the phone, and _KYC_ and

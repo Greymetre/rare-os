@@ -3162,3 +3162,133 @@ input.qty {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Lot slips (AV-13.2) ---------- */
+/* Paper, not a screen. The sheet is an exact A4 portrait and the four slips are exact A6
+   quarters of it, so what the cutter sees on the page is what the preview showed. Everything
+   here is in millimetres for that reason -- a slip measured in pixels is a slip whose size
+   depends on the browser's zoom. */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+/* AV-13.3 the operator's two actions. One block, one thing to do in it: either a lot is running
+   on this machine and the only question is what came off it, or nothing is and the only question
+   is which lot starts. The tablet sizing is AV-13.6's; this is the block it will size. */
+.floor-card {
+  margin: 18px 0;
+  padding: 18px 20px;
+  border: 1px solid #dfe4ee;
+  border-radius: 8px;
+  background: #fbfcfe;
+}
+.floor-card h3 {
+  margin: 0;
+}
+
+.slip-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: auto;
+  padding: 24px;
+  background: #e6e9eb;
+}
+.slip-controls {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-bottom: 20px;
+}
+.slip-held {
+  max-width: 210mm;
+  margin: 0 auto 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #fff4e5;
+  color: #7a4b12;
+  font-size: 13px;
+}
+.slip-sheet {
+  width: 210mm;
+  height: 297mm;
+  margin: 0 auto 20px;
+  background: #fff;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+/* The dashed border is the cut line. It is on every slip, including the ones against the sheet
+   edge, so a cutter reads one rule rather than four. */
+.slip {
+  padding: 8mm;
+  border: 1px dashed #888;
+  overflow: hidden;
+  color: #000;
+  font:
+    11px/1.4 system-ui,
+    sans-serif;
+}
+.slip-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+}
+.slip h3 {
+  font-size: 26px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.slip h4 {
+  font-size: 12px;
+  margin: 8px 0 4px;
+}
+.slip p {
+  margin: 7px 0;
+}
+.slip svg {
+  width: 31mm;
+  height: 31mm;
+  float: right;
+  margin: 0 0 5mm 3mm;
+  shape-rendering: crispEdges;
+}
+.slip .slip-route {
+  clear: both;
+  font-size: 10px;
+}
+.slip .slip-segment {
+  font-weight: 700;
+}
+.slip footer {
+  font-size: 9px;
+  border-top: 1px solid #aaa;
+  padding-top: 6px;
+}
+/* Printing shows the sheets and nothing else: no shell, no controls, no page margin of the
+   browser's own, or the four quarters stop being A6. */
+@media print {
+  body > * {
+    display: none !important;
+  }
+  body > .slip-preview {
+    display: block !important;
+    position: static !important;
+    padding: 0 !important;
+    background: #fff !important;
+    overflow: visible !important;
+  }
+  .slip-controls,
+  .slip-held {
+    display: none !important;
+  }
+  .slip-sheet {
+    margin: 0;
+    break-after: page;
+    page-break-after: always;
+  }
+  .slip-sheet:last-child {
+    break-after: auto;
+  }
+}

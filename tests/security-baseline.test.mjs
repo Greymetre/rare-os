@@ -1801,3 +1801,306 @@ test('AV-13.0 the floor rule lives in the engine, and an empty machine list says
   assert.match(controller, /is still in use/);
   assert.match(controller, /Move them first/);
 });
+
+test('AV-13.1 an approved shift is a copy, written once, that a later calculation cannot move', () => {
+  const sql = read('db/migrations/048_shift_approvals.sql');
+
+  // The whole reason this table exists. A schedule lives with its planning run, and
+  // `prunedSchedules` keeps only the LATEST publication of a plant, so once a newer calculation
+  // is published the old run is protected by nothing but the retention window -- and the next
+  // few calculations push it out of that too. A view would lose the operator's job mid-shift;
+  // a copy cannot. The browser spec drives both steps and watches the rows disappear.
+  assert.match(read('packages/schema/schedule-db.mjs'), /DISTINCT ON \(site_id\) run_id/);
+  assert.match(sql, /CREATE TABLE shift_jobs/);
+  assert.match(sql, /planned_start timestamptz NOT NULL/);
+  assert.match(sql, /planned_finish timestamptz NOT NULL/);
+  assert.match(sql, /quantity numeric\(18,4\) NOT NULL/);
+
+  // A revision is a record of what was agreed. Nothing updates it, so an entry recorded against
+  // revision 3 still points at rows that exist after revision 4 is approved.
+  assert.match(sql, /GRANT SELECT, INSERT ON shift_approvals TO rare_app;/);
+  assert.match(sql, /GRANT SELECT, INSERT ON shift_jobs TO rare_app;/);
+  assert.doesNotMatch(
+    sql,
+    /GRANT[^;]*UPDATE[^;]*ON shift_(approvals|jobs)/,
+    'an approved revision is never edited',
+  );
+  assert.doesNotMatch(
+    sql,
+    /GRANT[^;]*DELETE[^;]*ON shift_(approvals|jobs)/,
+    'an approved revision is never deleted',
+  );
+  assert.match(sql, /UNIQUE \(tenant_id, site_id, revision\)/);
+
+  // A held lot has to say why, and a released one must not carry a stale reason: both halves, or
+  // the screen shows "Released" beside an expedite warning nobody cleared.
+  assert.match(
+    sql,
+    /CHECK \(\(material_released AND gate_reason = ''\) OR \(NOT material_released AND gate_reason <> ''\)\)/,
+  );
+
+  // No section column: a job's section is read through its resource, the one answer AV-13.0 keeps,
+  // so moving a machine group cannot leave the floor and the schedule disagreeing.
+  // Matched on a column declaration, not on the word: the header comment explains the decision by
+  // naming resources.section_id, and a looser test would fail on its own explanation.
+  assert.doesNotMatch(
+    sql,
+    /^\s*section_id\s+uuid/m,
+    'a job reads its section through its resource',
+  );
+
+  // No reporting counter. The demo's staleness check counts reporting events, and reporting
+  // arrives in AV-13.3; a counter invented now would pin a shape that milestone has to choose.
+  assert.doesNotMatch(sql, /entry_count|event_count|events_seen/);
+
+  for (const table of ['shift_approvals', 'shift_jobs'])
+    assert.match(sql, new RegExp(`'${table}'`), `${table} must be in the RLS loop`);
+});
+
+test('AV-13.1 the material gate reaches the operator, and the rule for it lives in the engine', () => {
+  const engine = read('packages/engines/shift.mjs');
+  const db = read('packages/schema/shift-db.mjs');
+  const screen = read('apps/web/src/shift.tsx');
+
+  assert.doesNotMatch(engine, /db\.query|await /, 'the engine must not touch the database');
+  assert.match(db, /from '\.\.\/engines\/shift\.mjs'/);
+
+  // A buffer being refilled is released on purpose: its components are on the floor today. An
+  // order the readiness run never reached is held, because "no answer" is not "clear".
+  assert.match(engine, /RELEASED = new Set\(\['clear', 'replenish'\]\)/);
+  assert.match(engine, /'Planner material review required'/);
+
+  // The gate decides what a machine is offered. A screen that filtered its own list would be a
+  // second place for the rule to go stale, and the API would still hand out held lots.
+  assert.match(engine, /export function laneJobs/);
+  assert.match(engine, /j\.materialReleased &&/);
+  assert.doesNotMatch(screen, /materialReleased|material_check/, 'the screen must not re-judge');
+
+  // The floor works to the published plan, never to the planner's live draft.
+  assert.match(db, /FROM schedule_publications/);
+  assert.doesNotMatch(db, /current_run_id/, 'an approval must not read the draft calculation');
+
+  // Approving writes the next revision; it never rewrites the one before it.
+  assert.doesNotMatch(db, /UPDATE shift_(approvals|jobs)/);
+  assert.match(db, /coalesce\(max\(revision\),0\) AS r/);
+  // Two planners at once: the unique index decides, and the loser is told in a sentence.
+  assert.match(db, /e\?\.code === '23505'/);
+  assert.match(db, /Somebody else approved this plant just now/);
+});
+
+// `loaded()` is async: it throws a 404 for a missing row, so its result is a promise. Called
+// without `await`, the promise is truthy, no 404 is ever raised, and the next line reads a
+// property of `undefined` -- which reaches the caller as a 500 "temporarily unavailable" instead
+// of "not found in your company". The habit of annotating the result `: any` is what hides it
+// from the type checker, so the type checker cannot be the guard here. AV-13.1 shipped exactly
+// this bug and only the browser suite found it.
+test('every loaded() call is awaited', () => {
+  const offenders = [];
+  for (const file of sourceFiles().filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'))) {
+    const text = code(relative(root, file));
+    for (const [line, n] of text.split('\n').map((l, i) => [l, i + 1])) {
+      if (!/(?<![\w.])loaded\s*\(/.test(line)) continue;
+      if (/function loaded|export .*loaded/.test(line)) continue;
+      // `return loaded(...)` and `=> loaded(...)` hand the promise to a caller that awaits it,
+      // so the 404 still reaches the client. The broken shapes are the ones that *use* the
+      // result on the spot: `const x = loaded(...)`, or a bare call whose refusal is dropped.
+      if (!/(await|return|=>)\s+loaded\s*\(/.test(line))
+        offenders.push(`${relative(root, file)}:${n}`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'loaded() returns a promise; await it');
+});
+
+test('AV-13.2 a lot slip is derived paper, and its code carries only the lot ID', () => {
+  const qr = code('packages/engines/qr.mjs');
+  const rules = code('packages/engines/slip.mjs');
+  const db = code('packages/schema/slip-db.mjs');
+  const screen = code('apps/web/src/slips.tsx');
+  const api = code('apps/api/src/shift.controller.ts');
+  const css = read('apps/web/src/styles.css');
+  const pkg = JSON.parse(read('package.json'));
+
+  // Rules in the engine, I/O outside it.
+  assert.doesNotMatch(qr, /db\.query|await |fetch\(/, 'the QR engine must be pure');
+  assert.doesNotMatch(rules, /db\.query|await /, 'the slip engine must be pure');
+
+  // The scanned value is the lot and nothing else. A code that carried a link would be a code
+  // that leaves the building, and AV-13.3 matches what the scanner read against a lot ID.
+  assert.match(screen, /qrMatrix\(lotId\)/);
+  assert.doesNotMatch(qr, /https?:\/\/|JSON\.stringify/, 'a QR code here is a lot ID, not a link');
+  assert.match(screen, /qrPath\(/, 'the screen draws the engine grid, it does not compute one');
+
+  // Nothing is written by printing: a slip is read back out of the approved revision every
+  // time, so it can never drift from the plan the floor is working to. (Reprint *records* are
+  // AV-13.4, where the fact being tracked is a split lot, not a printer.)
+  assert.doesNotMatch(db, /INSERT|UPDATE|DELETE/, 'printing records nothing in AV-13.2');
+  const migrations = readdirSync(join(root, 'db/migrations'));
+  assert.ok(
+    !migrations.some((file) => /slip/i.test(file)),
+    'a slip is derived; AV-13.2 adds no table',
+  );
+
+  // Reading the board is not drawing paper. A plant head holds `shopfloor.read` and must not be
+  // able to hand an operator an instruction.
+  assert.match(api, /plants\/:plantId\/shift-approvals\/:approvalId\/slips/);
+  assert.match(api, /'shopfloor\.confirm\|shopfloor\.supervise'/);
+  assert.doesNotMatch(
+    code('packages/schema/permissions.mjs'),
+    /shopfloor\.(slips|print)/,
+    'paper needed no permission code of its own',
+  );
+
+  // The gate is judged once, in AV-13.1's engine. A screen that filtered its own list would be
+  // a second place for it to go stale.
+  assert.doesNotMatch(screen, /material_released|materialReleased/, 'the screen must not re-judge');
+
+  // The sheet is an exact A4 and the slips exact A6 quarters of it, in millimetres -- a slip
+  // sized in pixels is a slip whose size depends on the browser's zoom.
+  assert.match(css, /@page \{\s*size: A4 portrait;\s*margin: 0;\s*\}/);
+  const sheet = /\.slip-sheet \{([^}]*)\}/.exec(css);
+  assert.ok(sheet, 'the printed sheet needs a rule of its own');
+  assert.match(sheet[1], /width: 210mm/);
+  assert.match(sheet[1], /height: 297mm/);
+  assert.match(sheet[1], /grid-template-columns: 1fr 1fr/);
+  assert.match(sheet[1], /grid-template-rows: 1fr 1fr/);
+  assert.match(css, /@media print/);
+
+  // Printing hides every other child of the body, so the preview has to be one of them.
+  assert.match(screen, /createPortal\(/);
+  assert.match(screen, /document\.body/);
+
+  // The independent decoder proves the encoder is standard-conformant. It is a test tool and
+  // must never be shipped.
+  assert.ok(pkg.devDependencies?.jsqr, 'the independent QR decoder belongs in devDependencies');
+  assert.ok(!pkg.dependencies?.jsqr, 'a decoder must never reach the production tree');
+});
+
+test('AV-13.3 a report is the record, and nothing on the floor keeps a second copy of it', () => {
+  const rules = code('packages/engines/report.mjs');
+  const db = code('packages/schema/report-db.mjs');
+  const api = code('apps/api/src/report.controller.ts');
+  const screen = code('apps/web/src/report.tsx');
+  const sql = ddl('db/migrations/049_operation_reports.sql');
+  const rights = code('packages/schema/permissions.mjs');
+
+  // Rules in the engine, I/O outside it. Every quantity the floor reads -- what is still open,
+  // what the upstream step passed down, whether an operation is finished -- is worked out here
+  // and nowhere else.
+  assert.doesNotMatch(rules, /db\.query|await |fetch\(/, 'the reporting engine must be pure');
+  assert.match(db, /from '\.\.\/engines\/report\.mjs'/, 'the I/O layer asks the engine');
+
+  // One fact, one record. There is no reported-quantity column to keep in step with the report
+  // rows: an operation's progress is added up from them every time it is read.
+  assert.doesNotMatch(sql, /ALTER TABLE shift_jobs/, 'AV-13.1 rows are frozen, not extended');
+  assert.doesNotMatch(
+    sql,
+    /good_total|reported_quantity|completed_quantity|remaining_quantity/,
+    'a tally column would be a second record of a fact the report rows already hold',
+  );
+  assert.doesNotMatch(
+    screen,
+    /reduce\(|plannedQuantity -|inputQuantity -/,
+    'the screen prints the engine’s numbers; it does not add any up itself',
+  );
+
+  // A record is not revised. The session may be closed and nothing else, which is a grant and
+  // not an application rule, so no route and no bug can rewrite what an operator reported.
+  assert.match(sql, /GRANT UPDATE \(ended_at\) ON report_sessions/);
+  assert.doesNotMatch(
+    sql,
+    /GRANT [^;]*UPDATE[^;()]*ON report_sessions/,
+    'report_sessions takes a column-level UPDATE grant only',
+  );
+  assert.doesNotMatch(
+    sql,
+    /GRANT [^;]*(UPDATE|DELETE)[^;]*ON operation_reports/,
+    'a report is appended; it is never edited or withdrawn',
+  );
+  assert.doesNotMatch(db, /UPDATE operation_reports|DELETE FROM/, 'reports are append-only');
+  assert.match(
+    db,
+    /UPDATE report_sessions SET ended_at=now\(\) WHERE id=\$1 AND ended_at IS NULL/,
+    'closing a run must lose the race rather than close it twice',
+  );
+
+  // One lane, one run in progress -- settled by a partial unique index, because two tablets on
+  // one machine is a race and an application check would lose it.
+  assert.match(
+    sql,
+    /CREATE UNIQUE INDEX report_sessions_one_open_per_lane_idx[\s\S]*?WHERE ended_at IS NULL/,
+  );
+  assert.match(db, /e\?\.code === '23505'/, 'the loser of that race is told in a sentence');
+
+  // A rejection needs a reason, and a reason needs a rejection. The database holds both halves,
+  // so a report can never arrive with a quantity and no cause.
+  assert.match(sql, /CHECK \(\(reject_quantity > 0\) = \(reject_reason_id IS NOT NULL\)\)/);
+  assert.match(sql, /CHECK \(good_quantity \+ reject_quantity > 0\)/);
+
+  // Collecting a rejection is not deciding what to do about it. A remake request is a view over
+  // the report rows with no status of its own: releasing a remake is a decision, and AV-13.4 is
+  // where a decision about re-planning is taken.
+  const migrations = readdirSync(join(root, 'db/migrations'));
+  assert.ok(
+    !migrations.some((file) => /remake/i.test(file)),
+    'a remake request is derived; AV-13.3 adds no table for it',
+  );
+  assert.doesNotMatch(sql, /CREATE TABLE remake_requests|CREATE TABLE sequence_exceptions/);
+  assert.match(rules, /export function remakeRequests/);
+  assert.doesNotMatch(
+    code('packages/engines/report.mjs'),
+    /remake[\s\S]{0,400}status/i,
+    'a derived list has no status to hold',
+  );
+
+  // A scan is a question. It writes nothing, so a camera that reads the same slip five times
+  // leaves nothing behind, and `start` asks the same question again against the state of that
+  // moment rather than trusting the answer.
+  const scan = /export async function checkScan[\s\S]*?\n}/.exec(db);
+  assert.ok(scan, 'the scan check needs a function of its own');
+  assert.doesNotMatch(scan[0], /INSERT|UPDATE|DELETE/, 'checking a scan records nothing');
+  assert.match(db, /const scan = scanResult\(/, 'start re-asks the engine, it is not told');
+
+  // The rights that already existed are the rights used. Reporting invented no permission code,
+  // and reading the floor is not reporting on it.
+  assert.match(api, /'shopfloor\.report'/);
+  assert.match(api, /'shopfloor\.supervise\|shopfloor\.read'/);
+  assert.doesNotMatch(
+    rights,
+    /shopfloor\.(scan|start|finish|operate)/,
+    'AV-13.3 needed no new permission code',
+  );
+  for (const route of ['machine-board/scan', 'machine-board/start', 'machine-board/end'])
+    assert.ok(api.includes(route), `the ${route} route is missing`);
+
+  // A reason is taken out of use, never removed. A code named in a report that has already been
+  // written has to keep reading, so the table carries no soft-delete columns and the registry
+  // gives the kind no delete permission -- which is also the rule the rest of this app follows:
+  // removable masters belong to Reach.
+  assert.doesNotMatch(sql, /deleted_at|delete_reason/, 'a reason is deactivated, not deleted');
+  const reasonKind = /shopfloor_reasons: \{[\s\S]*?\n  \},/.exec(
+    code('packages/schema/masters.mjs'),
+  );
+  assert.ok(reasonKind, 'the reason master must be in the registry');
+  assert.doesNotMatch(reasonKind[0], /softDelete|deletePermission/);
+  assert.match(reasonKind[0], /immutable: true/, 'what a reason is used for cannot be edited');
+
+  // Every company gets the starting reason list, not just the ones that existed the day the
+  // migration ran. A one-off INSERT over `tenants` left the next company with an empty list,
+  // and an operator with an empty list cannot report a rejection at all -- which is how the
+  // first regression run of this milestone failed, on a stack that migrates and then seeds.
+  assert.match(sql, /CREATE TRIGGER tenants_shopfloor_reasons AFTER INSERT ON tenants/);
+  assert.match(sql, /CREATE FUNCTION seed_shopfloor_reasons/);
+  assert.match(sql, /SELECT seed_shopfloor_reasons\(id\) FROM tenants;/, 'and backfill the rest');
+  assert.doesNotMatch(
+    sql,
+    /INSERT INTO shopfloor_reasons[^;]*FROM tenants/,
+    'the starting list is seeded per company, never once across the companies of one day',
+  );
+
+  // An operator holds no masters right, so the machine list they pick from cannot be the
+  // masters list.
+  assert.match(api, /plants\/:plantId\/machines/);
+  const machines = /@Get\('plants\/:plantId\/machines'\)[\s\S]*?\n  \}/.exec(api);
+  assert.ok(machines, 'the machine list needs a route of its own');
+  assert.doesNotMatch(machines[0], /masters\.read/, 'an operator must not need masters.read');
+});

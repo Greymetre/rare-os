@@ -113,12 +113,19 @@ test('RCH-4 visits: check-in, the check-out report, de-duplication, the field ap
     // ---------- The ground a visit stands on ----------
     await ok('masters/territories', 'POST', { code: p + 'T', name: 'Visit territory' });
     await ok('masters/rep_grades', 'POST', { code: p + 'G', name: 'Officer', rank: 1 });
-    // A retailer is called on within 75 metres, and a real call takes five minutes.
+    // A retailer is called on within 75 metres. The floor below is the column's maximum rather
+    // than a realistic five minutes, on purpose. The only visit this spec checks out is opened
+    // and closed within the same minute, and its SHORT verdict must not depend on how long the
+    // *test* took to walk from the check-in to the check-out. On 10 Dec 2026 it did: that walk
+    // ran past five minutes on a loaded machine and the verdict came back DONE, failing a spec
+    // that had nothing wrong with it. Eight hours cannot be crossed by accident. Where the
+    // boundary itself actually sits is owned by tests/visit.test.mjs, which controls its clock
+    // instead of racing one.
     await ok('masters/customer_types', 'POST', {
       code: p + 'RET',
       name: 'Retailer',
       checkin_radius_m: 75,
-      min_visit_minutes: 5,
+      min_visit_minutes: 480,
       on_beat_plan: true,
     });
     // A distributor's yard is wider, so the same 800 metres is inside its own fence.
@@ -671,6 +678,10 @@ test('RCH-4 visits: check-in, the check-out report, de-duplication, the field ap
            DELETE FROM rep_grades WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
            DELETE FROM territories WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';`),
     );
-    tidy('remove other company', () => sql(`DELETE FROM tenants WHERE id='${otherCompany}'`));
+    tidy('remove other company', () =>
+      sql(
+        `DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}'`,
+      ),
+    );
   }
 });

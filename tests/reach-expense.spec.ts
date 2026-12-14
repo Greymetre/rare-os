@@ -1181,6 +1181,10 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
            DELETE FROM rep_grades WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';
            DELETE FROM territories WHERE tenant_id='${tenantId}' AND code LIKE '${p}%';`),
     );
-    tidy('remove other company', () => sql(`DELETE FROM tenants WHERE id='${otherCompany}'`));
+    tidy('remove other company', () =>
+      sql(
+        `DELETE FROM shopfloor_reasons WHERE tenant_id='${otherCompany}'; DELETE FROM tenants WHERE id='${otherCompany}'`,
+      ),
+    );
   }
 });

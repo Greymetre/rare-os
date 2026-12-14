@@ -410,7 +410,7 @@ test('SaaS onboarding, company isolation, switching and status', async ({
       });
     for (const tenant of ids)
       sql(
-        `DELETE FROM user_sites WHERE tenant_id='${tenant}'; DELETE FROM app_users WHERE tenant_id='${tenant}'; DELETE FROM role_permissions WHERE tenant_id='${tenant}'; DELETE FROM roles WHERE tenant_id='${tenant}'; DELETE FROM audit_log WHERE tenant_id='${tenant}'; DELETE FROM tenants WHERE id='${tenant}'; DELETE FROM platform_audit WHERE company_id='${tenant}';`,
+        `DELETE FROM user_sites WHERE tenant_id='${tenant}'; DELETE FROM app_users WHERE tenant_id='${tenant}'; DELETE FROM role_permissions WHERE tenant_id='${tenant}'; DELETE FROM roles WHERE tenant_id='${tenant}'; DELETE FROM audit_log WHERE tenant_id='${tenant}'; DELETE FROM shopfloor_reasons WHERE tenant_id='${tenant}'; DELETE FROM tenants WHERE id='${tenant}'; DELETE FROM platform_audit WHERE company_id='${tenant}';`,
       );
   }
 });
