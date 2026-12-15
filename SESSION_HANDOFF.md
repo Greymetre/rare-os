@@ -1,8 +1,9 @@
 # Current handoff — 15 December 2026 (AV-13.5 — live floor, shift report, confirmation)
 
-**Not pushed. Local only, at the user's instruction.** The last pushed commit is still `e03a7cd`
-(AV-13.1–13.3, CI #52). AV-13.4 and AV-13.5 are both local and unpushed, and carry **four
-migrations, 050, 051, 052 and 053** — all four applied to the local database, none to LIVE.
+**Pushed to `main` on 15 December 2026 as `91d6a13`.** The commit before it was `e03a7cd`
+(AV-13.1–13.3, CI #52). It carries AV-13.4 and AV-13.5 and **four migrations, 050, 051, 052 and
+053** — 53 in all. They are applied to the local database; **CI and LIVE have not been checked
+yet** (`gh` is not installed here, so the user pastes both).
 
 ## Verified
 
