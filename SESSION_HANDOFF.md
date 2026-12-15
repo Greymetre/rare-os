@@ -1,4 +1,101 @@
-# Current handoff — 15 December 2026 (AV-13.7 — the order's own figures, and a move that asks)
+# Current handoff — 15 December 2026 (AV-13.6 — the tablet this floor screen runs on)
+
+**Local only. Nothing pushed.** It sits on the working tree above `ca8eba1` (AV-13.7, migration
+054), which is **verified**: Foundation checks **#55** green on `ca8eba1` (39m 26s) and **#56**
+green on `1f56787` (38m 39s), and LIVE reports **54** migrations with `054_schedule_move_requests.sql`
+newest. Both screens it touched were opened on LIVE: Scheduler (76 orders on run #5, the move
+arrows on every row, and **no** move inbox — correct, since nothing is waiting and the read did not
+fail) and Execution Loop ("No work has been released yet", so no completion form). Nothing on LIVE
+can show more than that yet: that plant has no approved shift and no machines. AV-13.6 adds **no migration and no permission code**: it is one shared client file,
+one screen, the stylesheet, and the tests.
+
+AV-13.6 is the plan's row "tablet layout + offline tolerance". Everything before it made the floor
+screen _correct_; this makes it usable on the thing it actually runs on — a 1280×800 tablet, held
+at arm's length, often through a glove, on a plant network that drops behind a stack of mattresses.
+
+## What it changes
+
+1. **A dropped request now says whether anything was sent.** `fetch` rejects only when the request
+   never completed; an HTTP error is a _response_ and never lands there. Untouched, that rejection
+   reached the operator as the browser's own "Failed to fetch", which answers neither of the two
+   questions they have. The two cases get two different answers, and they cannot be merged:
+   - the tablet itself was offline, so the request never left — _"nothing was sent. Try again when
+     the signal comes back."_
+   - the tablet was online and the server did not answer, so it may have arrived and only the reply
+     been lost — _"refresh this screen before trying again — what you sent may already have gone
+     through."_
+
+   Promising "nothing was sent" in the second case would talk somebody into reporting the same lot
+   twice. Both `useApi` and `download` carry the guard, and a baseline test counts that every
+   `fetch` in the client has one and that the "nothing was sent" wording only ever appears behind
+   the offline check.
+
+2. **Three ways a lot gets into the screen, and the second two are not a fallback nobody planned
+   for.** The camera is first, but reading a QR code is the _browser's_ capability, not ours — a
+   kiosk browser, a denied permission or a broken camera is an ordinary Tuesday in a plant. Where
+   it does not work the screen does not report what failed; it says what still works: the open lots
+   **on this machine** (a lost slip no longer stops the lane), and, behind a fold, typing the id.
+   The fold is there because that is the rarest of the three and the only one that opens a keyboard.
+   A lane whose work is all finished offers an empty list and a disabled button — a finished lane
+   must not look like it has work waiting.
+
+3. **44 px, measured rather than assumed.** `.floor-touch` raises every button, summary, input and
+   select on the operator's screen to at least 44 px — the smallest target both platform guidelines
+   call reliable. It is scoped to that screen on purpose: raising it everywhere would add a third to
+   the height of every dense planning table, which is read sitting down with a mouse. The spec
+   measures the bounding box of every visible control at 1280×800 rather than trusting the rule.
+
+4. **The lens holds its box before any camera opens**, so tapping it does not move every other
+   control out from under the operator's thumb.
+
+## Two faults the screens caught, not the tests
+
+- **The fold looked like a line of text.** `display: flex` on a `<summary>` drops the browser's own
+  disclosure triangle. With a mouse a stray pointer still finds it; on a tablet at arm's length the
+  third way of entering a lot simply disappears. The marker is put back by hand and turns with the
+  fold.
+- **`getByRole('group', { name })` found nothing.** Chromium gives a `<details>` no accessible name
+  of its own — the `<summary>` sits inside it as a plain node. The failed run's page snapshot said
+  so outright, which is the second time this project has got its answer from that file rather than
+  from the error. The spec locates the fold by class.
+
+## What the suite does not certify
+
+The camera path itself is **not verified by any test**. There is no camera on a CI machine and QR
+decoding is the browser's, so the spec deliberately removes the capability and drives the path a
+plant without it will take. The camera has to be looked at by hand on a real tablet.
+
+## State of the checks
+
+- `npm run verify:quick` — green. 520/520 unit tests (one new baseline guard, 32 in that file),
+  formatting, application types, browser-spec types, dependency gate, builds.
+- `npm run test:regression -- --grep "AV-13.1 to AV-13.5"` — **PASSED**, report
+  `.local/regression/mxolwwy1-62e70493`. An earlier scoped run **FAILED** on the `<details>`
+  locator above; that is the run the fix came from.
+- Full `npm run test:regression` — **PASSED**, report `.local/regression/mxom32sf-79b8d592`:
+  13/13 steps, **45/45** browser specs in 33.5m, **520/520** unit tests, **129** screens
+  photographed, 1 wait for the rate limiter. This is the run that matters: `api-client.ts` is on
+  every screen in the product and the stylesheet is global.
+- The screen was looked at: `.local/.../screenshots/ui-av13-6-tablet.png`.
+
+## Still to do
+
+- Section 3's remaining points. **5 is already done** and earlier handoffs were wrong to list it:
+  `shift.mjs` carries the AV-8 gate result onto `shift_jobs` as `material_released` + `gate_reason`,
+  and `laneOperations` filters on it, so a held lot never reaches a machine. What is left is:
+  - **4** — a constrained forward pass that replays recorded work. AV-13.4's `replan.mjs` is a
+    _replay of frozen rows under three rules_, deliberately not the scheduler. The plan's full
+    ambition (routed units, predecessor structure, machine counts, cycle minutes, setup, segments,
+    as `sfConstrained` does) is not built.
+  - **6** — the shift clock: shift windows derived from `calendar_shifts` for carry-over and
+    "open the next shift". Breaking the schedule itself into shifts is explicitly out of scope.
+  - **7** — to be confirmed, not claimed: released work must not re-sequence silently, now extended
+    to per-operation reported work, and an accepted proposal's evaluation clock and record snapshot
+    must freeze. AV-13.4 holds running lanes still and moves work only forward; whether the freeze
+    half is covered has not been checked.
+- The plan's six open client questions, in `docs/AV13_SHOPFLOOR_PLAN_HINGLISH.md` section 6.
+
+## AV-13.7 — the order's own figures, and a move that asks (pushed 15 Dec as `ca8eba1`)
 
 **Pushed to `main` on 15 December 2026 as `ca8eba1`.** It sits on top of `d846a68` (AV-13.4 +
 AV-13.5, migrations 050–053, CI #53/#54 green and verified on LIVE the same day). It adds **one

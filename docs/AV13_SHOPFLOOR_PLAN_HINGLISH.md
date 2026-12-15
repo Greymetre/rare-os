@@ -228,6 +228,38 @@ baseline aur segment waise bhi naye sire se bante hain.
 - **Naya permission code ek bhi nahi bana.** Jo order hila sakta hai wahi move accept kar sakta
   hai (`schedule.plan`); inbox padhna `planning.read` hai.
 
+### AV-13.6 ne jo tay kiya (tablet layout + offline tolerance)
+
+- **"Bheja gaya tha ya nahi" — screen ka pehla kaam yahi hai.** Network girne par ab browser ka
+  apna "Failed to fetch" nahi dikhta. Do haalat ke do jawab hain, aur donon ek jaise nahi kahe ja
+  sakte: tablet khud offline tha to request nikli hi nahi ("kuch nahi bheja gaya, signal aane par
+  dobara"), aur tablet online tha par server tak baat nahi pahunchi to ho sakta hai pahunch gayi ho
+  aur sirf jawab kho gaya ho ("screen refresh karke dekho — jo bheja wo pahunch chuka ho sakta
+  hai"). Doosri haalat mein "kuch nahi bheja gaya" kehna kisi se wahi lot dobara report karwa dega.
+- **Lot andar aane ke teen raaste, aur teeno floor ki haqeeqat se aaye hain.** Camera pehla hai, par
+  QR padhna browser ki capability hai hamari nahi — kiosk browser, denied permission, toota camera
+  roz milta hai. Jahan wo nahi chalta wahan screen ye nahi batati ki kya fail hua, balki ye ki ab
+  bhi kya chalta hai: isi machine par khule lots ki list (slip gum ho to bhi lane nahi rukti), aur
+  fold ke peechhe id type karna. Fold isliye ki teeno mein wahi sabse kam istemaal hota hai aur
+  akela hai jisme keyboard kholna padta hai.
+- **Khatam ho chuki lane kaam wali nahi dikhti.** Jis machine ka saara kaam poora ho chuka hai uski
+  pick-list khaali rehti hai aur button bandh — warna screen aisi lagti hai jaise kuch baaki hai.
+- **44 px napa jaata hai, maana nahi jaata.** Har tapne wali cheez (button, summary, input, select)
+  kam se kam 44 px oonchi hai, aur spec 1280×800 par uske bounding box naap kar dekhta hai. Ye
+  screen khade hokar, aksar dastaane ke saath chalai jaati hai.
+- **Lens apna box pehle se ghere rehta hai.** Camera khulne par baaki controls angoothe ke neeche se
+  khisak kar nahi jaate.
+- **Spec mein do collector hain, ek nahi.** `pageerror` matlab script phenki — hamesha hamari galti.
+  Console error wo bhi ho sakta hai jo browser khud likhta hai jab request machine se nikal hi nahi
+  paayi — yani offline wala step khud. Isliye console errors offline se **pehle** check hote hain
+  aur script errors aakhir mein.
+- **Camera khud test nahi hota, uska na hona hota hai.** CI machine par camera hai hi nahi aur QR
+  padhna browser ka kaam hai. Isliye spec capability hata kar wahi raasta chalvata hai jo zyadatar
+  plants ko milega — runner jo support kare us par chhoda nahi jaata. Camera ka asli raasta is suite
+  se **verify nahi hota**; wo haath se dekhna padega.
+- **Tablet layout sirf floor screens par hai.** `.floor-touch` class My machine ke root par hai, to
+  planner/finance screens ke control apne size par hain.
+
 ## 5. Parity ka tareeka (Nilkamal rule)
 
 Memory ka rule: _22 Sep se har Availability kaam Nilkamal demo ko mirror karta hai, parity checks ke

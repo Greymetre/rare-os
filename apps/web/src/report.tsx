@@ -8,7 +8,7 @@
 // time they are drawn, so no tally can drift from what was reported. And no decision is taken
 // here: a rejection raises a remake request, it does not release anything, and an out-of-sequence
 // start is recorded with its reason rather than refused.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from './api-client';
 
 type Machine = {
@@ -100,6 +100,15 @@ export function MyMachine({
     null,
   );
   const [sequenceReason, setSequenceReason] = useState('');
+  // AV-13.6: the three ways a lot gets confirmed on a tablet. The camera is the one the floor
+  // wants; the other two exist because it is the one most likely to be unavailable -- an older
+  // browser, a denied permission, a tablet with no rear camera, a lens nobody can clean.
+  const [camera, setCamera] = useState(false);
+  const [cameraNote, setCameraNote] = useState('');
+  const [simulated, setSimulated] = useState('');
+  const video = useRef<HTMLVideoElement | null>(null);
+  const stream = useRef<MediaStream | null>(null);
+  const cameraTimer = useRef<number | null>(null);
   const [good, setGood] = useState('');
   const [reject, setReject] = useState('');
   const [rejectReason, setRejectReason] = useState('');
@@ -154,23 +163,112 @@ export function MyMachine({
       ) ?? null)
     : null;
 
-  const check = async () => {
+  // The code is passed in rather than read from state: a scan has to be checked against the id the
+  // camera just read, and state has not re-rendered yet when it is.
+  const check = async (code = lot) => {
+    const id = code.trim();
     setError('');
     setNote('');
     setScan(null);
     setSequenceReason('');
+    setLot(id);
+    if (!id) return;
     try {
       setScan(
         await call(`plants/${plantId}/machine-board/scan`, 'POST', {
           resource,
           machine,
-          lot,
+          lot: id,
         }),
       );
     } catch (e: any) {
       setError(e.message);
     }
   };
+
+  // Stopping is not optional housekeeping: a camera left running holds the lens on, drains the
+  // tablet and keeps a recording indicator lit on a shop floor.
+  const stopCamera = useCallback(() => {
+    if (cameraTimer.current !== null) {
+      clearTimeout(cameraTimer.current);
+      cameraTimer.current = null;
+    }
+    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+    setCamera(false);
+  }, []);
+
+  // Leaving this screen, changing lane, or unmounting must all put the lens down.
+  useEffect(() => stopCamera, [stopCamera]);
+  useEffect(() => {
+    stopCamera();
+  }, [resource, machine, stopCamera]);
+
+  const openCamera = async () => {
+    setCameraNote('');
+    setError('');
+    const detector = (window as any).BarcodeDetector;
+    if (!detector || !navigator.mediaDevices?.getUserMedia) {
+      setCameraNote(
+        'This browser cannot read a QR code from the camera. Pick the lot below, or type the id from the slip.',
+      );
+      return;
+    }
+    try {
+      stopCamera();
+      stream.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      setCamera(true);
+    } catch {
+      // A denied permission and a tablet with no camera arrive the same way, and the operator can
+      // do nothing about either: say what still works instead of what failed.
+      setCameraNote(
+        'The camera could not be opened. Pick the lot below, or type the id from the slip.',
+      );
+      stopCamera();
+    }
+  };
+
+  // The reader runs only while the video element is on the page, which is why it waits for
+  // `camera` rather than starting inside openCamera: the element does not exist until then.
+  useEffect(() => {
+    if (!camera || !video.current || !stream.current) return;
+    const element = video.current;
+    element.srcObject = stream.current;
+    let live = true;
+    const detector = new (window as any).BarcodeDetector({ formats: ['qr_code'] });
+    const read = async () => {
+      if (!live || !stream.current) return;
+      try {
+        const codes = await detector.detect(element);
+        if (codes.length) {
+          stopCamera();
+          // The slip carries the lot id and nothing else (AV-13.2), so this is the id.
+          void check(String(codes[0].rawValue));
+          return;
+        }
+      } catch {
+        stopCamera();
+        setCameraNote(
+          'The camera stopped reading. Pick the lot below, or type the id from the slip.',
+        );
+        return;
+      }
+      cameraTimer.current = window.setTimeout(read, 300);
+    };
+    void element.play().then(read, () => {
+      stopCamera();
+      setCameraNote(
+        'The camera could not be shown. Pick the lot below, or type the id from the slip.',
+      );
+    });
+    return () => {
+      live = false;
+    };
+  }, [camera]);
 
   const start = async () => {
     setError('');
@@ -244,7 +342,10 @@ export function MyMachine({
   };
 
   return (
-    <section className="panel">
+    // AV-13.6: `floor-touch` is the tablet. It is a class on this screen rather than a change to
+    // the buttons themselves, because the planner's screens are read sitting down with a mouse and
+    // their dense tables would grow by a third if every control in the product got bigger.
+    <section className="panel floor-touch">
       <div className="panel-heading">
         <h2>My machine</h2>
         {board?.approval ? <span className="badge">REVISION {board.approval.revision}</span> : null}
@@ -391,25 +492,85 @@ export function MyMachine({
               {board.next.open} to make.
             </p>
           ) : null}
+          {/* AV-13.6: three ways in, in the order the floor should reach for them. The slip's code
+              carries the lot id and nothing else, so all three end at the same check. */}
+          <div className="scan-panel">
+            <div className="scan-lens">
+              {camera ? (
+                <video ref={video} playsInline muted aria-label="Rear camera" />
+              ) : (
+                <div className="scan-lens-empty">
+                  <span aria-hidden="true">▦</span>
+                  <span>Rear camera · reads the lot id only</span>
+                </div>
+              )}
+            </div>
+            <div className="scan-actions">
+              {camera ? (
+                <button type="button" className="button" onClick={stopCamera}>
+                  Stop the camera
+                </button>
+              ) : (
+                <button type="button" className="button primary" onClick={() => void openCamera()}>
+                  Open the rear camera
+                </button>
+              )}
+            </div>
+          </div>
+          {cameraNote ? (
+            <p className="hint" role="status">
+              {cameraNote}
+            </p>
+          ) : null}
           <div className="filters">
             <label>
-              Lot code
-              <input
-                type="text"
-                value={lot}
-                autoComplete="off"
-                onChange={(e) => {
-                  setLot(e.target.value);
-                  setScan(null);
-                }}
-              />
+              Or pick the lot on this machine
+              <select value={simulated} onChange={(e) => setSimulated(e.target.value)}>
+                <option value="">Choose a lot</option>
+                {(board?.jobs ?? [])
+                  .filter((j) => j.status !== 'done')
+                  .map((j) => (
+                    <option key={`${j.lotId}-${j.sequence}`} value={j.lotId}>
+                      {j.lotId} · {j.operationCode}
+                    </option>
+                  ))}
+              </select>
             </label>
-          </div>
-          <p>
-            <button type="button" disabled={busy || !lot.trim()} onClick={() => void check()}>
+            <button
+              type="button"
+              className="button"
+              disabled={busy || !simulated}
+              onClick={() => void check(simulated)}
+            >
               Check this lot
             </button>
-          </p>
+          </div>
+          <details className="scan-manual">
+            <summary>Type the lot id instead</summary>
+            <div className="filters">
+              <label>
+                Lot code
+                <input
+                  type="text"
+                  value={lot}
+                  autoComplete="off"
+                  placeholder="The id printed on the slip"
+                  onChange={(e) => {
+                    setLot(e.target.value);
+                    setScan(null);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="button"
+                disabled={busy || !lot.trim()}
+                onClick={() => void check()}
+              >
+                Check this id
+              </button>
+            </div>
+          </details>
           {scan ? (
             <p className={scan.ok ? 'hint' : 'error'} role={scan.ok ? 'status' : 'alert'}>
               {scan.message}

@@ -3268,6 +3268,105 @@ input.qty {
 }
 /* Printing shows the sheets and nothing else: no shell, no controls, no page margin of the
    browser's own, or the four quarters stop being A6. */
+/* ---------- AV-13.6: the operator's tablet ---------- */
+
+/* A plant tablet is held at arm's length, often through a glove, by somebody standing up. Both
+ * platform guidelines put the smallest reliable target at 44 px; this product's own controls are
+ * 36 to 40, which is right for a mouse and wrong for a thumb. `floor-touch` raises them on the
+ * operator's screen alone -- raising them everywhere would add a third to the height of every
+ * dense planning table, which is read sitting down. */
+.floor-touch button,
+.floor-touch .button,
+.floor-touch summary,
+.floor-touch input,
+.floor-touch select,
+.floor-touch .filters input,
+.floor-touch .filters select {
+  min-height: 44px;
+}
+.floor-touch button,
+.floor-touch .button {
+  padding-inline: 20px;
+  font-size: 13px;
+}
+.floor-touch .filters {
+  gap: 16px 24px;
+}
+.floor-touch summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* `display: flex` on a summary drops the browser's own disclosure triangle, which leaves the fold
+ * looking like a line of text nobody can tap. On a mouse a stray pointer finds it; on a tablet
+ * held at arm's length it is simply invisible, and the third way of entering a lot disappears
+ * with it. The marker is put back by hand and turns with the fold. */
+.floor-touch summary::before {
+  content: '\25B8';
+  font-size: 14px;
+  line-height: 1;
+}
+.floor-touch details[open] summary::before {
+  content: '\25BE';
+}
+
+/* The lens keeps its box whether or not a camera ever opens, so the panel does not jump by 180 px
+ * the moment somebody taps it -- on a tablet that moves every control under their thumb. */
+.scan-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 24px;
+  padding: 16px 24px;
+}
+.scan-lens {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 240px;
+  height: 180px;
+  overflow: hidden;
+  border: 1px solid #d7dce5;
+  border-radius: 8px;
+  background: #11161f;
+}
+.scan-lens video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-lens-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  color: #c7cedb;
+  font-size: 12px;
+  text-align: center;
+}
+.scan-lens-empty span:first-child {
+  font-size: 32px;
+  line-height: 1;
+}
+.scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.scan-manual {
+  padding: 0 24px 8px;
+}
+.scan-manual summary {
+  padding: 10px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 @media print {
   body > * {
     display: none !important;

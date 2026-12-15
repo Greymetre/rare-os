@@ -2441,3 +2441,38 @@ test('AV-13.7 a planner re-sequencing a shift that has started is asking, not te
     'answering a move proposal is the right that already takes decisions',
   );
 });
+
+test('AV-13.6 a request that never left the tablet is not reported as one that did', () => {
+  const client = code('apps/web/src/api-client.ts');
+
+  // Every `fetch` in the shared client has to answer for a request that never completed. One
+  // without the guard reaches the screen as the browser's own "Failed to fetch", which tells the
+  // operator nothing about whether what they just did was recorded.
+  const calls = client.match(/await fetch\(/g) ?? [];
+  const guards = client.match(/error\.offline = true;/g) ?? [];
+  assert.equal(
+    guards.length,
+    calls.length,
+    'every fetch in the client reports a dropped request in the operator’s words',
+  );
+  assert.ok(calls.length > 0, 'the client still calls fetch');
+
+  // "Nothing was sent" is a promise, and it is honest only when the tablet itself was offline:
+  // with the tablet online and the server unreachable the request may have arrived and only the
+  // answer been lost, and somebody told nothing was sent would report the same lot twice.
+  const claims = client.match(/NO_NETWORK/g) ?? [];
+  const checked = client.match(/navigator\.onLine === false \? NO_NETWORK/g) ?? [];
+  assert.equal(
+    claims.length,
+    checked.length + 1,
+    'the "nothing was sent" message is only ever used behind the offline check',
+  );
+
+  // A dropped request throws. Swallowing it hands the screen an empty answer, which reads exactly
+  // like a successful one with nothing in it.
+  assert.doesNotMatch(
+    client,
+    /catch \{[\s\S]{0,200}?return (\{|undefined|null)/,
+    'a dropped request is raised, never returned as an empty answer',
+  );
+});

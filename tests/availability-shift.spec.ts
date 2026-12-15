@@ -1033,6 +1033,87 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     await expect(page.getByRole('button', { name: 'Check this lot' })).toBeVisible();
     await page.screenshot({ path: '.local/ui-av13-3-my-machine.png', fullPage: true });
 
+    // ---------- AV-13.6 the tablet this screen is actually used on ----------
+    // 1280x800 is the plant tablet. Everything below is measured at that size and the viewport is
+    // put back afterwards, because the rest of this spec photographs screens at the default one.
+    const deskTop = page.viewportSize()!;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Two collectors, because they answer different questions. A pageerror is a script that threw
+    // -- always our fault. A console error can also be the browser reporting a request that could
+    // not leave the machine, which is exactly what the offline step below causes on purpose.
+    const threw: string[] = [];
+    const logged: string[] = [];
+    page.on('pageerror', (e) => threw.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error') logged.push(m.text());
+    });
+
+    // The lens holds its box before any camera opens, so tapping it does not move every other
+    // control out from under the operator's thumb.
+    await expect(page.getByText('Rear camera · reads the lot id only')).toBeVisible();
+
+    // The camera itself cannot be driven here: there is no camera on a CI machine and reading a
+    // QR code is the browser's capability, not ours. What is ours is what a tablet without it is
+    // told, and that is the case most plants will actually meet. Taking the capability away makes
+    // the test take that path, instead of leaving it to whatever the runner happens to support.
+    await page.evaluate(() => {
+      delete (window as unknown as Record<string, unknown>).BarcodeDetector;
+    });
+    await page.getByRole('button', { name: 'Open the rear camera' }).click();
+    // And it names what still works rather than what failed.
+    await expect(
+      page.getByText(
+        'This browser cannot read a QR code from the camera. Pick the lot below, or type the id from the slip.',
+      ),
+    ).toBeVisible();
+
+    // The second way in is the lots this machine is holding. Every lot on CUT is finished by now,
+    // so the list offers none -- a finished lane must not look like it has work waiting.
+    const pick = page.getByLabel('Or pick the lot on this machine');
+    await expect(pick.locator('option')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Check this lot' })).toBeDisabled();
+
+    // The third way in, for the lot whose slip went missing: typing the id. It is behind a fold,
+    // because on a tablet it is the rarest of the three and it is the only one with a keyboard.
+    // Located by class, not by role: Chromium gives a <details> no accessible name of its own --
+    // the <summary> is exposed inside it as a plain node, so getByRole('group', {name}) finds
+    // nothing. The page snapshot in the failed run said so outright.
+    const manual = page.locator('details.scan-manual');
+    await page.getByText('Type the lot id instead').click();
+    await manual.getByLabel('Lot code').fill(`${p}-WO1`);
+    await manual.getByRole('button', { name: 'Check this id' }).click();
+    await expect(page.getByText(/already finished/)).toBeVisible();
+
+    // Every control an operator taps, measured. 44 px is the smallest target either platform
+    // guideline calls reliable, and this screen is used standing, often through a glove.
+    const smallTargets: string[] = [];
+    for (const control of await page
+      .locator('section.floor-touch button, section.floor-touch summary')
+      .all()) {
+      if (!(await control.isVisible())) continue;
+      const box = await control.boundingBox();
+      if (box && box.height < 44)
+        smallTargets.push(`${((await control.textContent()) ?? '').trim()} — ${box.height}px`);
+    }
+    expect(smallTargets, 'every control on the operator screen is at least 44 px tall').toEqual([]);
+    await page.screenshot({ path: '.local/ui-av13-6-tablet.png', fullPage: true });
+    expect(logged, 'the tablet journey logs no error of its own').toEqual([]);
+
+    // Now the network goes. A plant's wifi drops behind a stack of mattresses, and until AV-13.6
+    // the operator was shown the browser's own "Failed to fetch" -- which says nothing about the
+    // one thing they have to decide: whether what they just did was recorded.
+    await page.context().setOffline(true);
+    await manual.getByRole('button', { name: 'Check this id' }).click();
+    await expect(
+      page.getByText(
+        'This tablet has no network, so nothing was sent. Try again when the signal comes back.',
+      ),
+    ).toBeVisible();
+    await page.context().setOffline(false);
+    // A dropped request is not a crash: nothing threw, offline included.
+    expect(threw, 'the tablet journey raises no script error').toEqual([]);
+    await page.setViewportSize(deskTop);
+
     // AV-13.4 on the same screen: the two taps an operator has when the machine stops, and the
     // banner that replaces everything else until somebody records it back.
     await page.getByLabel('What stopped it').selectOption({ label: 'Needle bar fault' });
