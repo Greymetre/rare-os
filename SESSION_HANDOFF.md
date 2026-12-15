@@ -1,13 +1,15 @@
 # Current handoff — 15 December 2026 (AV-13.6 — the tablet this floor screen runs on)
 
-**Local only. Nothing pushed.** It sits on the working tree above `ca8eba1` (AV-13.7, migration
+**Pushed to `main` on 15 December 2026 as `de6a694`.** It sits on top of `ca8eba1` (AV-13.7, migration
 054), which is **verified**: Foundation checks **#55** green on `ca8eba1` (39m 26s) and **#56**
 green on `1f56787` (38m 39s), and LIVE reports **54** migrations with `054_schedule_move_requests.sql`
 newest. Both screens it touched were opened on LIVE: Scheduler (76 orders on run #5, the move
 arrows on every row, and **no** move inbox — correct, since nothing is waiting and the read did not
 fail) and Execution Loop ("No work has been released yet", so no completion form). Nothing on LIVE
 can show more than that yet: that plant has no approved shift and no machines. AV-13.6 adds **no migration and no permission code**: it is one shared client file,
-one screen, the stylesheet, and the tests.
+one screen, the stylesheet, and the tests. **CI and LIVE for `de6a694` have not been read yet**
+(`gh` is not installed here, so the user pastes both). Nothing in it touches the database, so LIVE
+should still report **54** migrations — the check there is that the screens still open.
 
 AV-13.6 is the plan's row "tablet layout + offline tolerance". Everything before it made the floor
 screen _correct_; this makes it usable on the thing it actually runs on — a 1280×800 tablet, held
