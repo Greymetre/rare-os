@@ -1,7 +1,9 @@
 import { Pager, usePaging } from './pager';
 import { CycleTimeAudit, Downtime, Execution } from './execution';
 import { ShiftSchedule } from './shift';
-import { MyMachine, RemakesAndExceptions } from './report';
+import { MachineStops, MyMachine, RemakesAndExceptions } from './report';
+import { ReplanRequests } from './replan';
+import { LiveFloor, ShiftReport } from './floor';
 import { SectionPostings, Sections } from './shopfloor';
 import { Delivery, Today } from './delivery';
 import { Network, PlanningTools } from './planning-tools';
@@ -369,7 +371,11 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
   // opens one screen on a tablet in a section; a planner never does.
   const SHOPFLOOR: [string, string][] = [
     ['Shift schedule', 'shopfloor.confirm|shopfloor.read'],
+    ['Live floor', 'shopfloor.supervise|shopfloor.confirm|shopfloor.read'],
     ['My machine', 'shopfloor.report'],
+    ['Machine stops', 'shopfloor.supervise|shopfloor.read'],
+    ['Re-plan requests', 'shopfloor.confirm|shopfloor.read'],
+    ['Shift report', 'shopfloor.supervise|shopfloor.confirm|shopfloor.read'],
     ['Remakes & exceptions', 'shopfloor.supervise|shopfloor.read'],
     ['Shop floor sections', 'shopfloor.sections|shopfloor.read'],
     ['Section postings', 'shopfloor.sections'],
@@ -428,6 +434,8 @@ export function Availability({
   tab: tabProp,
   onTab,
   onNav,
+  plant: plantProp,
+  onPlant,
 }: {
   csrf: string;
   permissions: string[];
@@ -435,11 +443,20 @@ export function Availability({
   tab?: string;
   onTab?: (tab: string) => void;
   onNav?: (groups: [string, string, string[]][]) => void;
+  plant?: string | null;
+  onPlant?: (plantId: string) => void;
 }) {
   const [ownTab, setOwnTab] = useState('Readiness');
   const tab = tabProp ?? ownTab;
   const setTab = onTab ?? setOwnTab;
-  const [plantId, setPlantId] = useState<string | null>(null);
+  // Which plant is being read is the shell's to remember, exactly as the open screen is. The
+  // shell takes this module off the page while it refreshes, so a plant kept here would be
+  // forgotten every time somebody pressed Refresh -- and the picker would quietly choose the
+  // first plant in the list instead. Reading another plant's figures without being told is the
+  // one way this screen can lie.
+  const [ownPlant, setOwnPlant] = useState<string | null>(null);
+  const plantId = plantProp !== undefined ? plantProp : ownPlant;
+  const setPlantId = onPlant ?? setOwnPlant;
   const canManage = permissions.includes('masters.manage');
   const [kinds, setKinds] = useState<KindInfo[] | null>(null),
     [error, setError] = useState('');
@@ -699,8 +716,38 @@ export function Availability({
           refreshKey={refreshKey}
         />
       )}
+      {tab === 'Live floor' && plantId && (
+        <LiveFloor key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
+      )}
       {tab === 'My machine' && plantId && (
         <MyMachine key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />
+      )}
+      {tab === 'Machine stops' && plantId && (
+        <MachineStops
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
+      )}
+      {tab === 'Re-plan requests' && plantId && (
+        <ReplanRequests
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
+      )}
+      {tab === 'Shift report' && plantId && (
+        <ShiftReport
+          key={plantId}
+          csrf={csrf}
+          plantId={plantId}
+          permissions={permissions}
+          refreshKey={refreshKey}
+        />
       )}
       {tab === 'Remakes & exceptions' && plantId && (
         <RemakesAndExceptions key={plantId} csrf={csrf} plantId={plantId} refreshKey={refreshKey} />

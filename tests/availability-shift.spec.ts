@@ -47,12 +47,12 @@ const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOSt
 // second pair of orders: the revision AV-13.1 already froze is exactly the data a slip is made
 // of -- one released lot and one held one -- and the browser suite is close enough to its time
 // guard that a duplicate setup is a cost with nothing bought.
-test('AV-13.1 to AV-13.3 the approved shift, its paper, and what a machine reports against it', async ({
+test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, and the shift signed off', async ({
   page,
   browser,
   request,
 }) => {
-  test.setTimeout(420000);
+  test.setTimeout(540000);
   const suffix = Date.now().toString().slice(-6),
     p = 'F' + suffix,
     headId = randomUUID(),
@@ -892,6 +892,131 @@ test('AV-13.1 to AV-13.3 the approved shift, its paper, and what a machine repor
       (await ok(`plants/${otherId}/machine-board?resource=${cutId}&machine=1`)).problems,
     ).toEqual(['That machine is not in this plant.']);
 
+    // ---------- AV-13.4 a machine that stops ----------
+    // The lane that still has work on it: WO1 is cut, packing is ready, and nothing is running.
+    const packMachine = Number(packJob.machine);
+    const stopPath = `plants/${plantId}/machine-board/stop`;
+    const returnPath = `plants/${plantId}/machine-board/return`;
+    const downBody = (extra: Record<string, string> = {}) => ({
+      resource: packId,
+      machine: String(packMachine),
+      reason: 'DOWN_NEEDLE_BAR',
+      minutes: '120',
+      ...extra,
+    });
+
+    // A cause from the master list, of the right kind, and a guess somebody can plan around.
+    await opRefused(stopPath, 'POST', downBody({ reason: 'DOWN_BECAUSE' }), /what stopped/);
+    // On the list, but it is a rejection reason: the three kinds are not interchangeable.
+    await opRefused(stopPath, 'POST', downBody({ reason: 'REJ_STITCH' }), /what stopped/);
+    await opRefused(stopPath, 'POST', downBody({ minutes: '0' }), /whole minutes/);
+    await opRefused(stopPath, 'POST', downBody({ minutes: '5000' }), /at most three days/);
+
+    const down = await asOp(stopPath, 'POST', downBody());
+    expect(down.message).toMatch(/cannot start a lot until its return is recorded/);
+    // Nobody typed a length and nothing stored one. The row carries a clock, and the single
+    // query the scheduler reads turns that clock into the minutes it has always planned around.
+    expect(
+      sql(`SELECT coalesce(minutes::text,'none') FROM downtime_events WHERE id='${down.id}'`),
+    ).toBe('none');
+    expect(
+      sql(`SELECT round(greatest(coalesce(minutes, extract(epoch FROM (expected_return_at - started_at)) / 60), 0))
+             FROM downtime_events WHERE id='${down.id}'`),
+    ).toBe('120');
+    expect(sql(`SELECT state FROM downtime_events WHERE id='${down.id}'`)).toBe('open');
+
+    // Two tablets at one machine. The second one is told, not written.
+    await opRefused(stopPath, 'POST', downBody(), /already reported down/);
+
+    // ---------- What a stop costs the lane ----------
+    const stoppedBoard = await asOp(packLane);
+    expect(Number(stoppedBoard.stop.event_no)).toBe(down.eventNo);
+    expect(stoppedBoard.stop.reason).toBe('Needle bar fault');
+    const blocked = await scan(packId, packMachine, `${p}-WO1`);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toMatch(/reported down\. Record its return first/);
+    await opRefused(
+      `plants/${plantId}/machine-board/start`,
+      'POST',
+      { resource: packId, machine: packMachine, lot: `${p}-WO1` },
+      /reported down\. Record its return first/,
+    );
+    // The lot is still perfectly good: the machine is what is wrong, so the cut lane is untouched.
+    expect((await asOp(cutLane)).stop).toBe(null);
+
+    // ---------- The supervisor's side ----------
+    const stopsOf = async (as: typeof asSupervisor) =>
+      await (await withRateLimitRetry(() => as(`plants/${plantId}/machine-stops`))).json();
+    const listed = await stopsOf(asSupervisor);
+    expect(listed.items.length).toBe(1);
+    expect(listed.items[0].eventNo).toBe(down.eventNo);
+    expect(listed.items[0].reason).toBe('Needle bar fault');
+    expect(listed.items[0].machine).toBe(packMachine);
+    expect(listed.items[0].reportedBy).toBe('Shift Operator');
+    expect(listed.items[0].confirmedAt).toBe(null);
+    expect(listed.items[0].overdue).toBe(false);
+    // Reporting is the operator's; confirming is not.
+    expect(
+      (await opCall(`plants/${plantId}/machine-stops/${down.id}/confirm`, 'POST', {})).status(),
+    ).toBe(403);
+    const confirmPath = `plants/${plantId}/machine-stops/${down.id}/confirm`;
+    const confirmed = await (
+      await withRateLimitRetry(() => asSupervisor(confirmPath, 'POST', {}))
+    ).json();
+    expect(confirmed.message).toMatch(new RegExp(`DT-${down.eventNo} confirmed`));
+    const twice = await withRateLimitRetry(() => asSupervisor(confirmPath, 'POST', {}));
+    expect(twice.status()).toBe(400);
+    expect((await twice.json()).error.message).toMatch(/already confirmed/);
+    expect((await stopsOf(asSupervisor)).items[0].confirmedBy).toBe('Shift Supervisor');
+    // Confirming is not fixing: the lane is still stopped.
+    expect((await scan(packId, packMachine, `${p}-WO1`)).ok).toBe(false);
+
+    // ---------- The guess running out is a question, not a return ----------
+    // Age the stop by three hours so its own expected return is an hour in the past.
+    sql(`UPDATE downtime_events
+            SET started_at = now() - interval '3 hours', expected_return_at = now() - interval '1 hour'
+          WHERE id='${down.id}'`);
+    const overdue = (await stopsOf(asSupervisor)).items[0];
+    expect(overdue.overdue).toBe(true);
+    expect(overdue.downMinutes).toBeGreaterThanOrEqual(179);
+    const stillDown = await scan(packId, packMachine, `${p}-WO1`);
+    expect(stillDown.ok).toBe(false);
+    expect(stillDown.message).toMatch(/reported down/);
+
+    // ---------- The machine comes back ----------
+    const backBody = { resource: packId, machine: String(packMachine) };
+    const back = await asOp(returnPath, 'POST', backBody);
+    expect(back.downMinutes).toBeGreaterThanOrEqual(179);
+    expect(back.message).toMatch(/can start a lot again/);
+    await opRefused(returnPath, 'POST', backBody, /Nothing is reported down on this machine/);
+    expect(sql(`SELECT state FROM downtime_events WHERE id='${down.id}'`)).toBe('closed');
+    // Still no stored duration, now that the clock holds a fact rather than a guess.
+    expect(
+      sql(`SELECT coalesce(minutes::text,'none') FROM downtime_events WHERE id='${down.id}'`),
+    ).toBe('none');
+    expect((await stopsOf(asSupervisor)).items.length).toBe(0);
+    const reopened = await asOp(packLane);
+    expect(reopened.stop).toBe(null);
+    expect((await scan(packId, packMachine, `${p}-WO1`)).ok).toBe(true);
+    // A machine that is back cannot be confirmed down any more.
+    const late = await withRateLimitRetry(() => asSupervisor(confirmPath, 'POST', {}));
+    expect(late.status()).toBe(400);
+    expect((await late.json()).error.message).toMatch(/already back/);
+
+    // ---------- Who may stop a machine ----------
+    // The plant head reads every stop on the floor and records none of them.
+    expect((await asHead(`plants/${plantId}/machine-stops`)).status()).toBe(200);
+    for (const [path, data] of [
+      [stopPath, downBody()],
+      [returnPath, backBody],
+      [confirmPath, {}],
+    ] as const)
+      expect((await asHead(path, 'POST', data)).status(), path).toBe(403);
+    // And a stop is read through the plant that owns the machine, not through any other: the
+    // operator may read stops, but only at the plant they are posted to.
+    expect((await asOperator(`plants/${plantId}/machine-stops`)).status()).toBe(200);
+    expect((await asOperator(`plants/${otherId}/machine-stops`)).status()).toBe(404);
+
     // ---------- The operator's screen ----------
     // A green API is not a usable screen. This walks the one an operator actually taps.
     await openScreen(page, 'My machine');
@@ -908,12 +1033,544 @@ test('AV-13.1 to AV-13.3 the approved shift, its paper, and what a machine repor
     await expect(page.getByRole('button', { name: 'Check this lot' })).toBeVisible();
     await page.screenshot({ path: '.local/ui-av13-3-my-machine.png', fullPage: true });
 
+    // AV-13.4 on the same screen: the two taps an operator has when the machine stops, and the
+    // banner that replaces everything else until somebody records it back.
+    await page.getByLabel('What stopped it').selectOption({ label: 'Needle bar fault' });
+    await page.getByRole('button', { name: 'Report this machine down' }).click();
+    await expect(
+      page.getByRole('heading', { name: /This machine is down · DT-\d+/ }),
+    ).toBeVisible();
+    await expect(page.getByText(/Needle bar fault\. Expected back by/)).toBeVisible();
+    await expect(page.getByText(/not yet confirmed/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Report this machine down' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Check this lot' })).toHaveCount(0);
+    await page.screenshot({ path: '.local/ui-av13-4-machine-down.png', fullPage: true });
+
+    // What the supervisor is looking at while that lane stands still.
+    await openScreen(page, 'Machine stops');
+    await expect(page.getByRole('heading', { name: 'Machine stops' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Needle bar fault' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'CUT · 1' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'No', exact: true })).toBeVisible();
+    // Said the way a supervisor would say it, not as the engine's two decimals.
+    await expect(
+      page.getByRole('cell', { name: /^(just now|\d+ min|\d+ h \d\d min)$/ }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm' })).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-4-machine-stops.png', fullPage: true });
+
+    // And the return, which is the only thing that gives the lane back.
+    await openScreen(page, 'My machine');
+    await page
+      .getByRole('combobox', { name: 'Machine', exact: true })
+      .selectOption({ label: 'CUT' });
+    await expect(
+      page.getByRole('heading', { name: /This machine is down · DT-\d+/ }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'The machine is back' }).click();
+    await expect(page.getByRole('button', { name: 'Report this machine down' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /This machine is down/ })).toHaveCount(0);
+    await openScreen(page, 'Machine stops');
+    await expect(page.getByText('Every machine on this floor is running.')).toBeVisible();
+
     await openScreen(page, 'Remakes & exceptions');
     await expect(page.getByRole('heading', { name: 'Remake requests' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Stitch defect' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Started out of sequence' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Rush order approved' }).first()).toBeVisible();
     await page.screenshot({ path: '.local/ui-av13-3-remakes.png', fullPage: true });
+
+    // ---------- AV-13.4 (step 2) a confirmed stop asks the planner for a new plan ----------
+    const otherPack = packMachine === 1 ? 2 : 1;
+    const otherPackLane = `plants/${plantId}/machine-board?resource=${packId}&machine=${otherPack}`;
+    const inbox = `plants/${plantId}/replan-requests`;
+
+    // The stop confirmed above already asked its question. Confirming is the asking, and the
+    // question stays asked even though that machine has since come back: the time it lost is
+    // real either way, and only a person decides what to do about it.
+    const inboxFirst = await ok(inbox);
+    expect(inboxFirst.items.length).toBe(1);
+    expect(inboxFirst.items[0].state).toBe('open');
+    expect(Number(inboxFirst.items[0].event_no)).toBe(down.eventNo);
+    expect(Number(inboxFirst.items[0].baseline_revision)).toBe(Number(live.revision));
+    expect(Number(inboxFirst.items[0].baseline_events)).toBeGreaterThan(0);
+    expect(inboxFirst.items[0].raised_by_name).toBe('Shift Supervisor');
+
+    // Now a stop on the lane that still has work waiting on it: WO1 is cut and not yet packed.
+    const electrical = await asOp(stopPath, 'POST', downBody({ reason: 'DOWN_ELECTRICAL' }));
+    const raised = await (
+      await withRateLimitRetry(() =>
+        asSupervisor(`plants/${plantId}/machine-stops/${electrical.id}/confirm`, 'POST', {}),
+      )
+    ).json();
+    expect(raised.message).toMatch(/Re-plan request \d+ is with the planner/);
+    const both = await ok(inbox);
+    expect(both.items.length).toBe(2);
+    const request = both.items.find((r: any) => Number(r.event_no) === electrical.eventNo);
+
+    // The proposal. Nothing was stored when the stop was confirmed: this is replayed now, from
+    // the approved revision, what has been reported, and the lane that is out.
+    const proposal = await ok(`${inbox}/${request.id}`);
+    expect(proposal.problems).toEqual([]);
+    expect(proposal.against.revision).toBe(Number(live.revision));
+    expect(
+      proposal.changes.map((c: any) => [c.kind, c.lotId, c.sequence, c.fromMachine, c.toMachine]),
+    ).toEqual([['moved', `${p}-WO1`, 20, packMachine, otherPack]]);
+    // The cutting is finished, so the replay leaves it alone: only what the stop forces moves.
+    expect(proposal.summary.unchanged).toBe(2);
+    // A proposal is what the floor needs **now**, so both open requests draw the same one.
+    expect((await ok(`${inbox}/${inboxFirst.items[0].id}`)).changes).toEqual(proposal.changes);
+
+    // ---------- Accepting a proposal the floor has moved past ----------
+    // The planner is holding a proposal drawn against one revision and one entry count. Somebody
+    // approves a fresh shift while they read it, and Accept must refuse: what is on their screen
+    // is a plan for a plant that has changed underneath it.
+    const fresh = await ok(`plants/${plantId}/shift-approvals`, 'POST', {
+      date: day(0),
+      shift: 1,
+    });
+    expect(Number(fresh.revision)).toBe(Number(live.revision) + 1);
+    await rejected(
+      `${inbox}/${request.id}/accept`,
+      'POST',
+      { revision: proposal.against.revision, events: proposal.against.events },
+      400,
+      /out of date/,
+    );
+    // Re-approving is not a way of losing what the floor reported, either: the entries belong to
+    // the shift, not to the revision that happened to be current when they were made.
+    const afterApprove = await asOp(cutLane);
+    expect(Number(afterApprove.approval.revision)).toBe(Number(fresh.revision));
+    expect(afterApprove.jobs.find((j: any) => j.lotId === `${p}-WO1`).good).toBe(58);
+    expect(afterApprove.jobs.every((j: any) => j.status === 'done')).toBe(true);
+
+    const redrawn = await ok(`${inbox}/${request.id}`);
+    expect(redrawn.against.revision).toBe(Number(fresh.revision));
+    const accepted = await ok(`${inbox}/${request.id}/accept`, 'POST', {
+      revision: redrawn.against.revision,
+      events: redrawn.against.events,
+    });
+    expect(Number(accepted.revision)).toBe(Number(fresh.revision) + 1);
+    expect(accepted.message).toMatch(/approved from this proposal/);
+    // Answered once.
+    await rejected(
+      `${inbox}/${request.id}/accept`,
+      'POST',
+      { revision: redrawn.against.revision, events: redrawn.against.events },
+      400,
+      /already been answered/,
+    );
+    expect((await ok(inbox)).items.find((r: any) => r.id === request.id).state).toBe('accepted');
+
+    // ---------- What the floor sees after a re-plan ----------
+    // The work moved to the machine that is running, and what was already reported is still
+    // reported: a re-plan must never ask the floor to make what it has already made.
+    const movedTo = await asOp(otherPackLane);
+    expect(Number(movedTo.approval.revision)).toBe(Number(accepted.revision));
+    expect(movedTo.jobs.map((j: any) => j.lotId)).toEqual([`${p}-WO1`]);
+    expect(movedTo.jobs[0].inputQuantity).toBe(58);
+    expect(movedTo.jobs[0].upstreamReady).toBe(true);
+    expect((await asOp(packLane)).jobs.length).toBe(0);
+    expect((await scan(packId, otherPack, `${p}-WO1`)).ok).toBe(true);
+    expect((await scan(packId, packMachine, `${p}-WO1`)).message).toMatch(/reported down/);
+
+    // ---------- A proposal that changes nothing, and a refusal with a reason ----------
+    await asOp(returnPath, 'POST', backBody);
+    const cutDown = await asOp(stopPath, 'POST', {
+      resource: cutId,
+      machine: '1',
+      reason: 'DOWN_CHANGEOVER',
+      minutes: '60',
+    });
+    await withRateLimitRetry(() =>
+      asSupervisor(`plants/${plantId}/machine-stops/${cutDown.id}/confirm`, 'POST', {}),
+    );
+    const quiet = (await ok(inbox)).items.find((r: any) => Number(r.event_no) === cutDown.eventNo);
+    const quietProposal = await ok(`${inbox}/${quiet.id}`);
+    // Everything that machine was asked to do is already done, so there is nothing to re-plan.
+    expect(quietProposal.changes).toEqual([]);
+    await rejected(
+      `${inbox}/${quiet.id}/accept`,
+      'POST',
+      { revision: quietProposal.against.revision, events: quietProposal.against.events },
+      400,
+      /changes nothing/,
+    );
+    await rejected(`${inbox}/${quiet.id}/dismiss`, 'POST', { reason: '  ' }, 400, /Say why/);
+    const left = await ok(`${inbox}/${quiet.id}/dismiss`, 'POST', {
+      reason: 'That machine has nothing left to do this shift',
+    });
+    expect(left.message).toMatch(/left as it is/);
+    const answered = (await ok(inbox)).items.find((r: any) => r.id === quiet.id);
+    expect(answered.state).toBe('dismissed');
+    expect(answered.dismiss_reason).toBe('That machine has nothing left to do this shift');
+    // Dismissing writes no revision: the floor keeps working to the one it has.
+    expect(Number((await asOp(cutLane)).approval.revision)).toBe(Number(accepted.revision));
+
+    // ---------- Who may answer a re-plan request ----------
+    // Reading the inbox is the floor's; answering it is the planner's, and it is the same right
+    // that approves a shift in the first place.
+    expect((await asSupervisor(inbox)).status()).toBe(200);
+    expect((await asHead(inbox)).status()).toBe(200);
+    for (const as of [asSupervisor, asHead, asOperator])
+      expect(
+        (
+          await withRateLimitRetry(() =>
+            as(`${inbox}/${inboxFirst.items[0].id}/accept`, 'POST', { revision: 1, events: 0 }),
+          )
+        ).status(),
+      ).toBe(403);
+    expect(
+      (
+        await withRateLimitRetry(() =>
+          asSupervisor(`${inbox}/${inboxFirst.items[0].id}/dismiss`, 'POST', { reason: 'no' }),
+        )
+      ).status(),
+    ).toBe(403);
+    expect((await asOperator(`plants/${otherId}/replan-requests`)).status()).toBe(404);
+
+    // Dismissing answered the question, not the breakdown: that machine is still standing still
+    // until the floor records it back.
+    expect((await asOp(cutLane)).stop.reason).toBe('Changeover');
+    await asOp(returnPath, 'POST', { resource: cutId, machine: '1' });
+
+    // ---------- The planner's screen ----------
+    await openScreen(page, 'Re-plan requests');
+    await expect(page.getByRole('heading', { name: 'Re-plan requests' })).toBeVisible();
+    await expect(
+      page.getByRole('cell', { name: `RQ-${Number(request.request_no)}` }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('cell', { name: `Revision ${accepted.revision} · Main Admin` }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('cell', {
+        name: 'Left as it is · That machine has nothing left to do this shift',
+      }),
+    ).toBeVisible();
+    // The one question still waiting is the one the screen opens on.
+    await expect(
+      page.getByRole('heading', {
+        name: new RegExp(`RQ-${Number(inboxFirst.items[0].request_no)}`),
+      }),
+    ).toBeVisible();
+    await expect(page.getByText(/REVISION \d+ · \d+ ENTRIES/)).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-4-replan.png', fullPage: true });
+
+    // A planner may also say no, and has to say why.
+    await expect(page.getByRole('button', { name: 'Leave it' })).toBeDisabled();
+    await page
+      .getByLabel('Or leave the schedule as it is, because')
+      .fill('The shift ends before it matters');
+    await page.getByRole('button', { name: 'Leave it' }).click();
+    await expect(page.getByRole('status')).toContainText('left as it is');
+    await expect(
+      page.getByRole('cell', { name: 'Left as it is · The shift ends before it matters' }),
+    ).toBeVisible();
+    expect((await ok(inbox)).items.every((r: any) => r.state !== 'open')).toBe(true);
+
+    // ---------- AV-13.4 (step 3) the paper a re-plan made wrong ----------
+    // Pack part of the lot, then stop that machine with the rest of it still open. This is the
+    // split the whole milestone is built around: half a lot exists, half does not.
+    expect((await scan(packId, otherPack, `${p}-WO1`)).ok).toBe(true);
+    await asOp(`plants/${plantId}/machine-board/start`, 'POST', {
+      resource: packId,
+      machine: otherPack,
+      lot: `${p}-WO1`,
+    });
+    const packed = await asOp(`plants/${plantId}/machine-board/end`, 'POST', {
+      resource: packId,
+      machine: otherPack,
+      good: '20',
+      reject: '0',
+    });
+    expect(packed.status).toBe('paused');
+    expect(packed.open).toBe(38);
+
+    const packDown = await asOp(stopPath, 'POST', {
+      resource: packId,
+      machine: String(otherPack),
+      reason: 'DOWN_NEEDLE_BAR',
+      minutes: '240',
+    });
+    await withRateLimitRetry(() =>
+      asSupervisor(`plants/${plantId}/machine-stops/${packDown.id}/confirm`, 'POST', {}),
+    );
+    const splitRequest = (await ok(inbox)).items.find(
+      (r: any) => Number(r.event_no) === packDown.eventNo,
+    );
+    const splitProposal = await ok(`${inbox}/${splitRequest.id}`);
+    expect(
+      splitProposal.changes.map((c: any) => [c.kind, c.lotId, c.segment, c.done, c.remaining]),
+    ).toEqual([['split', `${p}-WO1`, `${p}-WO1~R1`, 20, 38]]);
+    const splitAccepted = await ok(`${inbox}/${splitRequest.id}/accept`, 'POST', {
+      revision: splitProposal.against.revision,
+      events: splitProposal.against.events,
+    });
+
+    // What was made stays where it was made and reads as finished; the rest is a lot of its own
+    // on the machine that is running, and it carries its parent's name.
+    const madeHere = await asOp(
+      `plants/${plantId}/machine-board?resource=${packId}&machine=${otherPack}`,
+    );
+    expect(madeHere.jobs.map((j: any) => [j.lotId, j.plannedQuantity, j.good, j.status])).toEqual([
+      [`${p}-WO1`, 20, 20, 'done'],
+    ]);
+    const restOf = await asOp(packLane);
+    expect(
+      restOf.jobs.map((j: any) => [j.lotId, j.parentLot, j.plannedQuantity, j.status]),
+    ).toEqual([[`${p}-WO1~R1`, `${p}-WO1`, 38, 'waiting']]);
+    expect(restOf.jobs[0].inputQuantity).toBe(38);
+
+    // ---------- Which paper that made wrong ----------
+    const paper = `plants/${plantId}/slip-reprints`;
+    const toReissue = await ok(paper);
+    expect(Number(toReissue.approval.revision)).toBe(Number(splitAccepted.revision));
+    expect(toReissue.previous).toBe(Number(splitProposal.against.revision));
+    expect(
+      toReissue.items.map((i: any) => [i.lotId, i.kind, i.wasQuantity, i.nowQuantity]),
+    ).toEqual([
+      [`${p}-WO1`, 'quantity', 58, 20],
+      [`${p}-WO1~R1`, 'new', null, 38],
+    ]);
+    expect(toReissue.items.every((i: any) => i.done === false)).toBe(true);
+    expect(toReissue.summary).toEqual({ total: 2, toPrint: 2, toCollect: 0 });
+    // The lot that only moved machine in the earlier re-plan is not in this list: a slip has
+    // never carried a machine number, so moving work between lanes changes no paper at all.
+    expect(toReissue.items.some((i: any) => i.kind === 'route')).toBe(false);
+
+    // Reading the list is the floor's; reissuing is the planner's or the supervisor's.
+    expect((await asOperator(paper)).status()).toBe(200);
+    expect(
+      (await opCall(paper, 'POST', { lots: [`${p}-WO1`] })).status(),
+      'an operator does not hand out instructions',
+    ).toBe(403);
+    await rejected(paper, 'POST', { lots: [] }, 400, /Choose which paper/);
+    await rejected(paper, 'POST', { lots: [`${p}-WO9`] }, 400, /nothing to reissue/);
+
+    // ---------- The planner hands out the corrected paper ----------
+    await openScreen(page, 'Shift schedule');
+    await expect(
+      page.getByRole('heading', { name: 'Paper the last re-plan made wrong' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`Replace the slip for ${p}-WO1: it says 58, the plan now says 20`)),
+    ).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`New slip: ${p}-WO1~R1 is the remainder of ${p}-WO1, 38 to make`)),
+    ).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Not yet' }).first()).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-4-reissue.png', fullPage: true });
+
+    // Recording the reissue and drawing the paper are one act: the print preview is what opens.
+    await page.getByRole('button', { name: 'Reissue 2 slip(s)' }).click();
+    const slips = page.getByRole('dialog', { name: 'Lot slips' });
+    await expect(slips).toBeVisible();
+    await expect(slips.getByText(`${p}-WO1~R1`, { exact: true })).toBeVisible();
+    // Two slips, each carrying the revision in its footer: the one for what was made here and
+    // the one for the remainder.
+    await expect(slips.getByText(new RegExp(`revision ${splitAccepted.revision}`))).toHaveCount(2);
+    await expect(slips.getByText('20 planned')).toBeVisible();
+    await expect(slips.getByText('38 planned')).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-4-reissued-slips.png', fullPage: true });
+    await slips.getByRole('button', { name: 'Close preview' }).click();
+
+    // And it is recorded, once: reissuing the same paper again is the same paper.
+    const after = await ok(paper);
+    expect(after.items.every((i: any) => i.done === true)).toBe(true);
+    expect(after.outstanding).toBe(0);
+    expect(after.recorded.map((r: any) => r.lot_id).sort()).toEqual(
+      [`${p}-WO1`, `${p}-WO1~R1`].sort(),
+    );
+    expect(after.recorded.every((r: any) => r.printed_by_name === 'Main Admin')).toBe(true);
+    const sameAgain = await ok(paper, 'POST', { lots: [`${p}-WO1`, `${p}-WO1~R1`] });
+    expect(sameAgain.message).toMatch(/0 slip\(s\) recorded as reissued[\s\S]*2 already were/);
+
+    // ---------- AV-13.5 the floor as it runs, and the shift as it ends ----------
+    // The pack machine is still down, nothing has been reported on it since, and half a lot
+    // exists. That is the most awkward state this shift reaches, which is why the two readings
+    // are taken here rather than on a tidy fixture.
+    const floorPath = `plants/${plantId}/live-floor`;
+    const reportPath = `plants/${plantId}/shift-report`;
+
+    const nowOnFloor = await ok(floorPath);
+    expect(Number(nowOnFloor.approval.revision)).toBe(Number(splitAccepted.revision));
+    // Every lane of the plant is on the screen: one cutting machine and two packing ones.
+    expect(nowOnFloor.lanes.length).toBe(3);
+    expect(nowOnFloor.counts.lanes).toBe(3);
+    // Worst first. The machine somebody reported down is the first row, and it is not also
+    // called silent: a lane already reported down is a lane somebody knows about.
+    expect(nowOnFloor.lanes[0].state).toBe('down');
+    expect(nowOnFloor.lanes[0].machine).toBe(otherPack);
+    expect(Number(nowOnFloor.lanes[0].stop.eventNo)).toBe(Number(packDown.eventNo));
+    expect(nowOnFloor.counts.down).toBe(1);
+    expect(
+      nowOnFloor.lanes.every((l: any) =>
+        ['down', 'silent', 'running', 'idle', 'done', 'no_work'].includes(l.state),
+      ),
+      'every lane is in exactly one state',
+    ).toBe(true);
+    // The floor talks in lots, so the whole lot is there too, and the remainder carries its
+    // parent's name rather than appearing as a lot nobody ordered.
+    expect(nowOnFloor.lots.map((l: any) => l.parentLot).sort()).toEqual(
+      [`${p}-WO1`, `${p}-WO2`].sort(),
+    );
+
+    const firstReading = await ok(reportPath);
+    const addsUp = (r: any) =>
+      Number(r.totals.planned) ===
+      Number(r.totals.completed) + Number(r.totals.partlyDone) + Number(r.totals.notStarted);
+    expect(firstReading.reconciles, JSON.stringify(firstReading.totals)).toBe(true);
+    expect(addsUp(firstReading)).toBe(true);
+    expect(firstReading.totals.planned).toBe(firstReading.rows.length);
+    expect(firstReading.rows.some((r: any) => r.lotId === `${p}-WO1~R1`)).toBe(true);
+    // What was made on the stopped machine reads as finished and is not carried; what is left
+    // of the lot is exactly what the next shift inherits.
+    expect(firstReading.rows.find((r: any) => r.lotId === `${p}-WO1`).state).toBe('completed');
+    expect(firstReading.carry.rows.some((r: any) => r.lotId === `${p}-WO1`)).toBe(false);
+    expect(firstReading.carry.rows.some((r: any) => r.lotId === `${p}-WO1~R1`)).toBe(true);
+    expect(firstReading.confirmationState).toEqual({ state: 'none', since: 0 });
+
+    // Reading the floor is the supervisor's, the planner's and the plant head's. Signing the
+    // shift off is the planner's alone: a supervisor closes runs, they do not say the figures
+    // may go upstream.
+    expect((await asHead(reportPath)).status()).toBe(200);
+    expect((await asSupervisor(floorPath)).status()).toBe(200);
+    expect((await asSupervisor(`${reportPath}/confirm`, 'POST', { note: '' })).status()).toBe(403);
+    expect((await opCall(`${reportPath}/confirm`, 'POST', { note: '' })).status()).toBe(403);
+    // And through their own plant only.
+    expect((await asSupervisor(`plants/${otherId}/shift-report`)).status()).toBe(404);
+
+    // ---------- The supervisor walks the floor ----------
+    // This one test now drives five milestones through a single sign-in, which is more than the
+    // 180-a-minute an ordinary session is allowed. Every API call here waits a 429 out
+    // (`withRateLimitRetry`), but the browser's own fetches cannot -- and a screen that is
+    // refused its reading shows what it had before. So the window is given room first: this call
+    // returns only once the session has quota again, and the screens below then fit inside it.
+    const roomToRead = async () => {
+      const r = await call('dashboard');
+      // draft-8, as express-rate-limit writes it: `RateLimit: "default"; r=123; t=45` -- what is
+      // left of the quota, and in how many seconds the window turns. The spaces matter: a regex
+      // without them matches nothing, and a gate that cannot read the header must say so rather
+      // than assume there is room, which is exactly how the first version of this passed while
+      // doing nothing at all.
+      const header = r.headers()['ratelimit'] ?? '';
+      // Two limiters can each append a policy, so read every one and take the tightest: the
+      // least quota left, and the longest wait until a window turns.
+      const all = (field: string) =>
+        [...header.matchAll(new RegExp(`;\\s*${field}=(\\d+)`, 'g'))].map((m) => Number(m[1]));
+      const quotas = all('r');
+      const resets = all('t');
+      const left = quotas.length ? Math.min(...quotas) : NaN;
+      const turns = resets.length ? Math.max(...resets) : NaN;
+      if (Number.isNaN(left)) {
+        console.warn(`[rate-limit] no quota in the RateLimit header: ${JSON.stringify(header)}`);
+        return;
+      }
+      if (left >= 40) return;
+      const wait = (Number.isNaN(turns) ? 60 : turns) + 1;
+      console.warn(`[rate-limit] ${left} left on this session; waiting ${wait}s`);
+      await new Promise((done) => setTimeout(done, wait * 1000));
+    };
+    await roomToRead();
+    await openScreen(page, 'Live floor');
+    await expect(page.getByRole('heading', { name: 'Live floor' })).toBeVisible();
+    await expect(page.getByText('Machines down')).toBeVisible();
+    await expect(page.getByText('Nothing reported in 30 min')).toBeVisible();
+    await expect(page.getByRole('cell', { name: /^Down ·/ })).toBeVisible();
+    await expect(page.getByText(/^Read at \d{1,2}:\d{2}/)).toBeVisible();
+    // Refreshing takes the module off the page for a moment. What the reader chose has to
+    // survive it: a planner who presses Refresh and is silently moved to another plant is
+    // reading figures that belong to somebody else's floor.
+    await page.getByRole('button', { name: '↻ Refresh' }).click();
+    // Refreshing takes the whole module off the page and puts it back, so for a moment there is
+    // no picker and no table. Asserting straight after the click reads the screen that is on its
+    // way out, and photographing it keeps a picture of a half-loaded page as the evidence that
+    // the screen works. Wait for the fetches to finish, then look.
+    await page.waitForLoadState('networkidle').catch(() => undefined);
+    await expect(page.getByLabel('Plant')).toHaveValue(plantId);
+    await expect(page.getByRole('cell', { name: /^Down ·/ })).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-5-live-floor.png', fullPage: true });
+
+    // ---------- The planner signs the shift off ----------
+    await roomToRead();
+    await openScreen(page, 'Shift report');
+    await expect(page.getByRole('heading', { name: 'Shift report' })).toBeVisible();
+    await expect(page.getByText('Operations planned')).toBeVisible();
+    // A quantity summed over a route is not a count of things made, and 118 on a screen with no
+    // other word for it is read as 118 mattresses.
+    await expect(page.getByText('Good, all steps')).toBeVisible();
+    await expect(page.getByText(/counted three times/)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ready for upload' })).toBeVisible();
+    await expect(page.getByText('Nobody has confirmed this shift yet.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'To carry into the next shift' })).toBeVisible();
+    await expect(page.getByText(/^1 operation on 1 lot, 38 still to make\./)).toBeVisible();
+    // Nothing on this screen says the figures do not add up, because they do.
+    await expect(page.getByText(/do not add up/)).toHaveCount(0);
+    await page.screenshot({ path: '.local/ui-av13-5-shift-report.png', fullPage: true });
+
+    await page.getByLabel('Note (optional)').fill('Two lots carried to B shift');
+    await page.getByRole('button', { name: 'Confirm this shift' }).click();
+    await expect(page.getByText(/Shift confirmed at \d+ entries/)).toBeVisible();
+    await expect(page.getByText(/Nothing has been reported since/)).toBeVisible();
+    await expect(page.getByText('CONFIRMED', { exact: true })).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-5-confirmed.png', fullPage: true });
+
+    const signed = await ok(reportPath);
+    expect(signed.confirmationState).toEqual({ state: 'confirmed', since: 0 });
+    expect(signed.confirmation.note).toBe('Two lots carried to B shift');
+    expect(signed.confirmation.confirmed_by_name).toBe('Main Admin');
+    expect(signed.history.length).toBe(1);
+    expect(Number(signed.history[0].operations)).toBe(signed.totals.planned);
+    // Confirming again with nothing reported in between is the same confirmation.
+    await rejected(`${reportPath}/confirm`, 'POST', { note: '' }, 400, /already confirmed/i);
+
+    // ---------- And then the floor reports again ----------
+    // The signature does not quietly follow the shift. It becomes a statement about a shift that
+    // no longer exists, and the screen says so instead of printing a figure nobody signed.
+    const remainder = `${p}-WO1~R1`;
+    expect((await scan(packId, Number(packJob.machine), remainder)).ok).toBe(true);
+    await asOp(`plants/${plantId}/machine-board/start`, 'POST', {
+      resource: packId,
+      machine: Number(packJob.machine),
+      lot: remainder,
+    });
+    await asOp(`plants/${plantId}/machine-board/end`, 'POST', {
+      resource: packId,
+      machine: Number(packJob.machine),
+      good: '10',
+      reject: '0',
+    });
+
+    const stale = await ok(reportPath);
+    expect(stale.confirmationState).toEqual({ state: 'stale', since: 1 });
+    expect(stale.reconciles, JSON.stringify(stale.totals)).toBe(true);
+    expect(addsUp(stale)).toBe(true);
+    expect(stale.rows.find((r: any) => r.lotId === remainder).state).toBe('partly_done');
+    // What was signed is still exactly what was signed: nothing was rewritten behind the planner.
+    expect(Number(stale.history[0].entries)).toBe(Number(signed.confirmation.entries));
+    expect(Number(stale.history[0].completed)).toBe(Number(signed.history[0].completed));
+
+    // The planner left this screen open while the floor reported. Nothing moves under their
+    // eyes: the next reading is the one that says the signature is on a shift that has moved
+    // on, and they come back to the screen to take it.
+    await roomToRead();
+    await openScreen(page, 'Live floor');
+    await openScreen(page, 'Shift report');
+    await expect(page.getByText('1 ENTRY SINCE')).toBeVisible();
+    await expect(page.getByText(/1 entry has been reported since/)).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-5-stale.png', fullPage: true });
+
+    // Reading them again and signing again is allowed, and writes a second row rather than
+    // changing the first.
+    const signedAgain = await ok(`${reportPath}/confirm`, 'POST', {
+      note: 'Read again at 10 packed',
+    });
+    expect(signedAgain.message).toMatch(/Ready for upload/);
+    const after135 = await ok(reportPath);
+    expect(after135.history.length).toBe(2);
+    expect(after135.confirmationState.state).toBe('confirmed');
+    expect(Number(after135.history[1].entries)).toBeLessThan(Number(after135.history[0].entries));
   } finally {
     for (const context of made.contexts) await context?.close();
     for (const identityId of made.identities)
@@ -931,7 +1588,10 @@ test('AV-13.1 to AV-13.3 the approved shift, its paper, and what a machine repor
       );
     const items = `SELECT id FROM items WHERE code LIKE '${p}%'`,
       sites = `SELECT id FROM sites WHERE code LIKE '${p}%'`;
-    sql(`DELETE FROM shift_jobs WHERE approval_id IN (SELECT id FROM shift_approvals WHERE site_id IN (${sites}));
+    sql(`DELETE FROM slip_reprints WHERE site_id IN (${sites});
+      DELETE FROM shift_confirmations WHERE site_id IN (${sites});
+      DELETE FROM replan_requests WHERE site_id IN (${sites});
+      DELETE FROM shift_jobs WHERE approval_id IN (SELECT id FROM shift_approvals WHERE site_id IN (${sites}));
       DELETE FROM shift_approvals WHERE site_id IN (${sites});
       DELETE FROM schedule_publications WHERE site_id IN (${sites});
       DELETE FROM plant_planning WHERE site_id IN (${sites});
@@ -944,6 +1604,7 @@ test('AV-13.1 to AV-13.3 the approved shift, its paper, and what a machine repor
       DELETE FROM boms WHERE item_id IN (${items});
       DELETE FROM routing_operations WHERE routing_id IN (SELECT id FROM routings WHERE site_id IN (${sites}));
       DELETE FROM routings WHERE site_id IN (${sites});
+      DELETE FROM downtime_events WHERE site_id IN (${sites});
       DELETE FROM resources WHERE site_id IN (${sites});
       DELETE FROM calendar_shifts WHERE calendar_id IN (SELECT id FROM calendars WHERE site_id IN (${sites}));
       DELETE FROM calendars WHERE site_id IN (${sites});`);

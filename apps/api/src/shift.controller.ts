@@ -5,6 +5,7 @@ import {
   shiftBoard,
 } from '../../../packages/schema/shift-db.mjs';
 import { slipSheet } from '../../../packages/schema/slip-db.mjs';
+import { recordReprints, reprintPreview } from '../../../packages/schema/reprint-db.mjs';
 import { Controller, Get, Post, Req, Param } from '@nestjs/common';
 import type { Request } from 'express';
 import { access, scoped, fail } from './core.js';
@@ -90,6 +91,44 @@ export class ShiftController {
       if (found.approval.site_id !== plant.id)
         return fail(404, 'RECORD_NOT_FOUND', 'This approval was not found in this plant.');
       return found;
+    });
+  }
+
+  // AV-13.4 (step 3): which paper the last re-plan made wrong. The plan on a screen can be
+  // replaced; the paper already walking around the plant cannot, and nothing in the plan says
+  // what is in somebody's hand. Reading this writes nothing.
+  @Get('plants/:plantId/slip-reprints') async paper(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    const actor = await access(req, 'shopfloor.confirm|shopfloor.supervise|shopfloor.read');
+    return scoped(actor.tenant_id, async (db) => {
+      const plant = await requirePlant(db, actor, id(plantId));
+      return await reprintPreview(db, plant.id);
+    });
+  }
+
+  // Confirming. Recording the reissue and drawing the paper are one act: the record is what says
+  // the floor was given the corrected slip, and the slips come from the revision itself.
+  @Post('plants/:plantId/slip-reprints') async reprint(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    id(plantId);
+    const raw = body(req, ['lots']);
+    const lots = Array.isArray(raw.lots) ? raw.lots.map((l: unknown) => String(l ?? '')) : [];
+    if (lots.length > 200) fail(400, 'VALIDATION_ERROR', 'Reissue at most 200 slips at a time.');
+    return mutate(req, 'shopfloor.confirm|shopfloor.supervise', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      const result: any = await recordReprints(db, actor, plant.id, lots);
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'lots', message })));
+      await audit(db, actor, 'shopfloor.slips.reissued', 'shift_approval', plant.id, null, {
+        revision: result.sheet?.approval?.revision ?? null,
+        lots: result.recorded.map((r: any) => r.lotId),
+        collected: result.collected,
+      });
+      return result;
     });
   }
 

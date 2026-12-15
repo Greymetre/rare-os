@@ -34,12 +34,22 @@ type Row = {
   upstreamReady: boolean;
 };
 type Running = { id: string; lot_id: string; sequence: number; started_at: string };
+type Stop = {
+  id: string;
+  event_no: number;
+  reason: string;
+  started_at: string;
+  expected_return_at: string;
+  confirmed_at: string | null;
+  machine: number | null;
+};
 type Board = {
   approval: { id: string; revision: number; shift_name: string; shift_date: string } | null;
   lane: Machine | null;
   jobs: Row[];
   next: Row | null;
   running: Running | null;
+  stop: Stop | null;
   problems: string[];
 };
 
@@ -48,6 +58,15 @@ type Board = {
 // here -- five and a half hours at Barjora.
 const clock = (value: string) =>
   value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+// How long a machine has been standing still, said the way a supervisor would say it. The engine
+// keeps the exact minutes (two decimals) because the planner needs them; "0.01 min" on a screen
+// is just noise, and a stop that started seconds ago is "just now".
+const sinceStopped = (minutes: number) => {
+  const m = Math.round(Number(minutes) || 0);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+};
 const STATUS: Record<Row['status'], string> = {
   waiting: 'Waiting',
   running: 'Running',
@@ -71,6 +90,9 @@ export function MyMachine({
   const [board, setBoard] = useState<Board | null>(null);
   const [sequenceReasons, setSequenceReasons] = useState<Reason[]>([]);
   const [rejectReasons, setRejectReasons] = useState<Reason[]>([]);
+  const [downReasons, setDownReasons] = useState<Reason[]>([]);
+  const [downReason, setDownReason] = useState('');
+  const [downMinutes, setDownMinutes] = useState('30');
   const [lot, setLot] = useState('');
   // The scan answer. `needsReason` is the gate: the lot is real and on this lane, but it is not
   // the one the scheduler put next, so it may be started only with a reason recorded.
@@ -93,12 +115,14 @@ export function MyMachine({
       call(`plants/${plantId}/machines`),
       call(`plants/${plantId}/shopfloor-reasons?kind=sequence`),
       call(`plants/${plantId}/shopfloor-reasons?kind=reject`),
+      call(`plants/${plantId}/shopfloor-reasons?kind=down`),
     ])
-      .then(([list, seq, rej]) => {
+      .then(([list, seq, rej, down]) => {
         if (!live) return;
         setMachines(list.items ?? []);
         setSequenceReasons(seq.items ?? []);
         setRejectReasons(rej.items ?? []);
+        setDownReasons(down.items ?? []);
         if (list.items?.length) setResource((r) => r || String(list.items[0].id));
       })
       .catch((e) => live && setError(e.message));
@@ -122,6 +146,7 @@ export function MyMachine({
   }, [plantId, resource, machine, refreshKey, tick]);
 
   const lane = machines.find((m) => m.id === resource) ?? null;
+  const stopped = board?.stop ?? null;
   const running = board?.running ?? null;
   const runningRow = running
     ? (board?.jobs.find(
@@ -182,6 +207,36 @@ export function MyMachine({
       setGood('');
       setReject('');
       setRejectReason('');
+      setTick((n) => n + 1);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const reportStop = async () => {
+    setError('');
+    setNote('');
+    try {
+      const d = await call(`plants/${plantId}/machine-board/stop`, 'POST', {
+        resource,
+        machine,
+        reason: downReason,
+        minutes: Number(downMinutes),
+      });
+      setNote(d.message ?? 'Reported.');
+      setDownReason('');
+      setTick((n) => n + 1);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const recordReturn = async () => {
+    setError('');
+    setNote('');
+    try {
+      const d = await call(`plants/${plantId}/machine-board/return`, 'POST', { resource, machine });
+      setNote(d.message ?? 'The machine is back.');
       setTick((n) => n + 1);
     } catch (e: any) {
       setError(e.message);
@@ -250,7 +305,25 @@ export function MyMachine({
         </p>
       ))}
 
-      {running && runningRow ? (
+      {stopped ? (
+        <div className="floor-card">
+          <div className="panel-heading">
+            <h3>This machine is down · DT-{stopped.event_no}</h3>
+            <span className="badge">SINCE {clock(stopped.started_at)}</span>
+          </div>
+          <p className="hint">
+            {stopped.reason}. Expected back by {clock(stopped.expected_return_at)}
+            {stopped.confirmed_at ? ', confirmed by your supervisor' : ', not yet confirmed'}. No
+            lot can be started here until the return is recorded — the expected time passing does
+            not open the machine.
+          </p>
+          <p>
+            <button type="button" disabled={busy} onClick={() => void recordReturn()}>
+              The machine is back
+            </button>
+          </p>
+        </div>
+      ) : running && runningRow ? (
         <div className="floor-card">
           <div className="panel-heading">
             <h3>
@@ -370,6 +443,45 @@ export function MyMachine({
           ) : null}
         </div>
       )}
+
+      {!stopped ? (
+        <div className="floor-card">
+          <div className="panel-heading">
+            <h3>The machine has stopped</h3>
+          </div>
+          <p className="hint">
+            Report it as it happens. Every lot on this machine is blocked from the moment you
+            report, and your supervisor is asked to confirm it.
+          </p>
+          <div className="filters">
+            <label>
+              What stopped it
+              <select value={downReason} onChange={(e) => setDownReason(e.target.value)}>
+                <option value="">Choose a reason</option>
+                {downReasons.map((r) => (
+                  <option key={r.id} value={r.code}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Expected back in (minutes)
+              <input
+                type="text"
+                inputMode="numeric"
+                value={downMinutes}
+                onChange={(e) => setDownMinutes(e.target.value)}
+              />
+            </label>
+          </div>
+          <p>
+            <button type="button" disabled={busy || !downReason} onClick={() => void reportStop()}>
+              Report this machine down
+            </button>
+          </p>
+        </div>
+      ) : null}
 
       <div className="panel-heading">
         <h3>This shift on this machine</h3>
@@ -536,6 +648,128 @@ export function RemakesAndExceptions({
             <tr>
               <td colSpan={4} className="hint">
                 Every lot was started in the planned order.
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+// AV-13.4 the supervisor's list of machines standing still. Confirming is not fixing anything:
+// it is this supervisor saying the stop is real, which is what asks the planner to look at the
+// schedule. A stop past its expected return is flagged so somebody goes and asks — it is never
+// cleared by the clock.
+export function MachineStops({
+  csrf,
+  plantId,
+  permissions,
+  refreshKey,
+}: {
+  csrf: string;
+  plantId: string;
+  permissions: string[];
+  refreshKey: number;
+}) {
+  const call = useApi(csrf);
+  const may = permissions.includes('shopfloor.supervise');
+  const [items, setItems] = useState<any[]>([]);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    setBusy(true);
+    setError('');
+    call(`plants/${plantId}/machine-stops`)
+      .then((d) => live && setItems(d.items ?? []))
+      .catch((e) => live && setError(e.message))
+      .finally(() => live && setBusy(false));
+    return () => {
+      live = false;
+    };
+  }, [plantId, refreshKey, tick]);
+
+  const confirm = async (id: string) => {
+    setError('');
+    setNote('');
+    try {
+      const d = await call(`plants/${plantId}/machine-stops/${id}/confirm`, 'POST', {});
+      setNote(d.message ?? 'Confirmed.');
+      setTick((n) => n + 1);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <h2>Machine stops</h2>
+        <span className="badge">{items.length}</span>
+      </div>
+      <p className="hint">
+        Every machine standing still right now, longest first. A stop stays open until the floor
+        records the machine back — an expected time that has passed is a question to ask, not a
+        machine that is running.
+      </p>
+      {error ? (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {note ? <p role="status">{note}</p> : null}
+      <table>
+        <caption className="sr-only">Machines reported down and not yet back</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stop</th>
+            <th scope="col">Machine</th>
+            <th scope="col">Reason</th>
+            <th scope="col">Down for</th>
+            <th scope="col">Expected back</th>
+            <th scope="col">Reported by</th>
+            <th scope="col">Confirmed</th>
+            <th scope="col"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((row) => (
+            <tr key={row.id}>
+              <td>DT-{row.eventNo}</td>
+              <td>
+                {row.resource}
+                {row.machine === null ? ' · whole group' : ` · ${row.machine}`}
+              </td>
+              <td>{row.reason}</td>
+              <td>
+                {sinceStopped(row.downMinutes)}
+                {row.overdue ? ' · past its expected return' : ''}
+              </td>
+              <td>{clock(row.expectedReturnAt)}</td>
+              <td>{row.reportedBy}</td>
+              <td>{row.confirmedAt ? `${clock(row.confirmedAt)} · ${row.confirmedBy}` : 'No'}</td>
+              <td>
+                {may && !row.confirmedAt ? (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => void confirm(row.id)}
+                  >
+                    Confirm
+                  </button>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+          {!items.length && !busy ? (
+            <tr>
+              <td colSpan={8} className="hint">
+                Every machine on this floor is running.
               </td>
             </tr>
           ) : null}

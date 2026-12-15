@@ -51,6 +51,8 @@ import { MastersController } from './masters.controller.js';
 import { PlantModelController } from './plant-model.controller.js';
 import { ShiftController } from './shift.controller.js';
 import { ReportController } from './report.controller.js';
+import { ReplanController } from './replan.controller.js';
+import { FloorController } from './floor.controller.js';
 import { ShopfloorController } from './shopfloor.controller.js';
 import { DemandStockController } from './demand-stock.controller.js';
 import { PlanningController } from './planning.controller.js';
@@ -424,6 +426,8 @@ class AppController {
     ShopfloorController,
     ShiftController,
     ReportController,
+    ReplanController,
+    FloorController,
     DeliveryController,
     PlanningToolsController,
     RawImportsController,

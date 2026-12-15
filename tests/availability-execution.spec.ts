@@ -468,6 +468,7 @@ test('AV-9 execution: make order release, the two events, downtime and at-risk p
     const items = `SELECT id FROM items WHERE code LIKE '${p}%'`,
       sites = `SELECT id FROM sites WHERE code LIKE '${p}%'`;
     sql(`DELETE FROM cycle_time_adoptions WHERE site_id IN (${sites});
+      DELETE FROM replan_requests WHERE site_id IN (${sites});
       DELETE FROM downtime_events WHERE site_id IN (${sites});
       DELETE FROM order_plans WHERE site_id IN (${sites});
       DELETE FROM planning_decisions WHERE site_id IN (${sites});

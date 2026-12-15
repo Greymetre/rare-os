@@ -57,21 +57,43 @@ test('UI audit: a photograph of every screen', async ({ page }) => {
   // That is the right behaviour, photographed as evidence, not a fault. Anything else is a fault.
   const faults: string[] = [];
   const refusals: string[] = [];
+  let waits = 0;
   const take = async (name: string) => {
     shot += 1;
-    // Settle: the screens fetch on mount, and a photograph of a spinner tells nobody anything.
-    await page.waitForLoadState('networkidle').catch(() => undefined);
-    await page.waitForTimeout(300);
-    await page.screenshot({
-      path: `.local/ui-${String(shot).padStart(3, '0')}-${slug(name)}.png`,
-      fullPage: true,
-    });
-    // The only thing a picture can be wrong about: an error where the screen should be.
-    const broken = page.locator('.error[role="alert"]');
-    if (await broken.count()) {
+    // This walk photographs every screen in the app through one sign-in, far faster than a person
+    // could click, so it spends an ordinary session's whole quota (180 a minute) and the limiter
+    // answers 429 — correctly. A screen refused its data is not a screen that broke, and a
+    // picture of the limiter is not a picture of the screen. So the audit waits the window out
+    // and takes the photograph it came for. Two waits are allowed; a third means something other
+    // than pacing is wrong, and then the message is recorded as the fault it is.
+    for (let attempt = 0; ; attempt++) {
+      // Settle: the screens fetch on mount, and a photograph of a spinner tells nobody anything.
+      await page.waitForLoadState('networkidle').catch(() => undefined);
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: `.local/ui-${String(shot).padStart(3, '0')}-${slug(name)}.png`,
+        fullPage: true,
+      });
+      // The only thing a picture can be wrong about: an error where the screen should be.
+      const broken = page.locator('.error[role="alert"]');
+      if (!(await broken.count())) return;
       const said = (await broken.first().innerText()).replace(/\s+/g, ' ').trim();
+      const waitFor = /Too many requests\. Wait (\d+) seconds/.exec(said);
+      if (waitFor && attempt < 2) {
+        waits += 1;
+        console.warn(`[rate-limit] ${name} was refused its data; waiting ${waitFor[1]}s`);
+        await page.waitForTimeout((Number(waitFor[1]) + 1) * 1000);
+        // Not `page.reload()`: which screen is open is React state, not a URL, so reloading
+        // would quietly photograph the landing page under this screen's name. The banner
+        // carries its own Retry; where it does not, the shell's Refresh asks again.
+        const retry = broken.first().getByRole('button');
+        if (await retry.count()) await retry.first().click();
+        else await page.getByRole('button', { name: '↻ Refresh' }).first().click();
+        continue;
+      }
       const line = `${name}: ${said.slice(0, 160)}`;
       (/is not linked to a field rep/.test(said) ? refusals : faults).push(line);
+      return;
     }
   };
 
@@ -144,6 +166,9 @@ test('UI audit: a photograph of every screen', async ({ page }) => {
   // A floor, not a target: it catches a walk that silently stopped finding screens.
   expect(shot, 'the walk should reach the whole app, not a corner of it').toBeGreaterThan(80);
   expect(faults, 'no screen should render an error instead of itself').toEqual([]);
+  // Said out loud rather than hidden: the walk is fast enough to spend a session's quota, and
+  // how often it had to wait is how close this audit is to outgrowing one sign-in.
+  console.log(`[ui-audit] ${shot} screens photographed, ${waits} wait(s) for the rate limiter`);
   // The admin is not a rep, so the rep-personal screens refuse — but only those. If this grows,
   // a screen that should serve an administrator has started refusing one.
   expect(refusals.length, 'only the rep-personal screens may refuse an administrator').toBe(7);

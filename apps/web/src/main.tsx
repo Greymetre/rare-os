@@ -169,6 +169,9 @@ function App() {
     [filter, setFilter] = useState('');
   // A module keeps its own screens in the sidebar, under the module, as the handover does.
   const [availabilityTab, setAvailabilityTab] = useState('Readiness');
+  // Refreshing takes the module off the page for a moment (see the content region below), so
+  // anything the reader chose has to be held out here or it is lost every time they press it.
+  const [availabilityPlant, setAvailabilityPlant] = useState<string | null>(null);
   const [availabilityNav, setAvailabilityNav] = useState<[string, string, string[]][]>([]);
   const [reachTab, setReachTab] = useState('Overview');
   const [reachNav, setReachNav] = useState<[string, string, string[]][]>([]);
@@ -706,6 +709,8 @@ function App() {
                   tab={availabilityTab}
                   onTab={setAvailabilityTab}
                   onNav={setAvailabilityNav}
+                  plant={availabilityPlant}
+                  onPlant={setAvailabilityPlant}
                 />
               )}
               {page === 'Reach' && (

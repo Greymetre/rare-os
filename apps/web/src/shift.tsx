@@ -12,6 +12,17 @@ import { useEffect, useState } from 'react';
 import { useApi } from './api-client';
 import { SlipPreview, type SlipSheet } from './slips';
 
+type Paper = {
+  previous: number | null;
+  outstanding: number;
+  items: {
+    lotId: string;
+    kind: 'new' | 'quantity' | 'route' | 'withdrawn';
+    sentence: string;
+    done: boolean;
+  }[];
+};
+
 type Shift = { sequence: number; name: string; start_time: string; end_time: string };
 type Summary = {
   jobs: number;
@@ -78,6 +89,8 @@ export function ShiftSchedule({
   const [items, setItems] = useState<Approval[]>([]);
   const [open, setOpen] = useState<{ approval: Approval; jobs: Job[] } | null>(null);
   const [sheet, setSheet] = useState<SlipSheet | null>(null);
+  const [paper, setPaper] = useState<Paper | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -91,9 +104,12 @@ export function ShiftSchedule({
     Promise.all([
       call(`plants/${plantId}/shift-board?${query}`),
       call(`plants/${plantId}/shift-approvals`),
+      call(`plants/${plantId}/slip-reprints`).catch(() => null),
     ])
-      .then(([board, list]) => {
+      .then(([board, list, reissue]) => {
         if (!live) return;
+        setPaper(reissue);
+        setChosen((reissue?.items ?? []).filter((i: any) => !i.done).map((i: any) => i.lotId));
         setShifts(board.shifts ?? []);
         setRun(board.run ?? null);
         setPreview(board.preview ?? null);
@@ -127,6 +143,23 @@ export function ShiftSchedule({
       setOpen({ approval: d.approval, jobs: d.jobs ?? [] });
     } catch (e: any) {
       setError(e.message);
+    }
+  };
+
+  // AV-13.4 (step 3): recording the reissue and drawing the corrected paper are one act.
+  const reissue = async () => {
+    setError('');
+    setNote('');
+    setBusy(true);
+    try {
+      const d = await call(`plants/${plantId}/slip-reprints`, 'POST', { lots: chosen });
+      setNote(d.message ?? 'Recorded.');
+      if (d.sheet?.slips?.length) setSheet(d.sheet);
+      setTick((n) => n + 1);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -227,6 +260,67 @@ export function ShiftSchedule({
       <div className="panel-heading">
         <h2>Approved revisions</h2>
       </div>
+      {paper?.items?.length ? (
+        <div className="floor-card">
+          <div className="panel-heading">
+            <h3>Paper the last re-plan made wrong</h3>
+            <span className="badge">{paper.outstanding} TO DO</span>
+          </div>
+          <p className="hint">
+            Revision {paper.previous} is still in somebody's hand. A slip carries a lot, a quantity
+            and a route — never a machine — so only these three things change paper: a segment that
+            has never been printed, a lot whose quantity the re-plan changed, and a lot this
+            revision no longer has, whose slip has to be collected.
+          </p>
+          <table>
+            <caption className="sr-only">Slips to reissue at this revision</caption>
+            <thead>
+              <tr>
+                <th scope="col"></th>
+                <th scope="col">Lot</th>
+                <th scope="col">What to do with the paper</th>
+                <th scope="col">Reissued</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paper.items.map((item) => (
+                <tr key={item.lotId}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Reissue ${item.lotId}`}
+                      checked={chosen.includes(item.lotId)}
+                      disabled={!mayPrint}
+                      onChange={(e) =>
+                        setChosen((was) =>
+                          e.target.checked
+                            ? [...new Set([...was, item.lotId])]
+                            : was.filter((l) => l !== item.lotId),
+                        )
+                      }
+                    />
+                  </td>
+                  <td>{item.lotId}</td>
+                  <td>{item.sentence}</td>
+                  <td>{item.done ? 'Yes' : 'Not yet'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {mayPrint ? (
+            <p>
+              <button
+                type="button"
+                disabled={busy || !chosen.length}
+                onClick={() => void reissue()}
+              >
+                Reissue {chosen.length} slip(s)
+              </button>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       <table>
         <caption className="sr-only">Approved shift revisions, newest first</caption>
         <thead>

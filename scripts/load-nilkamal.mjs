@@ -33,6 +33,14 @@ const b = JSON.parse(fs.readFileSync(file, 'utf8'));
 
 // Tables that belong to a company but not to its identity and access set-up.
 const PLANNING_TABLES = [
+  // Before downtime_events: a re-plan request names the stop that raised it. And everything a
+  // shift carries goes before the approval itself, or the site at the end of this list cannot
+  // go either: a confirmation, a reissued slip and a job all name the revision they belong to.
+  'replan_requests',
+  'shift_confirmations',
+  'slip_reprints',
+  'shift_jobs',
+  'shift_approvals',
   'demand_events',
   'demand_schemes',
   'sales_targets',
@@ -140,7 +148,8 @@ try {
   // Planning decisions and inserted orders start again from #1.
   await q(
     `DELETE FROM number_series WHERE tenant_id=$1 AND series IN ('planning_decision','inserted_order',
-       'expedite_bundle','expedite_action','make_order','work_release','downtime')`,
+       'expedite_bundle','expedite_action','make_order','work_release','downtime','replan',
+       'slip_reprint','shift_confirmation')`,
     [WORKSPACE],
   );
   // Every company carries the starting shop floor reason list (migration 049 seeds it on the

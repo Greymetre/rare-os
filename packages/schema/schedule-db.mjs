@@ -308,7 +308,12 @@ export async function loadDowntime(db, siteId = null) {
   const out = new Map();
   for (const r of (
     await db.query(
-      `SELECT site_id,resource_id,machine,to_char(event_date,'YYYY-MM-DD') AS day,minutes
+      // AV-13.4: a stop that carries a clock has no stored minutes -- they are what the clock
+      // says. Derived here, in the one place the scheduler reads them, so there is no second
+      // record of the same fact and the engine keeps the input shape it always had. A row
+      // recorded the AV-9 way still carries its typed minutes and is read unchanged.
+      `SELECT site_id,resource_id,machine,to_char(event_date,'YYYY-MM-DD') AS day,
+              greatest(coalesce(minutes, extract(epoch FROM (expected_return_at - started_at)) / 60), 0) AS minutes
        FROM downtime_events WHERE state='open' AND ($1::uuid IS NULL OR site_id=$1)`,
       [siteId],
     )

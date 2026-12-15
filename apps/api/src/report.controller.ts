@@ -1,5 +1,14 @@
 import {
+  confirmStop,
+  openStopRows,
+  recordReturn,
+  reportStop,
+} from '../../../packages/schema/stop-db.mjs';
+import { openStops } from '../../../packages/engines/stop.mjs';
+import { raiseReplan } from '../../../packages/schema/replan-db.mjs';
+import {
   checkScan,
+  currentApproval,
   endRun,
   machineBoard,
   machinesOf,
@@ -23,9 +32,13 @@ function machineNumber(value: unknown) {
 
 // A lot ID is printed on paper and typed back in by hand when a camera will not read. It is
 // never a path or a URL, so the characters the slip can carry are the characters we accept.
+//
+// `~` is one of them since AV-13.4: a re-plan names the remainder of a split lot `WO1~R1`, and
+// that name goes on a slip and onto a machine's list. A scanner that cannot read what the slip
+// prints leaves the second half of every split lot unreportable.
 function lotCode(value: unknown) {
   const s = String(value ?? '').trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9_./-]{0,59}$/.test(s))
+  if (!/^[A-Za-z0-9][A-Za-z0-9_./~-]{0,59}$/.test(s))
     fail(400, 'VALIDATION_ERROR', 'That lot code could not be read. Type it as it is printed.');
   return s;
 }
@@ -178,6 +191,124 @@ export class ReportController {
         machine: where.machine,
       });
       return result;
+    });
+  }
+
+  // AV-13.4 the machine has stopped. Reporting it blocks every Start on that lane at once --
+  // before the supervisor has confirmed anything and before the planner has seen it, because the
+  // machine is already standing still.
+  @Post('plants/:plantId/machine-board/stop') async stop(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    id(plantId);
+    const raw = body(req, ['resource', 'machine', 'reason', 'minutes']);
+    const resourceId = id(raw.resource);
+    // A stop against the whole machine group is a real answer -- the compressor, the power --
+    // and it is written as no machine at all rather than as every machine in turn.
+    const machine = raw.machine === null || raw.machine === '' ? null : machineNumber(raw.machine);
+    const reason = reasonCode(raw.reason);
+    const minutes = Number(raw.minutes);
+    return mutate(req, 'shopfloor.report', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      const reasons = await reasonsOf(db, 'down');
+      const result: any = await reportStop(
+        db,
+        actor,
+        plant.id,
+        { resourceId, machine, reasonCode: reason, minutes },
+        reasons,
+      );
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'reason', message })));
+      await audit(db, actor, 'shopfloor.stop.reported', 'downtime_event', result.id, null, {
+        event_no: result.eventNo,
+        machine,
+        reason,
+        expected_minutes: minutes,
+      });
+      return result;
+    });
+  }
+
+  // The return. This is the only thing that lets the lane run again: the expected time passing
+  // does not, however long ago it was.
+  @Post('plants/:plantId/machine-board/return') async back(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    id(plantId);
+    const raw = body(req, ['resource', 'machine']);
+    const resourceId = id(raw.resource);
+    const machine = machineNumber(raw.machine);
+    return mutate(req, 'shopfloor.report', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      const result: any = await recordReturn(db, actor, plant.id, { resourceId, machine });
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'machine', message })));
+      await audit(db, actor, 'shopfloor.stop.returned', 'downtime_event', result.id, null, {
+        event_no: result.eventNo,
+        down_minutes: result.downMinutes,
+      });
+      return result;
+    });
+  }
+
+  // What the supervisor is looking at: every lane standing still, longest first.
+  @Get('plants/:plantId/machine-stops') async stops(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    const actor = await access(req, 'shopfloor.supervise|shopfloor.read');
+    return scoped(actor.tenant_id, async (db) => {
+      const plant = await requirePlant(db, actor, id(plantId));
+      return { items: openStops(await openStopRows(db, plant.id)) };
+    });
+  }
+
+  // Confirming is not fixing the machine: it is the supervisor saying this stop is real and the
+  // schedule should be looked at. The re-plan proposal that follows is AV-13.4's second step.
+  @Post('plants/:plantId/machine-stops/:stopId/confirm') async confirm(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+    @Param('stopId') stopId: string,
+  ) {
+    id(plantId);
+    id(stopId);
+    body(req, []);
+    return mutate(req, 'shopfloor.supervise', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      const result: any = await confirmStop(db, actor, plant.id, stopId);
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'stop', message })));
+      await audit(db, actor, 'shopfloor.stop.confirmed', 'downtime_event', result.id, null, {
+        event_no: result.eventNo,
+      });
+      // AV-13.4 step 2: confirming is what asks the planner to look at the schedule, and this is
+      // the whole of that asking. The plant is not re-planned here and nothing is decided -- a
+      // request appears in the planner's inbox, and it stays a question until a person answers
+      // it. A plant with no approved shift has no plan to re-draw, so there is nothing to ask.
+      const approval: any = await currentApproval(db, plant.id);
+      const asked: any = approval
+        ? await raiseReplan(db, actor, plant.id, {
+            downtimeEventId: result.id,
+            approval,
+          })
+        : { problems: ['No shift has been approved for this plant yet.'] };
+      if (!asked.problems)
+        await audit(db, actor, 'shopfloor.replan.raised', 'replan_request', asked.id, null, {
+          request_no: asked.requestNo,
+          event_no: result.eventNo,
+          baseline_revision: approval.revision,
+          baseline_events: asked.baselineEvents,
+        });
+      return {
+        ...result,
+        replanRequestNo: asked.problems ? null : asked.requestNo,
+        message: asked.problems
+          ? result.message
+          : `${result.message} Re-plan request ${asked.requestNo} is with the planner.`,
+      };
     });
   }
 

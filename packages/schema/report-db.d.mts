@@ -13,6 +13,7 @@ export function machineBoard(
   jobs: LaneRow[];
   next: LaneRow | null;
   running: any | null;
+  stop: any | null;
   problems: string[];
 }>;
 export function reportLog(

@@ -1934,10 +1934,15 @@ test('AV-13.2 a lot slip is derived paper, and its code carries only the lot ID'
   // time, so it can never drift from the plan the floor is working to. (Reprint *records* are
   // AV-13.4, where the fact being tracked is a split lot, not a printer.)
   assert.doesNotMatch(db, /INSERT|UPDATE|DELETE/, 'printing records nothing in AV-13.2');
-  const migrations = readdirSync(join(root, 'db/migrations'));
-  assert.ok(
-    !migrations.some((file) => /slip/i.test(file)),
-    'a slip is derived; AV-13.2 adds no table',
+  const migrations = readdirSync(join(root, 'db/migrations')).filter((f) => /slip/i.test(f));
+  // AV-13.4 step 3 added the one table a slip may have: a record that a lot's paper was
+  // **reissued** after a re-plan. It holds no slip -- no SKU, no route, no copy of the paper --
+  // because the slip itself is still derived from the revision every time it is drawn.
+  assert.deepEqual(migrations, ['052_slip_reprints.sql'], 'a slip is derived; nothing stores one');
+  assert.doesNotMatch(
+    ddl('db/migrations/052_slip_reprints.sql'),
+    /\b(sku|description|item_code|item_name|order_no|route text)\b/i,
+    'a reprint record is about paper, not a copy of it',
   );
 
   // Reading the board is not drawing paper. A plant head holds `shopfloor.read` and must not be
@@ -2103,4 +2108,221 @@ test('AV-13.3 a report is the record, and nothing on the floor keeps a second co
   const machines = /@Get\('plants\/:plantId\/machines'\)[\s\S]*?\n  \}/.exec(api);
   assert.ok(machines, 'the machine list needs a route of its own');
   assert.doesNotMatch(machines[0], /masters\.read/, 'an operator must not need masters.read');
+});
+
+test('AV-13.4 a stopped machine stays stopped until somebody says it is back', () => {
+  const rules = code('packages/engines/stop.mjs');
+  const db = code('packages/schema/stop-db.mjs');
+  const report = code('packages/engines/report.mjs');
+  const api = code('apps/api/src/report.controller.ts');
+  const sql = ddl('db/migrations/050_machine_stops.sql');
+  const scheduleDb = code('packages/schema/schedule-db.mjs');
+
+  assert.doesNotMatch(rules, /db\.query|await |fetch\(/, 'the stop engine must be pure');
+
+  // The rule the milestone rests on. `laneStop` decides whether a lane may run, and it must not
+  // so much as read the expected return: a guess that clears a machine is a guess that stops
+  // anybody reporting the next breakdown.
+  const lane = /export function laneStop[\s\S]*?\n}\n/.exec(rules);
+  assert.ok(lane, 'laneStop must exist');
+  assert.doesNotMatch(lane[0], /expected_return/, 'only a recorded return reopens a lane');
+  assert.match(lane[0], /!s\.returned_at/);
+
+  // And Start asks it first, before anything about the lot.
+  const start = /export function startProblems[\s\S]*?\n}\n/.exec(report);
+  assert.ok(start, 'startProblems must exist');
+  assert.ok(
+    start[0].indexOf('if (stop)') < start[0].indexOf('if (!job)'),
+    'a stopped machine is answered before the lot is looked at',
+  );
+
+  // Minutes are the clock, not a number anybody typed or stored. The column may now be empty,
+  // nothing new stores a duration, and the one query the scheduler reads derives it.
+  assert.match(sql, /ALTER COLUMN minutes DROP NOT NULL/);
+  assert.doesNotMatch(sql, /ADD COLUMN [a-z_]*minutes/, 'a stop stores no duration of its own');
+  assert.match(
+    scheduleDb,
+    /coalesce\(minutes, extract\(epoch FROM \(expected_return_at - started_at\)\)/,
+  );
+
+  // One open stop per lane, settled by the database, with the whole machine group as a lane of
+  // its own so "the compressor is down" and "machine 3 is down" cannot collide.
+  assert.match(
+    sql,
+    /CREATE UNIQUE INDEX downtime_events_one_open_per_lane_idx[\s\S]*?coalesce\(machine, 0\)[\s\S]*?WHERE started_at IS NOT NULL AND returned_at IS NULL/,
+  );
+  assert.match(db, /e\?\.code === '23505'/);
+
+  // Reporting a stop is the operator's; confirming it is somebody else's, and it is what asks
+  // the planner to act. No new permission code for either.
+  assert.match(api, /machine-board\/stop/);
+  assert.match(api, /machine-board\/return/);
+  assert.match(api, /'shopfloor\.supervise'/);
+  assert.doesNotMatch(
+    code('packages/schema/permissions.mjs'),
+    /shopfloor\.(stop|breakdown|downtime)/,
+    'AV-13.4 needed no permission code of its own',
+  );
+
+  // A reason comes from the master, never free text -- a stop nobody can count by cause is a
+  // stop nobody fixes. The old column stays and carries the chosen reason's name.
+  assert.match(sql, /ADD COLUMN reason_id uuid/);
+  assert.match(sql, /REFERENCES shopfloor_reasons\(tenant_id, id\)/);
+});
+
+test('AV-13.4 a re-plan is a question and an answer, never a stored plan', () => {
+  const sql = ddl('db/migrations/051_replan_requests.sql');
+  const engine = code('packages/engines/replan.mjs');
+  const db = code('packages/schema/replan-db.mjs');
+  const api = code('apps/api/src/replan.controller.ts');
+  const reportDb = code('packages/schema/report-db.mjs');
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the replay must be pure');
+  // The ordinary scheduler is not touched by any of this. AV-6 to AV-9 answer a different
+  // question -- what should this plant make, and in what order -- and re-running them mid-shift
+  // would re-sequence work an operator has already started.
+  assert.doesNotMatch(engine, /scheduler\.mjs/, 'the replay is not the scheduler');
+  assert.doesNotMatch(code('packages/engines/scheduler.mjs'), /replan/i);
+
+  // The proposal is replayed on every read and stored nowhere: no column holds a plan.
+  assert.doesNotMatch(sql, /json|proposal|plan_row|segment/i, 'the request stores the question');
+  assert.match(db, /proposalFor/);
+  assert.match(api, /proposalFor\(db, plant\.id, id\(requestId\)\)/);
+
+  // Written once, answered once. UPDATE reaches the five columns an answer consists of; the
+  // baseline it was raised against can never be rewritten, which is the whole value of it.
+  assert.match(sql, /GRANT SELECT, INSERT ON replan_requests TO rare_app;/);
+  assert.match(
+    sql,
+    /GRANT UPDATE \(state, decided_by, decided_at, accepted_approval_id, dismiss_reason\)/,
+  );
+  assert.doesNotMatch(sql, /DELETE[^;]*ON replan_requests/);
+  assert.match(
+    sql,
+    /CREATE UNIQUE INDEX replan_requests_one_open_per_event_idx[\s\S]*?WHERE state = 'open'/,
+  );
+
+  // The staleness check is the safety of Accept: the planner agrees to a plan they were shown,
+  // and that plan was drawn against one revision and one entry count.
+  assert.match(db, /Number\(revision\) !== proposal\.against\.revision/);
+  assert.match(db, /Number\(events\) !== proposal\.against\.events/);
+  assert.match(api, /'shopfloor\.confirm'/);
+
+  // Reports belong to the shift, not to the revision that happened to be current when they were
+  // made -- or an accepted re-plan would ask the floor to make what it has already made.
+  assert.match(reportDb, /export async function shiftRevisionIds/);
+  assert.match(reportDb, /WHERE s\.approval_id = ANY\(\$1::uuid\[\]\)/);
+
+  // Two lots on one machine at one time is the one mistake an operator cannot work around, so
+  // the engine refuses it and the write refuses it again.
+  assert.match(engine, /export function laneOverlaps/);
+  assert.match(db, /laneOverlaps\(proposal\.rows\)\.length/);
+
+  // A segment's name is printed on a slip and typed back in at a machine. The scanner has to
+  // accept every character the slip can carry, or the second half of a split lot is work the
+  // floor can see and never report.
+  assert.match(engine, /\$\{job\.parent_lot\}~R\$\{highest \+ 1\}/);
+  assert.match(
+    code('apps/api/src/report.controller.ts'),
+    /\^\[A-Za-z0-9\]\[A-Za-z0-9_\.\/~-\]\{0,59\}\$/,
+    'a re-planned segment must be scannable and typeable',
+  );
+
+  // And AV-13.4 needed no permission code of its own, either.
+  assert.doesNotMatch(
+    code('packages/schema/permissions.mjs'),
+    /shopfloor\.(replan|propose|accept)/,
+    'the planner who approves a shift is the planner who accepts a re-plan',
+  );
+});
+
+test('AV-13.4 a reprint records the paper, not the printer', () => {
+  const sql = ddl('db/migrations/052_slip_reprints.sql');
+  const engine = code('packages/engines/reprint.mjs');
+  const db = code('packages/schema/reprint-db.mjs');
+  const api = code('apps/api/src/shift.controller.ts');
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the comparison must be pure');
+
+  // AV-13.2's rule is untouched: printing a slip still records nothing, and a slip is still
+  // derived from the revision every time it is drawn.
+  assert.doesNotMatch(code('packages/schema/slip-db.mjs'), /INSERT INTO/);
+  assert.doesNotMatch(code('packages/engines/slip.mjs'), /reprint/i);
+  assert.match(db, /slipSheet\(db, preview\.approval\.id\)/, 'the paper comes from the revision');
+
+  // What is recorded is a reissue, once per lot per revision, and it cannot be rewritten.
+  assert.match(sql, /UNIQUE \(tenant_id, approval_id, lot_id\)/);
+  assert.match(sql, /GRANT SELECT, INSERT ON slip_reprints TO rare_app;/);
+  assert.doesNotMatch(sql, /GRANT UPDATE[^;]*slip_reprints/);
+  assert.doesNotMatch(sql, /DELETE[^;]*ON slip_reprints/);
+
+  // A slip carries a lot, a quantity and a route -- never a machine or a time. So moving work
+  // between the machines of one resource changes no paper, and the four kinds are the only ones
+  // the database will accept.
+  assert.match(sql, /kind IN \('new', 'quantity', 'route', 'withdrawn'\)/);
+  assert.doesNotMatch(engine, /machine/i, 'a machine number was never on the paper');
+
+  // Reading is the floor's; reissuing is the planner's or the supervisor's -- the same right
+  // that prints a slip in the first place, and no new code for it.
+  assert.match(api, /'shopfloor\.confirm\|shopfloor\.supervise\|shopfloor\.read'/);
+  assert.match(api, /mutate\(req, 'shopfloor\.confirm\|shopfloor\.supervise'/);
+  assert.doesNotMatch(code('packages/schema/permissions.mjs'), /shopfloor\.(reprint|paper)/);
+});
+
+test('AV-13.5 a confirmation records that somebody read the figures, not the figures themselves', () => {
+  const sql = ddl('db/migrations/053_shift_confirmations.sql');
+  const engine = code('packages/engines/shiftreport.mjs');
+  const db = code('packages/schema/shiftreport-db.mjs');
+  const api = code('apps/api/src/floor.controller.ts');
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the two readings must be pure');
+
+  // Both screens are derived on every read. Nothing caches a count of what the floor made, or
+  // the next time somebody reports a quantity there would be two answers to one question.
+  assert.doesNotMatch(db, /UPDATE shift_confirmations|INSERT INTO shift_jobs/);
+  assert.doesNotMatch(sql, /CREATE TABLE live_floor|CREATE TABLE shift_report/i);
+  assert.match(db, /shiftReport\(\{ jobs: shift\.jobs, totals: shift\.totals \}\)/);
+
+  // Signed or not signed: a signature that can be edited afterwards is not one. Re-confirming
+  // writes another row, so what somebody signed at 14:05 stays readable afterwards.
+  assert.match(sql, /GRANT SELECT, INSERT ON shift_confirmations TO rare_app;/);
+  assert.doesNotMatch(sql, /GRANT UPDATE[^;]*shift_confirmations/);
+  assert.doesNotMatch(sql, /DELETE[^;]*ON shift_confirmations/);
+
+  // The entry count is the whole staleness mechanism: an entry reported afterwards makes the
+  // signature a statement about a shift that no longer exists, and the screen says so.
+  assert.match(sql, /UNIQUE \(tenant_id, site_id, shift_date, shift_sequence, entries\)/);
+  assert.match(engine, /export function confirmationState/);
+  assert.match(engine, /Number\(entries\) - Number\(confirmation\.entries \?\? 0\)/);
+
+  // Every operation of the revision is in exactly one of three states, and the three add back
+  // to the plan. The database refuses a row whose parts do not, because a report nobody can add
+  // up is believed anyway.
+  assert.match(sql, /CHECK \(operations = completed \+ partly_done \+ not_started\)/);
+  assert.match(engine, /export function reconciles/);
+  assert.match(db, /reconciles\(report\.totals\)/);
+
+  // A confirmation belongs to the shift, not to the revision: a re-plan mid-shift would
+  // otherwise erase the fact that the figures were agreed.
+  assert.match(sql, /shift_date date NOT NULL/);
+  assert.match(sql, /shift_sequence smallint NOT NULL/);
+  assert.match(db, /latestConfirmation\(db, siteId, approval\)[\s\S]*?shift_date = \$2::date/);
+
+  // A reading that could not be taken is not a reading saying "no". If the screen kept saying
+  // "nobody has confirmed this shift yet" when the answer is simply unknown, a shift would be
+  // signed twice, or signed by somebody who believed they were the first.
+  const web = code('apps/web/src/floor.tsx');
+  assert.match(web, /const unread = Boolean\(error\) && Boolean\(data\)/);
+  assert.match(web, /unread \? 'unknown' :/);
+  assert.match(web, /state === 'unknown' \|\|/, 'nothing is signed from a reading nobody took');
+
+  // Reading the floor is the supervisor's and the planner's; signing the shift off is the
+  // planner's alone -- a supervisor closes runs, they do not say the figures may go upstream.
+  assert.match(api, /'shopfloor\.supervise\|shopfloor\.confirm\|shopfloor\.read'/);
+  assert.match(api, /mutate\(req, 'shopfloor\.confirm'/);
+  assert.doesNotMatch(
+    code('packages/schema/permissions.mjs'),
+    /shopfloor\.(sign|close|upload)/,
+    'AV-13.5 needed no permission code of its own',
+  );
 });

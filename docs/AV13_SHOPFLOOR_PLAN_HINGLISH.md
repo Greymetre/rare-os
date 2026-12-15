@@ -88,8 +88,8 @@ Chhote tukde, har tukda apne aap testable. Ek baar mein ek — jaisa hum Reach m
 | **AV-13.1** · **ban gaya 10 Dec, regression PASSED (local, unpushed)** | Shift approval snapshot                  | `shift_approvals` (revision, approved_by/at, evaluation clock) + `shift_jobs` (lot_id, parent, operation, resource+machine, sequence, planned start/finish, qty, material_released). **Evaluation clock ke liye alag counter nahi banaya**: demo stale-check reporting events ginta hai, aur reporting AV-13.3 mein aati hai — abhi counter daalne se us milestone ka shape pin ho jaata. `revision` + `approved_at` kaafi hain. Section ka column bhi nahi: job apni section resource se padhti hai | Approve ke baad draft badalne par list na hile; done entries dikhti rahein; material-gated lot list mein na aaye                                                                                         |
 | **AV-13.2** · **ban gaya 10 Dec (local, unpushed)**                    | Lot slips + QR                           | A4 grid, 4 A6 slips, dashed cut, SKU/description/size, lot qty, target, route, revision, print time, QR = sirf lot ID                                                                                                                                                                                                                                                                                                                                                                                | A4 bounds par print; ek independent QR decoder slip ka lot ID padh le                                                                                                                                    |
 | **AV-13.3** · **ban gaya 10 Dec (local, unpushed)**                    | Scan gate + start/end                    | `operation_reports`, `report_sessions`; scan match, out-of-sequence reason, wrong lane/section/unreleased/completed block, upstream whole batch gate, ek lane ek active run, incremental good/reject, reject → remake request (auto release **nahi**)                                                                                                                                                                                                                                                | Engine unit tests + API permission tests; partial report batch open chhode                                                                                                                               |
-| **AV-13.4**                                                            | Breakdown → proposal → Accept            | `downtime_events` ka naya shape; supervisor confirm → `replan_requests` (baseline revision + event count); constrained replay; segment `~R1`; `slip_reprints` preview→confirm                                                                                                                                                                                                                                                                                                                        | Accept stale proposal par fail ho; dono parts complete hone tak parent aage na badhe; koi lane overlap na ho                                                                                             |
-| **AV-13.5**                                                            | Live floor + shift report + confirmation | Live floor counts (Down sabse upar, 30-min Not reported), on-plan whole lots; shift report reconcile; `shift_confirmations` planner-only "ready for SAP upload"; carry → open next shift                                                                                                                                                                                                                                                                                                             | Planned = completed + partly done + not started; baad ki entry review invalid kar de                                                                                                                     |
+| **AV-13.4** · **ban gaya 14 Dec (local, unpushed)**                    | Breakdown → proposal → Accept            | `downtime_events` ka naya shape; supervisor confirm → `replan_requests` (baseline revision + event count); constrained replay; segment `~R1`; `slip_reprints` preview→confirm                                                                                                                                                                                                                                                                                                                        | Accept stale proposal par fail ho; dono parts complete hone tak parent aage na badhe; koi lane overlap na ho                                                                                             |
+| **AV-13.5** · **ban gaya 14 Dec (local, unpushed)**                    | Live floor + shift report + confirmation | Live floor counts (Down sabse upar, 30-min Not reported), on-plan whole lots; shift report reconcile; `shift_confirmations` planner-only "ready for SAP upload"; carry → open next shift                                                                                                                                                                                                                                                                                                             | Planned = completed + partly done + not started; baad ki entry review invalid kar de                                                                                                                     |
 | **AV-13.6**                                                            | Tablet layout + offline tolerance        | 1280×800 view, touch ≥44 px, camera + manual + simulated scan fallback, network girne par saaf message                                                                                                                                                                                                                                                                                                                                                                                               | Browser suite mein tablet journey; koi JS error na ho                                                                                                                                                    |
 
 ### AV-13.3 ne jo do cheezein jaan-boojh kar **nahi** banayi
@@ -107,6 +107,97 @@ Execution model (AV-6…AV-9 ka order-level `production_order_operations`) ko ch
 Shift report ka reconcile — planned = completed + partly done + not started — AV-13.5 ka hai, aur
 wahi tay karega ki order-level aur shift-level reporting ek doosre se kaise milte hain. Isliye
 `report-log` abhi sirf do list deta hai (remake, out-of-sequence), entries nahi.
+
+### AV-13.4 teen step mein, aur step 1 kya tay kar chuka hai
+
+AV-13.4 ek milestone mein teen alag cheezein hain, isliye teen step mein ban raha hai:
+
+1. **Machine stop ka naya shape** (ban chuka, local) — neeche.
+2. **Proposal → Accept** (ban chuka, local) — `replan_requests` (baseline revision + event
+   count), constrained replay, segment `~R1`. Stale proposal par Accept fail hota hai.
+3. **`slip_reprints`** (ban chuka, local) — preview → confirm.
+
+Step 1 ne jo tay kiya:
+
+- **Row apni jagah, ghadi nayi.** `downtime_events` hi stop rakhti hai; usme `started_at`,
+  `expected_return_at`, `returned_at`, `confirmed_by`/`confirmed_at` aur `reason_id` jude.
+  `minutes` ab nullable hai. Jo row AV-9 ke tareeke se likhi gayi (typed minutes, koi ghadi nahi)
+  wo aaj bhi valid hai — isliye AV-6 se AV-9 tak kuch hilta nahi.
+- **Minutes store nahi hote.** Khule stop ke liye ummeed tak, band stop ke liye wapsi tak — aur
+  ye ek hi query derive karti hai, wahi jo scheduler pehle se padhta tha. `(minutes IS NOT NULL
+OR (started_at IS NOT NULL AND expected_return_at IS NOT NULL))` CHECK kehta hai ki koi stop
+  apni lambai ke baare mein chup nahi reh sakta.
+- **Ummeed ka waqt nikalna wapsi nahi hai.** Lane sirf recorded return par khulti hai. Overdue
+  flag supervisor ke liye sawaal hai, lane ka darwaza nahi.
+- **Report aur confirm do alag log.** Operator report karta hai, supervisor confirm; jisne report
+  ki wo confirm nahi kar sakta. Confirm karne se machine theek nahi hoti — wo planner se schedule
+  dekhne ki guzarish hai, aur step 2 ka proposal usi guzarish par bana hai.
+- **Ek lane par ek khula stop**, database ke partial unique index se; poore resource ka stop
+  `machine` null hai aur index mein apni lane (0).
+
+Step 2 ne jo tay kiya:
+
+- **Sawaal store hota hai, jawab nahi.** `replan_requests` mein baseline revision aur us waqt ka
+  entry count hai; proposal har baar replay hoti hai. Accept ko wahi dono numbers wapas chahiye,
+  warna refuse — screen par rakha plan ab badle hue plant ka plan hai.
+- **Replay scheduler nahi hai.** Frozen rows par chalti hai, purana path chhua nahi. Jo lane chal
+  rahi hai uska kaam nahi hilta, kaam sirf aage jaata hai (peeche nahi), aur ek minute se chhota
+  khisakna change nahi ginaa jaata.
+- **Aadha bana lot segment banta hai** (`~R1`): jo ban chuka wo apni machine par apni window ke
+  saath, baaki doosri machine par — aur dono mila kar wahi quantity jo plan ne maangi thi. AV-13.3
+  ka `upstreamReady` pehle se **har** lane ko dekhta hai, isliye "dono parts complete hone tak
+  parent aage na badhe" apne aap nibhta hai. `~` scanner ke accepted characters mein hai — AV-13.5
+  ki spec ne yahi pakda: slip par jo chhapta hai agar scanner usko padh na sake, to split lot ka
+  doosra hissa floor ko dikhta to hai par kabhi report nahi ho sakta.
+- **Reports shift ke hain, revision ke nahi.** `report-db.mjs` ab ek shift ki sab revisions se
+  entries padhta hai; warna accept hote hi bana hua kaam dobara maanga jaata.
+
+Step 3 ne jo tay kiya:
+
+- **Kaagaz ka record, printer ka nahi.** `slip_reprints` sirf ye rakhti hai ki kis lot ka slip kis
+  revision par dobara diya gaya aur kyun (`new` / `quantity` / `route` / `withdrawn`). Slip khud
+  waise hi derive hoti rehti hai — AV-13.2 ka rule chhua nahi.
+- **Lane badalna paper nahi badalta.** Slip par machine kabhi thi hi nahi; isliye sirf naya
+  segment, badli hui quantity, aur wo lot jo ab hai hi nahi (uska kaagaz uthana hai) — teen hi
+  cheezein list mein aati hain.
+- **Ek lot, ek revision, ek row.** Dobara wahi paper dena wahi paper hai.
+
+Ek jaan-boojh ki hui kami: lane-wise lambai ek hi `event_date` par ginni jaati hai, to teen din ka
+stop us ek din ki capacity poori kha jaata hai (`downtimeIntervals` din par clamp karta hai) aur
+agle dinon par nahi phailta. Multi-day stop ka plan step 2 ke replay ke saath dekha jayega, jahan
+baseline aur segment waise bhi naye sire se bante hain.
+
+### AV-13.5 ne jo tay kiya
+
+- **Do padhai, ek shift.** Live floor chalte hue padha jaata hai (kahan jaana hai), shift report
+  khatam hone par (kya upar bheja jaa sakta hai). Dono ek hi query se bante hain, warna ek hi
+  sawaal ke do jawab ho jaate.
+- **Screen zaroorat se sort hoti hai, machine number se nahi.** Down, phir chup (30 min),
+  phir chalti hui, phir khaali. Jo lane down report ho chuki hai usko chup nahi kaha jaata.
+  Chuppi aakhri entry se napi jaati hai, aur jisne shift shuru hone ke baad kuch kaha hi nahi
+  uski shift start se — 06:05 par wo abhi problem nahi hai.
+- **Teen states exhaustive hain.** Planned = completed + partly done + not started. Engine ise
+  rule ki tarah rakhta hai, screen na jude to figures ke bajaye yahi kehti hai, aur
+  `shift_confirmations` ka CHECK database mein wahi arithmetic dohrata hai.
+- **Confirmation signature hai, report nahi.** Figures derive hote rehte hain; row sirf ye kehti
+  hai ki kisi ne padha aur haan kaha, aur us waqt shift ke kitne entries the. Baad ki entry
+  signature ko stale karti hai — badalti nahi. GRANT sirf SELECT aur INSERT.
+- **Confirmation shift ki hai, revision ki nahi.** Beech shift ka re-plan (AV-13.4) us sehmati ko
+  nahi mitata; `approval_id` sirf record hai ki pen chalte waqt kaunsi revision chal rahi thi.
+- **Carry-over kuch likhta nahi.** Jo poora nahi hua uski baaki quantity ek derived list hai;
+  agli shift kholna matlab uska schedule approve karna hai (AV-13.1), aur ye list sirf ye kehti
+  hai ki us schedule mein kya hona chahiye.
+- **Sign karna supervise nahi hai.** Floor padhna supervise/confirm/read teeno ka; sign sirf
+  `shopfloor.confirm` ka. Naya permission code ek bhi nahi bana.
+- **"Good 118" ka matlab 118 gaddey nahi** (section 5 ka rule). Ye har operation ka jod hai, to
+  teen machine se guzarne wala lot teen baar gina jaata hai. Tile ka naam "Good, all steps" hai
+  aur neeche ek line yahi kehti hai — warna client isko plant ka output padh lega. Pieces lots
+  wali table mein hain.
+- **Chhoti baatein jo screen par pakdi gayin:** "0 min" ki jagah "just now"; chup lane ka waqt do
+  columns mein do baar nahi; "1 operation(s) on 1 lot(s)" ki jagah poora vaaky. Aur ek purana
+  bug: ↻ Refresh module ko ek pal ke liye page se hata deta hai (`main.tsx` ka content region),
+  isliye chuna hua plant ab shell mein rakha hai — warna planner refresh karke chupchaap doosre
+  plant ke figures padh raha hota.
 
 ## 5. Parity ka tareeka (Nilkamal rule)
 

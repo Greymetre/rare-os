@@ -13,13 +13,15 @@ import {
   startProblems,
   tallies,
 } from '../engines/report.mjs';
+import { laneStop } from '../engines/stop.mjs';
+import { openStopRows } from './stop-db.mjs';
 import { randomUUID } from 'node:crypto';
 
 // The revision the floor is working to: the newest approved one for this plant.
 export async function currentApproval(db, siteId) {
   return (
     await db.query(
-      `SELECT a.id, a.revision, a.shift_name, a.starts_at, a.ends_at,
+      `SELECT a.id, a.revision, a.shift_name, a.shift_sequence, a.starts_at, a.ends_at,
               to_char(a.shift_date,'YYYY-MM-DD') AS shift_date
          FROM shift_approvals a WHERE a.site_id=$1 ORDER BY a.revision DESC LIMIT 1`,
       [siteId],
@@ -38,10 +40,29 @@ async function jobsOf(db, approvalId) {
   ).rows;
 }
 
-// Every entry of the revision, with the operation it belongs to. The quantities are summed by
+// Every revision of the same shift at this plant.
+//
+// AV-13.4: reports belong to the **shift**, not to the revision that happened to be current when
+// they were made. Accepting a re-plan writes a new revision, and the work already reported has to
+// keep counting against it -- otherwise the first thing an operator would see after a re-plan is
+// a lot they finished an hour ago, offered again.
+export async function shiftRevisionIds(db, approvalId) {
+  return (
+    await db.query(
+      `SELECT a.id FROM shift_approvals a
+         JOIN shift_approvals b
+           ON b.site_id = a.site_id AND b.shift_date = a.shift_date
+          AND b.shift_sequence = a.shift_sequence
+        WHERE b.id = $1 ORDER BY a.revision`,
+      [approvalId],
+    )
+  ).rows.map((r) => r.id);
+}
+
+// Every entry of the shift, with the operation it belongs to. The quantities are summed by
 // the engine, not here: a SUM in SQL and a SUM in the engine would be the same rule in two
 // places, and only one of them is unit-tested.
-async function entriesOf(db, approvalId) {
+async function entriesOf(db, approvalIds) {
   return (
     await db.query(
       `SELECT r.id, r.good_quantity, r.reject_quantity, r.reported_at,
@@ -53,14 +74,14 @@ async function entriesOf(db, approvalId) {
            ON j.approval_id=s.approval_id AND j.lot_id=s.lot_id AND j.sequence=s.sequence
          LEFT JOIN shopfloor_reasons n ON n.id=r.reject_reason_id
          LEFT JOIN app_users u ON u.id=r.reported_by
-        WHERE s.approval_id=$1
+        WHERE s.approval_id = ANY($1::uuid[])
         ORDER BY r.reported_at`,
-      [approvalId],
+      [approvalIds],
     )
   ).rows;
 }
 
-async function sessionsOf(db, approvalId, { open = false } = {}) {
+async function sessionsOf(db, approvalIds, { open = false } = {}) {
   return (
     await db.query(
       `SELECT s.id, s.lot_id, s.sequence, s.resource_id, s.machine, s.started_at, s.ended_at,
@@ -68,9 +89,9 @@ async function sessionsOf(db, approvalId, { open = false } = {}) {
          FROM report_sessions s
          LEFT JOIN shopfloor_reasons n ON n.id=s.sequence_reason_id
          LEFT JOIN app_users u ON u.id=s.started_by
-        WHERE s.approval_id=$1 ${open ? 'AND s.ended_at IS NULL' : ''}
+        WHERE s.approval_id = ANY($1::uuid[]) ${open ? 'AND s.ended_at IS NULL' : ''}
         ORDER BY s.started_at`,
-      [approvalId],
+      [approvalIds],
     )
   ).rows;
 }
@@ -124,6 +145,7 @@ export async function machineBoard(db, siteId, { resourceId, machine }) {
       jobs: [],
       next: null,
       running: null,
+      stop: null,
       problems: [
         !lane
           ? 'That machine is not in this plant.'
@@ -132,10 +154,12 @@ export async function machineBoard(db, siteId, { resourceId, machine }) {
             : 'No shift has been approved for this plant yet. Ask the planner to approve one.',
       ],
     };
-  const [jobs, entries, open] = await Promise.all([
+  const shift = await shiftRevisionIds(db, approval.id);
+  const [jobs, entries, open, stops] = await Promise.all([
     jobsOf(db, approval.id),
-    entriesOf(db, approval.id),
-    sessionsOf(db, approval.id, { open: true }),
+    entriesOf(db, shift),
+    sessionsOf(db, shift, { open: true }),
+    openStopRows(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
@@ -148,6 +172,7 @@ export async function machineBoard(db, siteId, { resourceId, machine }) {
     jobs: laneBoard(jobs, mine, totals, onLane),
     next: nextOnLane(jobs, mine, totals, onLane),
     running: onLane[0] ?? null,
+    stop: laneStop(stops, { resourceId, machine }),
     problems: [],
   };
 }
@@ -157,10 +182,8 @@ export async function machineBoard(db, siteId, { resourceId, machine }) {
 export async function reportLog(db, siteId) {
   const approval = await currentApproval(db, siteId);
   if (!approval) return { approval: null, remakes: [], exceptions: [] };
-  const [entries, sessions] = await Promise.all([
-    entriesOf(db, approval.id),
-    sessionsOf(db, approval.id),
-  ]);
+  const shift = await shiftRevisionIds(db, approval.id);
+  const [entries, sessions] = await Promise.all([entriesOf(db, shift), sessionsOf(db, shift)]);
   // The entries themselves are deliberately not returned. The shift report -- planned against
   // completed, partly done and not started -- is AV-13.5's, and it will decide what that reading
   // is. What AV-13.3 owes a supervisor is the two things reporting creates: rejections waiting to
@@ -177,11 +200,13 @@ export async function reportLog(db, siteId) {
 export async function checkScan(db, siteId, { resourceId, machine, lotId, reasonCode }) {
   const approval = await currentApproval(db, siteId);
   if (!approval) return { ok: false, message: 'No shift has been approved for this plant yet.' };
-  const [jobs, entries, open, reasons] = await Promise.all([
+  const shift = await shiftRevisionIds(db, approval.id);
+  const [jobs, entries, open, reasons, stops] = await Promise.all([
     jobsOf(db, approval.id),
-    entriesOf(db, approval.id),
-    sessionsOf(db, approval.id, { open: true }),
+    entriesOf(db, shift),
+    sessionsOf(db, shift, { open: true }),
     reasonsOf(db, 'sequence'),
+    openStopRows(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
@@ -197,6 +222,7 @@ export async function checkScan(db, siteId, { resourceId, machine, lotId, reason
       scannedLotId: lotId,
       reasonCode,
       reasons,
+      stop: laneStop(stops, { resourceId, machine }),
     }),
     revision: approval.revision,
   };
@@ -207,17 +233,20 @@ export async function checkScan(db, siteId, { resourceId, machine, lotId, reason
 export async function startRun(db, actor, siteId, { resourceId, machine, lotId, reasonCode }) {
   const approval = await currentApproval(db, siteId);
   if (!approval) return { problems: ['No shift has been approved for this plant yet.'] };
-  const [jobs, entries, open, reasons] = await Promise.all([
+  const shift = await shiftRevisionIds(db, approval.id);
+  const [jobs, entries, open, reasons, stops] = await Promise.all([
     jobsOf(db, approval.id),
-    entriesOf(db, approval.id),
-    sessionsOf(db, approval.id, { open: true }),
+    entriesOf(db, shift),
+    sessionsOf(db, shift, { open: true }),
     reasonsOf(db, 'sequence'),
+    openStopRows(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
   const onLane = open.filter(
     (s) => s.resource_id === resourceId && Number(s.machine) === Number(machine),
   );
+  const stop = laneStop(stops, { resourceId, machine });
   const scan = scanResult({
     jobs,
     laneJobs: mine,
@@ -226,12 +255,13 @@ export async function startRun(db, actor, siteId, { resourceId, machine, lotId, 
     scannedLotId: lotId,
     reasonCode,
     reasons,
+    stop,
   });
   if (!scan.ok) return { problems: [scan.message], needsReason: scan.needsReason === true };
   const job = mine.find(
     (x) => operationKey(x.lot_id, x.sequence) === operationKey(scan.lotId, scan.sequence),
   );
-  const problems = startProblems({ jobs, laneJobs: mine, totals, openSessions: onLane, job });
+  const problems = startProblems({ jobs, laneJobs: mine, totals, openSessions: onLane, job, stop });
   if (problems.length) return { problems };
 
   const id = randomUUID();
@@ -276,10 +306,11 @@ export async function startRun(db, actor, siteId, { resourceId, machine, lotId, 
 export async function endRun(db, actor, siteId, { resourceId, machine, good, reject, reasonCode }) {
   const approval = await currentApproval(db, siteId);
   if (!approval) return { problems: ['No shift has been approved for this plant yet.'] };
+  const shift = await shiftRevisionIds(db, approval.id);
   const [jobs, entries, open, reasons] = await Promise.all([
     jobsOf(db, approval.id),
-    entriesOf(db, approval.id),
-    sessionsOf(db, approval.id, { open: true }),
+    entriesOf(db, shift),
+    sessionsOf(db, shift, { open: true }),
     reasonsOf(db, 'reject'),
   ]);
   const totals = tallies(entries);

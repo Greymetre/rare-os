@@ -1,4 +1,197 @@
-# Current handoff — 14 December 2026 (AV-13.1, AV-13.2 and AV-13.3, Claude Code)
+# Current handoff — 15 December 2026 (AV-13.5 — live floor, shift report, confirmation)
+
+**Not pushed. Local only, at the user's instruction.** The last pushed commit is still `e03a7cd`
+(AV-13.1–13.3, CI #52). AV-13.4 and AV-13.5 are both local and unpushed, and carry **four
+migrations, 050, 051, 052 and 053** — all four applied to the local database, none to LIVE.
+
+## Verified
+
+**Full regression PASSED on 15 December 2026** — 13/13 steps, **45/45 browser specs in 32.8
+minutes**, **500/500 unit tests**, **129 screens photographed** (127 before; Live floor and Shift
+report are the two new ones). Report: `.local/regression/mxoaxmgi-94543709`.
+
+It took two full runs to get there, and both failures were the rate limiter rather than anything
+in AV-13.5 — but neither was a flake, and neither was fixed by waiting.
+
+1. **The shift report showed "Nobody has confirmed this shift yet" beside "Shift confirmed at 4
+   entries."** The confirm succeeded; the refetch straight after it was answered 429, and the
+   screen kept showing what it had before. On that screen a shift gets signed twice, or signed by
+   somebody who believes they are the first. The panel now claims no state at all when its read
+   failed: badge **NOT READ**, a line saying everything below is from before, and Confirm
+   disabled. A baseline guard holds it.
+2. **`ui-audit` recorded the limiter's banner as a broken screen.** The walk photographs 129
+   screens through one sign-in — far faster than a person could click — so it spends a session's
+   whole 180-a-minute quota, and the limiter is right to refuse it. A picture of the limiter is
+   not a picture of the screen, so the audit now waits the window out and takes the photograph it
+   came for, twice at most, and says how many waits it needed (1 in this run). A third refusal is
+   still recorded as the fault it would be.
+
+The spec's own share: this one test now drives five milestones through a single sign-in. Its API
+calls already waited a 429 out (`withRateLimitRetry`); the browser's fetches could not. Each
+browser section now reads the server's own `RateLimit` header first and waits for the window to
+turn if the quota is nearly spent — what the server says, not a guess.
+
+## What AV-13.5 adds
+
+`053_shift_confirmations.sql` records the planner's signature on a shift — and only that. Every
+figure on both screens is derived from `operation_reports` on every read; the table stores that
+somebody **read** a report and said yes, plus one number: how many reporting entries the shift
+had at that moment.
+
+- **Two readings, one shift.** `live-floor` is read while the shift runs, `shift-report` at the
+  end. Both come from one query, or one question would have two answers.
+- **Sorted by need, not by machine number.** Down, then silent (nothing reported for 30
+  minutes), then running, then idle, then finished, then no work. A lane already reported down is
+  never also called silent. Silence is measured from the lane's last entry, or from the start of
+  the shift if it has said nothing at all — so a lane is not a problem five minutes in.
+- **The three states are exhaustive**: planned = completed + partly done + not started. The
+  engine holds the rule (`reconciles`), the screen refuses to print figures that do not add up,
+  and the table's `CHECK` repeats the arithmetic in the database.
+- **A confirmation goes stale, it is never rewritten.** A later entry makes the signature a
+  statement about a shift that no longer exists, and the screen says so ("1 entry has been
+  reported since"). `GRANT` is `SELECT, INSERT` only; confirming again writes another row.
+- **It belongs to the shift, not the revision** — a mid-shift re-plan does not erase the fact
+  that figures were agreed. `approval_id` only records which revision was current at the time.
+- **Carry-over writes nothing.** What the next shift inherits is derived; opening the next shift
+  is approving its schedule (AV-13.1), and this list only says what that schedule must contain.
+- **Reading is supervise/confirm/read; signing is `shopfloor.confirm` alone.** No new permission
+  code — a supervisor closes runs, they do not say the figures may go upstream.
+
+Files: `db/migrations/053_shift_confirmations.sql`, `packages/engines/shiftreport.mjs` (+`.d.mts`),
+`packages/schema/shiftreport-db.mjs` (+`.d.mts`), `apps/api/src/floor.controller.ts`,
+`apps/web/src/floor.tsx`, `tests/shiftreport.test.mjs` (13 tests), a baseline guard, and the
+AV-13.5 block of `tests/availability-shift.spec.ts`.
+
+## Three faults this milestone found in work that was already "done"
+
+1. **A split lot's remainder could not be scanned.** AV-13.4 names it `WO1~R1`, prints that on a
+   slip and puts it on a machine's list — but the scanner's `lotCode` guard rejected `~`, so the
+   second half of every split lot was work the floor could see and never report. Fixed in
+   `apps/api/src/report.controller.ts`, with a baseline guard on both the segment name and the
+   accepted character set.
+2. **Pressing ↻ Refresh silently changed the plant.** The whole content region of `main.tsx` sits
+   behind `!busy && !error && overview &&`, so refreshing unmounts the module, the chosen plant
+   is lost, and the picker falls to the first plant in the list. A planner refreshed the shift
+   report and started reading another plant's figures. The chosen plant now lives in the shell
+   beside `availabilityTab`, and the spec asserts it survives a refresh.
+3. **"Good 118" read as 118 mattresses.** It is the sum over every routing operation, so one lot
+   through three machines is counted three times — the plan doc warned about exactly this and the
+   screen had no word for it. The tiles now say "Good, all steps" / "Reject, all steps" with a
+   line underneath; the pieces are in the lots table.
+
+Smaller things the screenshots caught: "Down · 0 min" now reads "just now"; a silent lane no
+longer prints its time in two neighbouring columns; "1 operation(s) on 1 lot(s)" is a sentence.
+
+## What is verified, and what is not
+
+- `npm run verify:quick` clean. **500/500 unit tests.**
+- Scoped regression **PASSED** twice (13/13 steps).
+- **The full regression has NOT passed since AV-13.5 was added.** The one attempt was stopped
+  part-way with the shift spec already failed. Nothing here is finished until it passes.
+- Nothing is pushed. Nothing has been applied to LIVE.
+
+## Still to do
+
+1. **Nothing is pushed.** AV-13.4 and AV-13.5 are both green and waiting on the user's word.
+2. Then AV-13.6: tablet layout (1280×800, touch ≥44 px), camera + manual + simulated scan
+   fallback, a clear message when the network drops.
+3. LIVE's Barjora floor is still unusable on purpose: nobody holds `shopfloor.report` and nobody
+   is posted to a section. That stands until the user says otherwise.
+
+---
+
+# Current handoff — 14 December 2026 (AV-13.4 — breakdown → proposal → Accept, Claude Code)
+
+**Not pushed. Local only, at the user's instruction.** AV-13.4 is complete in three steps and
+carries **three migrations, 050, 051 and 052**. Everything below the first divider is already
+live.
+
+## What it does
+
+**Step 1 — a machine stops.** `050_machine_stops.sql` gives AV-9's `downtime_events` a clock
+rather than adding a table: `started_at`, `expected_return_at`, `returned_at`,
+`confirmed_by`/`confirmed_at` and a `reason_id` from the `shopfloor_reasons` master. `minutes`
+becomes nullable, because a stop with a clock stores no duration — the minutes the scheduler
+plans around are derived in the one query it already read (`schedule-db.mjs`), so AV-6 to AV-9
+do not move and the old typed-minutes row still works.
+
+- **An expected return is a guess; a recorded return is a fact.** A lane with an open stop
+  refuses Start however long ago the machine was expected back. `laneStop` never reads
+  `expected_return_at`, and a baseline test greps its body to keep it so.
+- **Reporting is not confirming.** The operator reports, somebody else confirms, and the person
+  who reported a stop cannot confirm it.
+- **One open stop per lane** is a partial unique index; a stop against the whole resource is one
+  row with `machine` null, and its own lane (0) in that index.
+
+**Step 2 — the planner is asked, not told.** Confirming a stop raises a `replan_requests` row:
+the question, never the answer. It stores the revision the floor was working to and how many
+entries the shift had reported. The **proposal is not stored** — it is replayed from the approved
+revision, the reports and the open stops every time it is read.
+
+- **Accept carries a staleness check.** The planner sends back the revision and the entry count
+  their proposal was drawn against; if either has moved, Accept is refused. Accepting writes the
+  next revision (AV-13.1: a revision is never edited); dismissing needs a reason.
+- **The replay is not the scheduler.** `packages/engines/replan.mjs` walks the frozen rows and
+  leaves AV-6…AV-9 untouched. A running lane keeps its work; work moves later and never earlier;
+  a drift under a minute is not a change; two lots on one machine at one time is refused by the
+  engine and again before the write.
+- **Half a made lot becomes a segment** `~R1`: what was made stays on the machine that made it
+  with its own window, the remainder goes to a machine that is running, and the two add back to
+  what the operation could actually make. AV-13.3's `upstreamReady` already waits for _every_
+  lane of an operation, so "both parts finish before the parent advances" needed no new rule.
+
+**Step 3 — the paper.** `052_slip_reprints.sql` records that a lot's slip was **reissued** at a
+revision, and why. AV-13.2's rule is untouched: a slip is still derived and printing still records
+nothing. Only three things change paper, because a slip carries a lot, a quantity and a route and
+has never carried a machine: a new segment, a changed quantity, and a lot this revision no longer
+has — whose slip has to be _collected_, not printed.
+
+Two new screens: **Re-plan requests** (planner) and the **Paper the last re-plan made wrong**
+panel on Shift schedule. No new permission code in any of the three steps.
+
+## Two real bugs this found, both worth knowing
+
+1. **A re-plan planned work that cannot exist.** The replay planned the downstream operation at
+   the plan's quantity (60) when the operation before it had passed 58 good. Rejects do not
+   travel; the new plan now carries what the operation can actually make, except where nothing
+   has reached it yet, which is the zero-of-zero case AV-13.3 already had to name.
+2. **Reports were read by revision, so a re-plan lost them.** `report-db.mjs` now reads entries
+   and sessions across every revision of the same shift. Without it, accepting a proposal would
+   have offered an operator a lot they finished an hour ago. It also fixes the same hole in plain
+   re-approval.
+
+Both were found by the regression, not by the unit tests.
+
+## After deploying
+
+Nothing by hand. All three migrations are additive, the `down` reasons were already seeded per
+company by AV-13.3's trigger, and no permission code was added. LIVE's floor is still unusable
+for the reason below — nobody at Barjora holds `shopfloor.report` and nobody is posted to a
+section — and that decision still stands.
+
+## Verification
+
+Full regression **PASSED** on 14 December 2026: 13/13 steps, 45/45 browser specs in 32.9 minutes,
+486/486 unit tests, 127 screens photographed. Not certified by local tests: live SMTP delivery,
+production rollback, offsite operations.
+
+The browser spec walks the whole milestone end to end: a stop reported and confirmed, Start
+refused, a return recorded, a proposal read, a stale Accept refused, a proposal accepted, a lot
+packed in part, that machine stopped, the split proposed and accepted, and the corrected paper
+reissued from the planner's screen.
+
+What the screens taught, which the API could not: the stops table printed `0.01 min` (the engine
+keeps two decimals for the planner; the screen now says `just now` / `12 min` / `2 h 05 min`), and
+the supervisor's Machine column wanted the machine's name rather than its code.
+
+## Still to do
+
+AV-13.5 (Live floor, shift report, confirmation) and AV-13.6 (tablet layout, offline tolerance).
+The plan is `docs/AV13_SHOPFLOOR_PLAN_HINGLISH.md` — **read its section 3 before section 4**.
+
+---
+
+# Previous handoff — 14 December 2026 (AV-13.1, AV-13.2 and AV-13.3) — LIVE as `e03a7cd`
 
 **This change is the shop floor's first three reporting milestones.** It carries **two
 migrations, 048 and 049**. Everything below the first divider is older and describes work that is

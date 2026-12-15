@@ -164,9 +164,14 @@ export function scanResult({
   scannedLotId = '',
   reasonCode = '',
   reasons = [],
+  stop = null,
 } = {}) {
   const wanted = String(scannedLotId ?? '').trim();
   if (!wanted) return { ok: false, message: 'Scan a lot slip, or type the lot ID printed on it.' };
+  // AV-13.4: a reported stop blocks the lane the moment it is reported, before anything is
+  // looked up about the lot. The operator is told about the machine, not about their slip.
+  if (stop)
+    return { ok: false, message: 'This machine is reported down. Record its return first.' };
   // `nothingToWork` is held open on purpose: it satisfies `isDone` arithmetically, and a lot
   // filtered out here would be answered with "already finished" when in truth nothing has
   // reached it yet. It is let through so the checks below can name the real state.
@@ -235,8 +240,15 @@ export function startProblems({
   totals = new Map(),
   openSessions = [],
   job = null,
+  stop = null,
 } = {}) {
   const problems = [];
+  // AV-13.4: first, because a stopped machine cannot run anything whatever the lot says. The
+  // expected return passing does not lift this -- only a recorded return does.
+  if (stop) {
+    problems.push('This machine is reported down. Record its return first.');
+    return problems;
+  }
   if (!job) {
     problems.push('That lot is not released to this machine and section.');
     return problems;

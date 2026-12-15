@@ -338,16 +338,16 @@ export const permissionScreens = {
   'shopfloor.sections': ['Production', 'Shop floor → Sections, Section postings'],
   'shopfloor.read': [
     'Production',
-    'Shop floor → Shift schedule (read), Machines, Remakes & exceptions, Live floor, Shift report',
+    'Shop floor → Shift schedule (read), Machines, Machine stops, Re-plan requests, Remakes & exceptions, Live floor, Shift report',
   ],
   'shopfloor.report': ['Production', 'Shop floor → My machine (scan, start, end, stop)'],
   'shopfloor.supervise': [
     'Production',
-    'Shop floor → Remakes & exceptions, Live floor, Shift report → close, Lot slips → print',
+    'Shop floor → Machine stops → confirm, Remakes & exceptions, Live floor, Shift report (read), Lot slips → print',
   ],
   'shopfloor.confirm': [
     'Production',
-    'Shop floor → Shift schedule (approve), Lot slips → print, Re-plan requests, Confirmation',
+    'Shop floor → Shift schedule (approve), Lot slips → print, Re-plan requests → accept, Shift report → confirm',
   ],
   'reports.export': ['Reporting', 'Exports'],
   'reach.read': ['Reach', 'Every Reach screen'],
