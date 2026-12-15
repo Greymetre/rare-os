@@ -1,7 +1,9 @@
 # Current handoff — 15 December 2026 (AV-13.7 — the order's own figures, and a move that asks)
 
-**Not pushed.** This sits on top of `91d6a13` (AV-13.4 + AV-13.5, migrations 050–053). It adds
-**one migration, 054** — 54 in all, applied to the local database only.
+**Pushed to `main` on 15 December 2026 as `ca8eba1`.** It sits on top of `d846a68` (AV-13.4 +
+AV-13.5, migrations 050–053, CI #53/#54 green and verified on LIVE the same day). It adds **one
+migration, 054** — 54 in all. **CI and LIVE for `ca8eba1` have not been read yet** (`gh` is not
+installed here, so the user pastes both).
 
 It is section 3 of `docs/AV13_SHOPFLOOR_PLAN_HINGLISH.md`, points **2** and **3** — the two items
 of that section that were still half done.
@@ -125,8 +127,8 @@ as a request in the planner's own inbox and changes the plan only when a person 
 
 ## Still to do
 
-- The full regression, then CI and LIVE for `91d6a13` (both still unread; `gh` is not installed, so
-  the user pastes them).
+- CI and LIVE for `ca8eba1` (both unread; `gh` is not installed, so the user pastes them). LIVE
+  should reach **54** migrations, the newest being `054_schedule_move_requests.sql`.
 - **AV-13.6** — the tablet layout and offline tolerance.
 - Section 3's remaining points: **4** (a constrained forward pass that replays recorded work), **5**
   (the material gate reaching the operator's list) and **6** (the shift clock).
