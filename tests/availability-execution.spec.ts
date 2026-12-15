@@ -228,11 +228,20 @@ test('AV-9 execution: make order release, the two events, downtime and at-risk p
       p + '-WO3',
     ]);
 
+    // A superseded calculation number has to be one that was genuinely current and has genuinely
+    // been replaced. This check used to quote run #1 outright, which only held because other specs
+    // had already pushed the tenant's counter past it -- run this spec on its own and #1 *is* the
+    // current run, the release is accepted, and the refusal never happens.
+    const supersededRun = lastRun;
+    await ok('planning/runs', 'POST', {});
+    status = await recalculated();
+    expect(lastRun).toBeGreaterThan(supersededRun);
+
     // Release: the order jumps to the front of the book and stays there.
     await refused(
       `plants/${plantId}/work-orders/release`,
       'POST',
-      { order: p + '-WO3', runNo: 1 },
+      { order: p + '-WO3', runNo: supersededRun },
       409,
       /no longer current/,
     );
@@ -471,6 +480,7 @@ test('AV-9 execution: make order release, the two events, downtime and at-risk p
       DELETE FROM replan_requests WHERE site_id IN (${sites});
       DELETE FROM downtime_events WHERE site_id IN (${sites});
       DELETE FROM order_plans WHERE site_id IN (${sites});
+      DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
       DELETE FROM planning_decisions WHERE site_id IN (${sites});
       DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM plant_planning WHERE site_id IN (${sites});

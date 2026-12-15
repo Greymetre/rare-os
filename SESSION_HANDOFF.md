@@ -1,4 +1,138 @@
-# Current handoff — 15 December 2026 (AV-13.5 — live floor, shift report, confirmation)
+# Current handoff — 15 December 2026 (AV-13.7 — the order's own figures, and a move that asks)
+
+**Not pushed.** This sits on top of `91d6a13` (AV-13.4 + AV-13.5, migrations 050–053). It adds
+**one migration, 054** — 54 in all, applied to the local database only.
+
+It is section 3 of `docs/AV13_SHOPFLOOR_PLAN_HINGLISH.md`, points **2** and **3** — the two items
+of that section that were still half done.
+
+## Point 2 — what an order made is read, not typed
+
+AV-9 asked a person for two numbers when a work order was closed: how many came off, and how many
+work minutes it took. Since AV-13.3 the floor reports both of those itself, so the pair was one
+fact with two records, and they part company at the first correction.
+
+Now, where the floor has reported an order, both are read off its own reports:
+
+- **What was made** is the good of the order's **last** operation, not the sum of every step. A lot
+  that passes three machines is reported three times; summing them is the same mistake AV-13.5 had
+  to label on its own screen ("Good, all steps").
+- **Minutes** come from **closed** runs only. A run still open is work in progress, so an order with
+  an open run cannot be closed at all — a completion says the work is over.
+- **A figure typed over the people who did the work is refused**, not quietly accepted. Both
+  figures are refused on their own account: the screen sends neither once the floor has reported,
+  so either one arriving is a screen nobody read again.
+- **The cycle-time self-audit reads the floor too**, so one person's round number cannot become
+  every future order's routing standard.
+
+One new rule came out of testing it rather than planning it: **a completion with no recorded
+working time is not a fast one.** AV-9 let somebody type `0`; reading the minutes off the runs made
+a zero _arrive on its own_, from a run started and ended in the same moment. Divided by its
+quantity that is a cycle time of nothing, and the audit would pull the plant's standard towards
+zero. `auditRows` now skips it exactly as it already skipped a completion with no quantity.
+
+No table was added. The reports are already the record.
+
+## Point 3 — a move on a shift that has started is a proposal
+
+`POST plants/:id/decisions/move` used to do the whole thing in one request: re-sequence, save,
+record the decision. That is right for a plant that has not started working — nobody is holding a
+half-finished operation, so nothing is taken away from anybody.
+
+From the **first reported entry** of the current shift it stops being right, so the move is raised
+as a request in the planner's own inbox and changes the plan only when a person accepts it.
+
+- **The gate is the entry count, not the clock.** "The current shift" is the latest approved
+  revision — AV-13.4's own definition — and approving a new shift puts the count back to nothing,
+  so moves commit freely again. Nothing is decided on `ends_at`: this project does not give a
+  verdict on the wall clock.
+- **The question is stored; the proposal is not.** `schedule_move_requests` holds which order, next
+  to which, on which side, and the baseline it was asked against. What it costs is replayed from
+  the live schedule on every read.
+- **Accept is handed back three numbers** — shift revision, entry count, calculation number — and
+  refuses outright if any has moved. What is on the planner's screen would otherwise be a plan for
+  a floor that has since changed.
+- **Dismiss needs a reason.** "No" without one is how an inbox becomes a bin.
+- **One open question per order**, settled by a partial unique index rather than a read before the
+  write. Two different orders may both be waiting; accepting either starts a recalculation, which
+  makes the other stale, so the planner is asked again rather than told a half-truth.
+- **`replan_requests` was not touched.** Its `downtime_event_id` is NOT NULL and its query inner
+  joins `downtime_events`; making that column nullable to borrow the table would throw a real
+  guarantee away to save a `CREATE TABLE`.
+- **No new permission code.** The person who may move an order is the person who may accept a move
+  (`schedule.plan`); reading the inbox is `planning.read`.
+
+## Four things the screens caught, not the tests
+
+1. **The inbox was in the wrong place.** I first rendered it only where `focus !== 'schedule'` —
+   the decisions tab. But the arrows that raise these questions are on the **Scheduler** tab, so a
+   planner would have been told "this is a proposal" and then shown nothing. It now renders
+   wherever there are requests.
+2. **A read nobody could take is not an empty inbox.** A refused fetch used to leave the panel
+   hidden, which reads as "no moves waiting". The panel now says so instead — the AV-13.5 rule, on
+   the screen that raises the question.
+3. **The accepted move stays on the list**, said as what it became ("Accepted as decision #41")
+   rather than removed, so a planner can see a move was answered and not merely lost.
+4. **Accept did not look like the main action.** Copied from `replan.tsx`, it relied on that
+   screen's `.filters button` styling, which does not exist — so on the Scheduler it rendered as a
+   plain box while the secondary **Close** beside it looked stronger. It now uses this screen's own
+   `button primary`, the same class as **Publish run #11**. Only the screenshot showed this; the
+   test finds the button by its name and passed either way.
+
+## Four pre-existing faults found on the way
+
+1. **`availability-execution.spec.ts:232` only passed in company.** It quoted calculation **#1** as
+   a superseded run. That held only because other specs had already pushed the tenant's counter
+   past it; run that spec on its own and #1 _is_ the current run, the release is accepted, and the
+   refusal never happens. It now asks for a recalculation first and quotes the run that was
+   genuinely replaced. Found by running the spec alone against a clean tree, which is also how it
+   was proved not to be AV-13.7's doing.
+2. **A new table breaks twenty-one specs through their cleanup.** `schedule_move_requests`
+   references `shift_approvals` and `planning_decisions`, so every `DELETE FROM` chain that reaches
+   either had to delete it first. Six specs were updated. This is the same lesson as the starting
+   list in RCH-11 and it cost a 17-minute run to relearn.
+3. **`scripts/test-db.mjs:824` writes `decision_no` 1 by hand, and the shift spec left one
+   behind.** `planning_decisions` is unique per **tenant**, not per plant. AV-13.7 step 2 is the
+   first thing in that spec to record a decision, and its cleanup chain had no
+   `DELETE FROM planning_decisions` — so the row survived and the database step collided with it.
+   The full suite hides this completely: other specs record decisions and clean them up, so the
+   counter is long past 1 by then. Run the shift spec alone and the very first decision **is** #1.
+   The spec now clears `planning_decisions` and `plant_sequence`, which is what it writes.
+4. **A proposal comparison raced the wall clock.** AV-13.4's spec asserted that two reads of the
+   same question return the same `changes` — including `now`, the moment each replay ran, which
+   differs between two reads by definition. It was really asserting that both reads landed inside
+   one second, and the first time they straddled one it failed (`09:04:03` against `09:04:04`).
+   It now compares the move itself and leaves `now` out. Same lesson as RCH-4's SHORT visit: no
+   verdict on the wall clock.
+
+## State of the checks
+
+- `npm run verify:quick` — **clean**, 519/519 unit tests (500 before AV-13.5; +6 for the move
+  rules, +1 for the untimed completion, plus AV-13.7 step 1's).
+- `npm run test:regression -- --grep "AV-9 execution|AV-13.1 to AV-13.5"` — **PASSED**, 2/2, for
+  point 2.
+- **Full regression PASSED on the final code** — 13/13 steps, **45/45 browser specs in 33.5
+  minutes**, 519/519 unit tests, 129 screens, 1 rate-limiter wait. Report:
+  `.local/regression/mxohdbr5-efb7dd80`.
+- An earlier full run (`mxofltw9-134496bc`) also passed, but three changes landed after it — the
+  Accept button's class, the shift spec's cleanup and the clock fix — so it does not certify what
+  is here now. The run above does.
+- `npm run test:regression -- --grep "AV-13.1 to AV-13.5"` — **PASSED**, 13/13 steps, after both
+  fixes above.
+- `AV-7 decisions` timed out on the **sign-in link** in one scoped run, 15 s on
+  `/sign in securely/i`, before any code of this change was reached — the Keycloak-under-load
+  flakiness already in the notes, not a finding. It passed in the full run.
+
+## Still to do
+
+- The full regression, then CI and LIVE for `91d6a13` (both still unread; `gh` is not installed, so
+  the user pastes them).
+- **AV-13.6** — the tablet layout and offline tolerance.
+- Section 3's remaining points: **4** (a constrained forward pass that replays recorded work), **5**
+  (the material gate reaching the operator's list) and **6** (the shift clock).
+- The plan's six open client questions.
+
+# Previous handoff — 15 December 2026 (AV-13.5 — live floor, shift report, confirmation)
 
 **Pushed to `main` on 15 December 2026 as `91d6a13`.** The commit before it was `e03a7cd`
 (AV-13.1–13.3, CI #52). It carries AV-13.4 and AV-13.5 and **four migrations, 050, 051, 052 and

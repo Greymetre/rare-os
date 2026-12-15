@@ -549,6 +549,7 @@ test('AV-8 materials decisions: expedite with maker-checker and supplier evidenc
     sql(`DELETE FROM order_plans WHERE site_id IN (${sites});
       DELETE FROM expedite_actions WHERE site_id IN (${sites});
       DELETE FROM expedite_bundles WHERE site_id IN (${sites});
+      DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
       DELETE FROM planning_decisions WHERE site_id IN (${sites});
       DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM plant_planning WHERE site_id IN (${sites});

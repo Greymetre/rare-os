@@ -12,6 +12,43 @@ import {
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
 
+// AV-13.7 (step 1): what the floor itself reported against a work order, as SQL the screens and
+// the self-audit can both join to. The rules are the engine's (`engines/completion.mjs`) and this
+// is the same arithmetic in the one place a list has to do it in bulk:
+//
+//   * `good` is the good quantity of the order's **last** routing step, never the sum over steps
+//     -- a lot through three machines would otherwise count three times.
+//   * `minutes` counts **closed** runs only. A run still open is work in progress.
+//
+// Nothing is keyed on an approval: reports belong to the shift, not to the revision current when
+// Start was pressed, so an order that ran across two shifts has one set of reports and this is
+// all of them.
+const FLOOR_CTE = `
+  last_op AS (
+    SELECT production_order_id AS oid, max(sequence) AS seq
+      FROM shift_jobs WHERE material_released = true GROUP BY production_order_id
+  ),
+  floor_entries AS (
+    SELECT j.production_order_id AS oid, count(*) AS entries,
+           sum(r.good_quantity) FILTER (WHERE j.sequence = l.seq) AS good
+      FROM operation_reports r
+      JOIN report_sessions s ON s.id = r.session_id
+      JOIN shift_jobs j
+        ON j.approval_id = s.approval_id AND j.lot_id = s.lot_id AND j.sequence = s.sequence
+      JOIN last_op l ON l.oid = j.production_order_id
+     GROUP BY j.production_order_id
+  ),
+  floor_runs AS (
+    SELECT j.production_order_id AS oid,
+           round(sum(extract(epoch FROM (s.ended_at - s.started_at)) / 60)
+                 FILTER (WHERE s.ended_at IS NOT NULL), 2) AS minutes,
+           count(*) FILTER (WHERE s.ended_at IS NULL) AS open_runs
+      FROM report_sessions s
+      JOIN shift_jobs j
+        ON j.approval_id = s.approval_id AND j.lot_id = s.lot_id AND j.sequence = s.sequence
+     GROUP BY j.production_order_id
+  )`;
+
 // The audit rule of the Nilkamal handover: at least five completions, every one on the same side
 // of the standard, and a drift of at least 10%.
 export const cycleTimeAuditOptions = { minCompletions: 5, driftPct: 10 };
@@ -94,13 +131,18 @@ export async function completeWork(db, actor, order, { date, quantity, elapsed }
 export async function listExecution(db, siteId, bufferPct, limit = 200) {
   const rows = (
     await db.query(
-      `SELECT o.order_no,coalesce(o.order_ref,o.order_no) AS order_ref,i.code AS item,i.name AS item_name,o.quantity,
+      `WITH ${FLOOR_CTE}
+       SELECT o.order_no,coalesce(o.order_ref,o.order_no) AS order_ref,i.code AS item,i.name AS item_name,o.quantity,
          o.source,o.execution_state,o.planned_minutes,o.elapsed_work_minutes,o.completed_quantity,
          to_char(o.released_date,'YYYY-MM-DD') AS released_date,to_char(o.completed_date,'YYYY-MM-DD') AS completed_date,
          to_char(o.due_date,'YYYY-MM-DD') AS due_date,o.release_no,
-         coalesce(r.name,'') AS released_by,coalesce(c.name,'') AS completed_by
+         coalesce(r.name,'') AS released_by,coalesce(c.name,'') AS completed_by,
+         coalesce(fe.entries,0) AS floor_entries, coalesce(fe.good,0) AS floor_good,
+         coalesce(fr.minutes,0) AS floor_minutes, coalesce(fr.open_runs,0) AS floor_open_runs
        FROM production_orders o JOIN items i ON i.id=o.item_id
        LEFT JOIN app_users r ON r.id=o.released_by LEFT JOIN app_users c ON c.id=o.completed_by
+       LEFT JOIN floor_entries fe ON fe.oid=o.id
+       LEFT JOIN floor_runs fr ON fr.oid=o.id
        WHERE o.site_id=$1 AND o.execution_state <> 'planned'
        ORDER BY o.release_no DESC LIMIT $2`,
       [siteId, limit],
@@ -109,8 +151,19 @@ export async function listExecution(db, siteId, bufferPct, limit = 200) {
     const planned = n(o.planned_minutes),
       elapsed = n(o.elapsed_work_minutes);
     const p = elapsed === null ? null : penetration(planned, elapsed, bufferPct);
+    // Where the floor reported, the completion form has nothing to ask: the figures are its own
+    // reports, and the screen shows them instead of two empty boxes.
+    const reported = Number(o.floor_entries) > 0;
     return {
       ...o,
+      floor: reported
+        ? {
+            entries: Number(o.floor_entries),
+            quantity: Number(o.floor_good),
+            elapsed: Number(o.floor_minutes),
+            openRuns: Number(o.floor_open_runs),
+          }
+        : null,
       quantity: n(o.quantity),
       completed_quantity: n(o.completed_quantity),
       planned_minutes: planned,
@@ -225,21 +278,37 @@ export async function routingStandards(db, siteId, today) {
   );
 }
 
-// Standards against what production actually took, from completed work orders alone.
+// Standards against what production actually took, from completed work orders.
+//
+// AV-13.7 (step 1): where the floor reported the order, the figures compared here are **its**
+// -- the good quantity off the last operation and the minutes of the closed runs -- not the pair
+// somebody typed at the end. This audit changes a routing standard for every future order, so
+// reading a typed number here would let one person's round figure rewrite the plant's cycle
+// times. An order the shop floor never saw still has only its typed pair, and still counts.
 export async function cycleTimeAudit(db, siteId, today, options = {}) {
   const standards = await routingStandards(db, siteId, today);
   const completions = (
     await db.query(
-      `SELECT item_id,completed_quantity,elapsed_work_minutes,to_char(completed_date,'YYYY-MM-DD') AS day
-       FROM production_orders WHERE site_id=$1 AND execution_state='completed' AND elapsed_work_minutes IS NOT NULL
-       ORDER BY completed_date`,
+      `WITH ${FLOOR_CTE}
+       SELECT o.item_id,
+         coalesce(fe.good, o.completed_quantity) AS quantity,
+         coalesce(fr.minutes, o.elapsed_work_minutes) AS elapsed,
+         (fe.entries IS NOT NULL) AS from_floor,
+         to_char(o.completed_date,'YYYY-MM-DD') AS day
+       FROM production_orders o
+       LEFT JOIN floor_entries fe ON fe.oid=o.id
+       LEFT JOIN floor_runs fr ON fr.oid=o.id
+       WHERE o.site_id=$1 AND o.execution_state='completed'
+         AND coalesce(fr.minutes, o.elapsed_work_minutes) IS NOT NULL
+       ORDER BY o.completed_date`,
       [siteId],
     )
   ).rows.map((r) => ({
     itemId: r.item_id,
-    quantity: Number(r.completed_quantity),
-    elapsed: Number(r.elapsed_work_minutes),
+    quantity: Number(r.quantity),
+    elapsed: Number(r.elapsed),
     date: r.day,
+    fromFloor: r.from_floor === true,
   }));
   const adopted = new Map(
     (
@@ -259,7 +328,13 @@ export async function cycleTimeAudit(db, siteId, today, options = {}) {
     routingId: standards.get(r.itemId)?.routingId ?? null,
     adoptedAt: adopted.get(r.itemId) ?? null,
   }));
-  return { rows, completions: completions.length, items: standards.size };
+  return {
+    rows,
+    completions: completions.length,
+    // Said out loud: how much of this audit is the floor's own record rather than a typed pair.
+    fromFloor: completions.filter((c) => c.fromFloor).length,
+    items: standards.size,
+  };
 }
 
 // Adopting a correction writes a new routing revision: every operation scaled to what production

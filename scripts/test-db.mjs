@@ -860,6 +860,20 @@ try {
     ],
     ['rewrite an estimate', '42501', 'UPDATE estimated_items SET area_ratio=2'],
     ['delete an estimate', '42501', 'DELETE FROM estimated_items'],
+    // AV-13.7 step 2: a move request is raised once and answered once. The baseline it was asked
+    // against is the whole value of it, so the application cannot reach those columns at all, and
+    // no answer can be taken back.
+    [
+      'rewrite the question a move request asked',
+      '42501',
+      "UPDATE schedule_move_requests SET moved_order='WO-9'",
+    ],
+    [
+      'rewrite the baseline a move request was drawn against',
+      '42501',
+      'UPDATE schedule_move_requests SET baseline_events=0',
+    ],
+    ['delete a move request', '42501', 'DELETE FROM schedule_move_requests'],
   ])
     await denied(label, code, sql);
   await db.query(

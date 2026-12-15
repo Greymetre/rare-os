@@ -530,6 +530,7 @@ test('AV-7 decisions: declub, move, release, insert (catalogue, decline, odd siz
       sites = `SELECT id FROM sites WHERE code LIKE '${p}%'`;
     sql(`DELETE FROM estimated_items WHERE item_id IN (${items});
       DELETE FROM odd_size_families WHERE code LIKE '${p}%';
+      DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
       DELETE FROM planning_decisions WHERE site_id IN (${sites});
       DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM schedule_publications WHERE site_id IN (${sites});

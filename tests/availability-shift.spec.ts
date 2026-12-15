@@ -1118,8 +1118,14 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     ).toEqual([['moved', `${p}-WO1`, 20, packMachine, otherPack]]);
     // The cutting is finished, so the replay leaves it alone: only what the stop forces moves.
     expect(proposal.summary.unchanged).toBe(2);
-    // A proposal is what the floor needs **now**, so both open requests draw the same one.
-    expect((await ok(`${inbox}/${inboxFirst.items[0].id}`)).changes).toEqual(proposal.changes);
+    // A proposal is what the floor needs **now**, so both open requests draw the same one. What
+    // they must agree on is the move itself; `now` is the moment each replay ran and differs
+    // between them by definition. Comparing it asserted that two reads landed in the same second,
+    // which is not the claim -- and it failed the first time they straddled one.
+    const sameMove = (rows: any[]) => rows.map(({ now: _ran, ...rest }: any) => rest);
+    expect(sameMove((await ok(`${inbox}/${inboxFirst.items[0].id}`)).changes)).toEqual(
+      sameMove(proposal.changes),
+    );
 
     // ---------- Accepting a proposal the floor has moved past ----------
     // The planner is holding a proposal drawn against one revision and one entry count. Somebody
@@ -1482,12 +1488,17 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     // Refreshing takes the module off the page for a moment. What the reader chose has to
     // survive it: a planner who presses Refresh and is silently moved to another plant is
     // reading figures that belong to somebody else's floor.
-    await page.getByRole('button', { name: '↻ Refresh' }).click();
     // Refreshing takes the whole module off the page and puts it back, so for a moment there is
-    // no picker and no table. Asserting straight after the click reads the screen that is on its
-    // way out, and photographing it keeps a picture of a half-loaded page as the evidence that
-    // the screen works. Wait for the fetches to finish, then look.
-    await page.waitForLoadState('networkidle').catch(() => undefined);
+    // no picker and no table. Anything asserted straight after the click reads the screen on its
+    // way out and passes on it, and the photograph then keeps a half-loaded page as the evidence
+    // that the screen works. `networkidle` does not help: right after the click the page is
+    // momentarily idle, so it resolves before the new fetches have even started. The one signal
+    // that cannot be early is the screen's own re-read landing.
+    const reread = page.waitForResponse(
+      (r) => r.url().includes('/live-floor') && r.status() === 200,
+    );
+    await page.getByRole('button', { name: '↻ Refresh' }).click();
+    await reread;
     await expect(page.getByLabel('Plant')).toHaveValue(plantId);
     await expect(page.getByRole('cell', { name: /^Down ·/ })).toBeVisible();
     await page.screenshot({ path: '.local/ui-av13-5-live-floor.png', fullPage: true });
@@ -1567,6 +1578,206 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
       note: 'Read again at 10 packed',
     });
     expect(signedAgain.message).toMatch(/Ready for upload/);
+    // ---------- AV-13.7 (step 2) a move on a shift that has started is a proposal ----------
+    // This comes before step 1 on purpose: step 1 closes WO2, and a plant with one open order has
+    // nothing left to re-sequence. Everything above has been reported against this shift, so
+    // re-sequencing the plant now would take a half-finished operation out of somebody's hands.
+    // AV-9's move committed on the spot. From here it asks.
+    await ok('planning/runs', 'POST', {});
+    const beforeMove = await recalculated();
+    const planNow = await ok(`plants/${plantId}/decisions`);
+    const queue = (await ok(`plants/${plantId}/schedule`)).items.map((o: any) => o.order_ref);
+    expect(queue.length).toBeGreaterThan(1);
+    const [headOrder, follower] = queue;
+    const askMove = {
+      order: follower,
+      target: headOrder,
+      position: 'before',
+      runNo: Number(beforeMove.current.run_no),
+      version: planNow.version,
+    };
+    const moveAsk = await ok(`plants/${plantId}/decisions/move`, 'POST', askMove);
+    expect(moveAsk.decisionNo).toBe(null);
+    expect(moveAsk.message).toMatch(/so the move is a proposal/);
+    // And nothing moved. That is the whole of it: the floor keeps the order it is working to.
+    expect((await ok(`plants/${plantId}/schedule`)).items[0].order_ref).toBe(headOrder);
+
+    const movePath = `plants/${plantId}/move-requests`;
+    const moveRow = (await ok(movePath)).items.find((m: any) => m.requestNo === moveAsk.requestNo);
+    expect(moveRow).toMatchObject({
+      movedOrder: follower,
+      targetOrder: headOrder,
+      position: 'before',
+      state: 'open',
+    });
+    // Asking twice where one order should go is one question, settled by the index rather than by
+    // a read before the write.
+    await rejected(
+      `plants/${plantId}/decisions/move`,
+      'POST',
+      askMove,
+      400,
+      /is already with the planner/,
+    );
+
+    // Reading the proposal stores nothing, so the numbers it reports are the numbers Accept asks
+    // for back.
+    const movePlan = await ok(`${movePath}/${moveRow.id}`);
+    expect(movePlan.problems).toEqual([]);
+    expect(movePlan.to).toBeLessThan(movePlan.from);
+    expect(movePlan.against.runNo).toBe(Number(beforeMove.current.run_no));
+    expect(movePlan.against.events).toBeGreaterThan(0);
+    const readBack = {
+      revision: movePlan.against.revision,
+      events: movePlan.against.events,
+      runNo: movePlan.against.runNo,
+    };
+    // Each of the three numbers on its own is enough to refuse: a proposal drawn against a floor
+    // that has since changed is a plan for a plant that no longer exists.
+    for (const moved of ['revision', 'events', 'runNo'] as const)
+      await rejected(
+        `${movePath}/${moveRow.id}/accept`,
+        'POST',
+        { ...readBack, [moved]: readBack[moved] + 1 },
+        400,
+        /has changed since this proposal was drawn/,
+      );
+    // Not sending one at all is a client that never read the proposal.
+    await rejected(
+      `${movePath}/${moveRow.id}/accept`,
+      'POST',
+      { revision: readBack.revision, events: readBack.events },
+      400,
+      /Send the calculation number you read/,
+    );
+    // "No" without a reason is how a planner's inbox becomes a bin.
+    await rejected(
+      `${movePath}/${moveRow.id}/dismiss`,
+      'POST',
+      { reason: '   ' },
+      400,
+      /Say why this move is not being made/,
+    );
+    // Reading the inbox is the schedule's own read and answering it is the right that takes
+    // decisions; neither is the floor's.
+    expect((await asSupervisor(movePath)).status()).toBe(403);
+    expect(
+      (await asSupervisor(`${movePath}/${moveRow.id}/accept`, 'POST', readBack)).status(),
+    ).toBe(403);
+
+    const moveDone = await ok(`${movePath}/${moveRow.id}/accept`, 'POST', readBack);
+    expect(moveDone.decisionNo).toBeGreaterThan(0);
+    expect(moveDone.message).toMatch(/accepted as decision/);
+    await recalculated();
+    expect((await ok(`plants/${plantId}/schedule`)).items[0].order_ref).toBe(follower);
+    // Answered once. Asking the same request again is not a second move.
+    await rejected(
+      `${movePath}/${moveRow.id}/accept`,
+      'POST',
+      readBack,
+      400,
+      /already been answered/,
+    );
+    const takenMove = (await ok(`plants/${plantId}/decisions`)).items[0];
+    expect(takenMove.kind).toBe('move');
+    expect(Number(takenMove.details.moveRequestNo)).toBe(moveAsk.requestNo);
+
+    // ---------- The planner's own screen ----------
+    // A second question, left open, because the inbox has to be where the arrows are: a planner
+    // who moves an order on the Scheduler tab and is then shown nothing has been told their move
+    // worked.
+    const afterMove = await ok('planning/status');
+    const movedPlan = await ok(`plants/${plantId}/decisions`);
+    const backAsk = await ok(`plants/${plantId}/decisions/move`, 'POST', {
+      order: headOrder,
+      target: follower,
+      position: 'before',
+      runNo: Number(afterMove.current.run_no),
+      version: movedPlan.version,
+    });
+    expect(backAsk.decisionNo).toBe(null);
+    await roomToRead();
+    await openScreen(page, 'Scheduler');
+    await expect(page.getByRole('heading', { name: 'Moves waiting to be accepted' })).toBeVisible();
+    await expect(page.getByText(`${headOrder} before ${follower}`)).toBeVisible();
+    // The move that was accepted is still on the list, said as what it became rather than removed:
+    // a planner has to be able to see that a move was answered, not just that it is gone.
+    await expect(page.getByText(`Accepted as decision #${moveDone.decisionNo}`)).toBeVisible();
+    await page.getByRole('button', { name: 'Read it' }).click();
+    await expect(
+      page.getByRole('heading', { name: `Move request ${backAsk.requestNo}:`, exact: false }),
+    ).toBeVisible();
+    await expect(page.getByText('order(s) change', { exact: false })).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-7-move-inbox.png', fullPage: true });
+    // Saying no on the screen needs the same reason the API asks for.
+    await expect(page.getByRole('button', { name: 'Leave it' })).toBeDisabled();
+    await page.getByPlaceholder('The shift ends before it matters').fill('The shift ends first');
+    await page.getByRole('button', { name: 'Leave it' }).click();
+    await expect(page.getByText(/dismissed\. The schedule keeps the order it has\./)).toBeVisible();
+    expect(
+      (await ok(movePath)).items.find((m: any) => m.requestNo === backAsk.requestNo),
+    ).toMatchObject({ state: 'dismissed', dismissReason: 'The shift ends first' });
+
+    // ---------- AV-13.7 (step 1) closing the work order the floor actually ran ----------
+    // WO2 was cut and nothing else: 40 good off its only operation. AV-9 used to ask a person for
+    // the quantity and the minutes at this point. Now it reads them.
+    //
+    // The minutes are stated here rather than raced. Scanning, starting and ending a run above
+    // took a fraction of a second, so these runs truthfully recorded no working time -- which is
+    // a fact about a test, not about a floor, and asserting `> 0` against it would be asserting
+    // against the speed of this machine. So the runs are written to say what a real pair would:
+    // nothing on all of them, eighteen minutes on the earliest. How many runs WO2 had depends on
+    // which lot the sequence put first earlier in this spec, so the total is pinned, not summed.
+    sql(
+      `UPDATE report_sessions SET started_at = ended_at
+         WHERE lot_id LIKE '${p}-WO2%' AND ended_at IS NOT NULL;
+       UPDATE report_sessions SET started_at = ended_at - interval '18 minutes'
+         WHERE id = (SELECT id FROM report_sessions
+                      WHERE lot_id LIKE '${p}-WO2%' AND ended_at IS NOT NULL
+                      ORDER BY started_at LIMIT 1);`,
+    );
+    await ok(`plants/${plantId}/work-orders/release`, 'POST', { order: `${p}-WO2` });
+    const seen = (await ok(`plants/${plantId}/execution`)).items.find(
+      (x: any) => x.order_no === `${p}-WO2`,
+    );
+    expect(seen.floor, 'the screen is told where the figures come from').toMatchObject({
+      quantity: 40,
+      elapsed: 18,
+      openRuns: 0,
+    });
+    // Every report on the order is counted, over all of its operations -- that is what "read
+    // from N report(s)" means. What was *made* is the last operation's alone, which is why the
+    // quantity above is 40 and not the sum of them.
+    expect(seen.floor.entries).toBeGreaterThan(0);
+    // A figure typed over the people who did the work is refused, not quietly accepted. Both
+    // figures are refused on their own account: the screen sends neither once the floor has
+    // reported, so either one arriving is a screen that has not been read again.
+    await rejected(
+      `plants/${plantId}/work-orders/complete`,
+      'POST',
+      { order: `${p}-WO2`, date: day(0), quantity: 35, elapsed: 18 },
+      400,
+      /read from the floor's reports \(40\), not typed/,
+    );
+    await rejected(
+      `plants/${plantId}/work-orders/complete`,
+      'POST',
+      { order: `${p}-WO2`, date: day(0), quantity: 40, elapsed: 72 },
+      400,
+      /read from the runs on it \(18\), not typed/,
+    );
+    const closed = await ok(`plants/${plantId}/work-orders/complete`, 'POST', {
+      order: `${p}-WO2`,
+      date: day(0),
+    });
+    expect(closed.figures).toBe('floor');
+    expect(closed.message).toMatch(/40 good off CUT/);
+    const done = (await ok(`plants/${plantId}/execution`)).items.find(
+      (x: any) => x.order_no === `${p}-WO2`,
+    );
+    expect(Number(done.completed_quantity)).toBe(40);
+    expect(Number(done.elapsed_work_minutes)).toBe(Number(seen.floor.elapsed));
+
     const after135 = await ok(reportPath);
     expect(after135.history.length).toBe(2);
     expect(after135.confirmationState.state).toBe('confirmed');
@@ -1590,7 +1801,10 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
       sites = `SELECT id FROM sites WHERE code LIKE '${p}%'`;
     sql(`DELETE FROM slip_reprints WHERE site_id IN (${sites});
       DELETE FROM shift_confirmations WHERE site_id IN (${sites});
+      DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
       DELETE FROM replan_requests WHERE site_id IN (${sites});
+      DELETE FROM planning_decisions WHERE site_id IN (${sites});
+      DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM shift_jobs WHERE approval_id IN (SELECT id FROM shift_approvals WHERE site_id IN (${sites}));
       DELETE FROM shift_approvals WHERE site_id IN (${sites});
       DELETE FROM schedule_publications WHERE site_id IN (${sites});

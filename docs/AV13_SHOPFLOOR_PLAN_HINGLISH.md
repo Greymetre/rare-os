@@ -199,6 +199,35 @@ baseline aur segment waise bhi naye sire se bante hain.
   isliye chuna hua plant ab shell mein rakha hai — warna planner refresh karke chupchaap doosre
   plant ke figures padh raha hota.
 
+### AV-13.7 ne jo tay kiya (section 3 ke point 2 aur 3)
+
+- **Order ne kitna banaya, ye ab koi type nahi karta.** Bana hua = order ke **aakhri** operation
+  ka good (har step ka jod nahi), minutes = sirf **band** runs ke. Khula run rehte hue order band
+  hi nahi hota. Jo order floor ne dekha hi nahi, uske liye AV-9 ka typed jodda aaj bhi chalta hai,
+  aur jo figure floor se **alag** type kiya gaya ho wo refuse hota hai — chupke se accept nahi.
+- **Bina napa hua waqt tez nahi hota.** 0 minute wali completion ab cycle-time audit mein ginti hi
+  nahi — warna ek bina timing wala run poore plant ka standard zero ki taraf kheench leta. (AV-9
+  mein 0 type karna pehle se mumkin tha; floor se padhne ne use apne aap pahunchne wala bana diya,
+  isliye guard ab zaroori hua.)
+- **Shift chalu hone ke baad planner ka move ek sawaal hai.** Pehli reported entry se manual move
+  seedha commit nahi hota — wo request ban kar planner ke apne inbox mein aata hai, padhne par
+  batata hai kitne order hilenge aur kaunse waade late honge, aur Accept par hi lagta hai.
+- **Gate ghadi se nahi, entry-ginti se hai.** "Current shift" matlab aakhri approved revision
+  (AV-13.4 wali hi paribhasha); nayi shift approve hote hi ginti 0 se shuru hoti hai aur move
+  phir se seedha lagta hai. Shift ke `ends_at` par koi faisla nahi — is project ka apna niyam hai
+  ki wall clock par verdict nahi diya jaata.
+- **Sawaal rakha jaata hai, jawab nahi.** `schedule_move_requests` mein sirf sawaal + baseline
+  hai; proposal har baar zinda schedule se dobara banta hai. Accept ko teeno number (revision,
+  entry count, calculation number) wapas dene padte hain — ek bhi hila to saaf mana.
+- **`replan_requests` ko chhua nahi.** Uska `downtime_event_id` NOT NULL hai aur uski query
+  `downtime_events` par inner JOIN karti hai; use nullable karke table udhaar lena ek asli
+  guarantee ko ek CREATE TABLE bachane ke liye phenk dena hota.
+- **Inbox wahin hai jahan teer hain.** Pehle maine use sirf decisions tab par rakha tha — par move
+  ke teer Scheduler tab par hain, yani planner apna hi sawaal kabhi na dekhta. Aur jo read refuse
+  ho jaye wo khali inbox nahi: screen ab yahi kehti hai.
+- **Naya permission code ek bhi nahi bana.** Jo order hila sakta hai wahi move accept kar sakta
+  hai (`schedule.plan`); inbox padhna `planning.read` hai.
+
 ## 5. Parity ka tareeka (Nilkamal rule)
 
 Memory ka rule: _22 Sep se har Availability kaam Nilkamal demo ko mirror karta hai, parity checks ke

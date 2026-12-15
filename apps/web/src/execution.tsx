@@ -254,33 +254,54 @@ export function Execution({
                               onChange={(e) => set(o.order_no, 'date', e.target.value)}
                             />
                           </label>
-                          <label>
-                            Quantity
-                            <input
-                              inputMode="decimal"
-                              value={f(o.order_no).quantity ?? o.quantity}
-                              onChange={(e) => set(o.order_no, 'quantity', e.target.value)}
-                            />
-                          </label>
-                          <label>
-                            Elapsed work minutes
-                            <input
-                              inputMode="decimal"
-                              value={f(o.order_no).elapsed ?? ''}
-                              placeholder={String(Math.round(o.planned_minutes ?? 0))}
-                              onChange={(e) => set(o.order_no, 'elapsed', e.target.value)}
-                            />
-                          </label>
+                          {/* Where the floor reported this order, there is nothing to ask: the
+                              two figures are its own reports, and typing over them would put a
+                              second record on the same fact. */}
+                          {o.floor ? (
+                            <p className="hint">
+                              From the floor: <strong>{o.floor.quantity}</strong> good and{' '}
+                              <strong>{Math.round(o.floor.elapsed)}</strong> work minute(s), read
+                              from {o.floor.entries} report(s).
+                              {o.floor.openRuns
+                                ? ` ${o.floor.openRuns} run(s) are still open — close them at the machine first.`
+                                : ''}
+                            </p>
+                          ) : (
+                            <>
+                              <label>
+                                Quantity
+                                <input
+                                  inputMode="decimal"
+                                  value={f(o.order_no).quantity ?? o.quantity}
+                                  onChange={(e) => set(o.order_no, 'quantity', e.target.value)}
+                                />
+                              </label>
+                              <label>
+                                Elapsed work minutes
+                                <input
+                                  inputMode="decimal"
+                                  value={f(o.order_no).elapsed ?? ''}
+                                  placeholder={String(Math.round(o.planned_minutes ?? 0))}
+                                  onChange={(e) => set(o.order_no, 'elapsed', e.target.value)}
+                                />
+                              </label>
+                            </>
+                          )}
                           <button
                             className="button"
-                            disabled={busy}
+                            disabled={busy || Boolean(o.floor?.openRuns)}
                             onClick={() =>
-                              act('work-orders/complete', {
-                                order: o.order_no,
-                                date: f(o.order_no).date,
-                                quantity: Number(f(o.order_no).quantity ?? o.quantity),
-                                elapsed: Number(f(o.order_no).elapsed),
-                              })
+                              act(
+                                'work-orders/complete',
+                                o.floor
+                                  ? { order: o.order_no, date: f(o.order_no).date }
+                                  : {
+                                      order: o.order_no,
+                                      date: f(o.order_no).date,
+                                      quantity: Number(f(o.order_no).quantity ?? o.quantity),
+                                      elapsed: Number(f(o.order_no).elapsed),
+                                    },
+                              )
                             }
                           >
                             Record completion

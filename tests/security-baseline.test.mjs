@@ -2326,3 +2326,118 @@ test('AV-13.5 a confirmation records that somebody read the figures, not the fig
     'AV-13.5 needed no permission code of its own',
   );
 });
+
+test('AV-13.7 a completion is read off the floor, not typed over it', () => {
+  const engine = code('packages/engines/completion.mjs');
+  const db = code('packages/schema/completion-db.mjs');
+  const execution = code('packages/schema/execution-db.mjs');
+  const api = code('apps/api/src/execution.controller.ts');
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the completion rules must be pure');
+
+  // AV-13.7 adds no table. The reports are already the record (AV-13.3), and a second place to
+  // keep what an order made is exactly the fault this removes.
+  const migrations = readdirSync(join(root, 'db/migrations'));
+  assert.ok(
+    !migrations.some((file) => /completion/i.test(file)),
+    'what an order made is derived; AV-13.7 step 1 adds no table for it',
+  );
+
+  // What left the order is what came off its **last** operation. Summing every step would count
+  // one lot three times -- the same mistake AV-13.5 had to label on its own screen.
+  assert.match(engine, /export function lastOperation/);
+  assert.match(engine, /Number\(e\.sequence\) === last/);
+  assert.match(execution, /sum\(r\.good_quantity\) FILTER \(WHERE j\.sequence = l\.seq\)/);
+
+  // Minutes come from closed runs only: a run still open is work in progress, and counting it
+  // would say a machine spent time it has not finished spending.
+  assert.match(engine, /if \(from === null \|\| to === null \|\| to < from\) continue;/);
+  assert.match(execution, /FILTER \(WHERE s\.ended_at IS NOT NULL\)/);
+
+  // Nothing is read through a single approval: reports belong to the shift, not to the revision
+  // current when Start was pressed, so an order across two shifts has one set of reports.
+  assert.doesNotMatch(db, /current_run_id|ORDER BY a\.revision/);
+  assert.match(db, /WHERE j\.production_order_id = \$1/);
+
+  // A figure typed over the people who did the work is refused, not quietly accepted.
+  assert.match(engine, /export function completionProblems/);
+  assert.match(api, /completionProblems\(\{/);
+  assert.match(api, /invalid\(problems\.map/);
+
+  // And the self-audit that rewrites a plant's cycle times reads the floor's own figures, so one
+  // person's round number cannot become every future order's standard.
+  assert.match(execution, /coalesce\(fr\.minutes, o\.elapsed_work_minutes\) AS elapsed/);
+  assert.match(execution, /coalesce\(fe\.good, o\.completed_quantity\) AS quantity/);
+
+  // A completion with no recorded working time is not a fast one. Reading the minutes off the
+  // runs made that reachable without anybody typing it, so the audit skips it as it already
+  // skipped a completion with no quantity -- otherwise it would pull the standard towards zero.
+  assert.match(
+    code('packages/engines/execution.mjs'),
+    /if \(!\(c\.quantity > 0\) \|\| !\(Number\(c\.elapsed\) > 0\)\) continue;/,
+  );
+});
+
+test('AV-13.7 a planner re-sequencing a shift that has started is asking, not telling', () => {
+  const engine = code('packages/engines/moverequest.mjs');
+  const db = code('packages/schema/moverequest-db.mjs');
+  const api = code('apps/api/src/schedule.controller.ts');
+  const sql = ddl('db/migrations/054_schedule_move_requests.sql');
+  const table = /CREATE TABLE schedule_move_requests \([\s\S]*?\n\);/.exec(sql)?.[0] ?? '';
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the move rules must be pure');
+
+  // The gate is the entry count, not the clock: a shift with nothing reported has nobody holding
+  // a half-finished operation, so there a move is still simply the plan.
+  assert.match(engine, /export function movesAreQuestions/);
+  assert.match(api, /if \(movesAreQuestions\(floor\.events\)\)/);
+
+  // The question is stored; the proposal is not. A stored plan is a second record of one fact and
+  // is wrong the moment anybody reports anything.
+  assert.ok(table, 'migration 054 creates the move request table');
+  assert.doesNotMatch(
+    table,
+    /proposal|impact|manual_order|plan_order|from_position|to_position/,
+    'the move request stores the question, never the answer',
+  );
+
+  // Raised once, answered once, and the baseline can never be rewritten: UPDATE reaches only the
+  // five columns an answer consists of, and DELETE reaches nothing.
+  assert.match(sql, /GRANT SELECT, INSERT ON schedule_move_requests TO rare_app;/);
+  assert.match(
+    sql,
+    /GRANT UPDATE \(state, decided_by, decided_at, accepted_decision_id, dismiss_reason\)/,
+  );
+  assert.doesNotMatch(sql, /GRANT[^;]*DELETE[^;]*schedule_move_requests/);
+  assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /CREATE UNIQUE INDEX schedule_move_requests_one_open_per_order_idx/);
+
+  // Accept is handed back the three numbers the planner read, and refuses if any has moved.
+  assert.match(engine, /Number\(read\.revision\) !== Number\(against\.revision\)/);
+  assert.match(engine, /Number\(read\.events\) !== Number\(against\.events\)/);
+  assert.match(engine, /Number\(read\.runNo\) !== Number\(against\.runNo\)/);
+  assert.match(db, /const stale = moveProblems\(\{ request: proposal\.request/);
+
+  // A read nobody could take is not an empty inbox -- the AV-13.5 rule, on the screen that raises
+  // these questions: a planner told their move is a proposal must not then be shown no proposal.
+  const web = code('apps/web/src/schedule.tsx');
+  assert.match(web, /setMoves\(\{ unread: true, items: \[\] \}\)/);
+  assert.match(web, /this is not a list of none/);
+  // And the inbox is wherever the arrows are: hiding it on one tab hides it from the person who
+  // asked the question.
+  assert.doesNotMatch(web, /focus !== 'schedule' && moves/);
+
+  // Saying no needs a reason: "no" without one is how a planner's inbox becomes a bin.
+  assert.match(db, /Say why this move is not being made/);
+
+  // And it needs no permission code of its own -- the person who may move an order is the person
+  // who may accept a move, and reading the inbox is the schedule's own read.
+  assert.match(api, /async moveRequests\([\s\S]*?access\(req, 'planning\.read'\)/);
+  assert.match(api, /async acceptMoveRequest\([\s\S]*?mutate\(req, 'schedule\.plan'/);
+  assert.match(api, /async dismissMoveRequest\([\s\S]*?mutate\(req, 'schedule\.plan'/);
+  assert.doesNotMatch(
+    code('packages/schema/permissions.mjs'),
+    /schedule\.(propose|accept|request)/,
+    'answering a move proposal is the right that already takes decisions',
+  );
+});

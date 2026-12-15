@@ -493,6 +493,7 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
       DELETE FROM sales_targets WHERE site_id IN (${sites});
       DELETE FROM space_limits WHERE site_id IN (${sites});
       DELETE FROM planning_assumptions WHERE site_id IN (${sites});
+      DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
       DELETE FROM planning_decisions WHERE site_id IN (${sites});
       DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM plant_planning WHERE site_id IN (${sites});

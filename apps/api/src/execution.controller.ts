@@ -1,6 +1,8 @@
 // AV-9 execution (Nilkamal simulation handover, 21-Sep-2026): release a make order from a buffer
 // recommendation, run work orders on two events (release and completion), log a breakdown and see
 // which promises it puts at risk, and audit the maintained cycle times against what production took.
+import { completionFigures, completionProblems } from '../../../packages/engines/completion.mjs';
+import { floorFor } from '../../../packages/schema/completion-db.mjs';
 import {
   adoptCycleTime,
   atRiskOrders,
@@ -27,6 +29,7 @@ import type { PoolClient } from 'pg';
 import { access, scoped, fail } from './core.js';
 import { id, body, mutate, audit } from './access.controller.js';
 import { requirePlant } from './plants.controller.js';
+import { invalid } from './plant-model.controller.js';
 
 const num = (v: unknown, label: string, min: number, max: number) => {
   const n = Number(v);
@@ -162,14 +165,35 @@ export class ExecutionController {
     const raw = body(req, ['order', 'date', 'quantity', 'elapsed']);
     const orderNo = String(raw.order ?? '').trim();
     const date = isoDate(raw.date, 'Completion date');
-    const elapsed = num(raw.elapsed, 'Elapsed work minutes', 0, 10_000_000);
+    // Both figures are optional now. Where the floor has reported this order, they are read off
+    // its own reports and anything sent here has to agree with them; where it has not, AV-9's
+    // typed pair is still the only record there is and both are required as before.
+    const sent = {
+      quantity: raw.quantity === undefined || raw.quantity === '' ? undefined : raw.quantity,
+      elapsed: raw.elapsed === undefined || raw.elapsed === '' ? undefined : raw.elapsed,
+    };
     return mutate(req, 'production.execute', async (db, actor) => {
       const plant = await requirePlant(db, actor, id(plantId));
       const order = await workOrder(db, plant.id, orderNo);
       if (!order) fail(404, 'NOT_FOUND', `Order ${orderNo} is not in this plant.`);
       if (order.execution_state !== 'released')
         fail(409, 'INVALID_STATE', `Release ${orderNo} before completing it.`);
-      const quantity = num(raw.quantity, 'Completed quantity', 0.000001, Number(order.quantity));
+      const floor: any = await floorFor(db, order.id);
+      const typed: { quantity?: number; elapsed?: number } = {};
+      if (!floor.reported || sent.quantity !== undefined)
+        typed.quantity = num(sent.quantity, 'Completed quantity', 0.000001, Number(order.quantity));
+      if (!floor.reported || sent.elapsed !== undefined)
+        typed.elapsed = num(sent.elapsed, 'Elapsed work minutes', 0, 10_000_000);
+      const problems = completionProblems({
+        floor,
+        typed,
+        ordered: Number(order.quantity),
+      });
+      if (problems.length)
+        invalid(problems.map((message: string) => ({ column: 'quantity', message })));
+      const figures = completionFigures({ floor, typed });
+      const quantity = figures.quantity;
+      const elapsed = figures.elapsed;
       const today = await planningDate(db);
       if (date < order.released_date.toISOString().slice(0, 10))
         fail(400, 'VALIDATION_ERROR', 'The completion cannot be before the release.');
@@ -188,12 +212,14 @@ export class ExecutionController {
           date,
           quantity,
           elapsed,
+          figures: figures.source,
         },
       );
       const planned = Number(order.planned_minutes ?? 0);
       const pct = planned > 0 ? Math.round(((elapsed - planned) / planned) * 100) : null;
       return {
-        message: `${orderNo} completed on ${date}: ${quantity} of ${Number(order.quantity)}${short ? ' (short: the order is closed)' : ''}, ${Math.round(elapsed)} work minutes against ${Math.round(planned)} planned${pct === null ? '' : ` (${pct > 0 ? '+' : ''}${pct}%)`}. The schedule recalculates in a few seconds.`,
+        figures: figures.source,
+        message: `${orderNo} completed on ${date}: ${quantity} of ${Number(order.quantity)}${short ? ' (short: the order is closed)' : ''}, ${Math.round(elapsed)} work minutes against ${Math.round(planned)} planned${pct === null ? '' : ` (${pct > 0 ? '+' : ''}${pct}%)`}. ${figures.sentence} The schedule recalculates in a few seconds.`,
       };
     });
   }

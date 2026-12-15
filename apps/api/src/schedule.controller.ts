@@ -1,6 +1,15 @@
 import { planningStatus } from '../../../packages/schema/planning-db.mjs';
 import { materialsOverview, schedulingOverview } from '../../../packages/schema/overview-db.mjs';
 import { compareClub, impact, snapshot } from '../../../packages/engines/decisions.mjs';
+import { movesAreQuestions, resequence } from '../../../packages/engines/moverequest.mjs';
+import {
+  acceptMove,
+  dismissMove,
+  moveProposalFor,
+  moveRequestRows,
+  raiseMove,
+  shiftEntries,
+} from '../../../packages/schema/moverequest-db.mjs';
 import { expediteRows } from '../../../packages/engines/materials-decisions.mjs';
 import {
   decisionContext,
@@ -37,7 +46,7 @@ import type { PoolClient } from 'pg';
 import { access, scoped, fail, limitOf } from './core.js';
 import { id, body, mutate, audit } from './access.controller.js';
 import { requirePlant } from './plants.controller.js';
-import { search, today } from './plant-model.controller.js';
+import { invalid, search, today } from './plant-model.controller.js';
 
 const FILTERS = ['late', 'gated', 'unscheduled'];
 const viewOf = (req: Request) => {
@@ -51,6 +60,14 @@ const int = (value: unknown, label: string, min: number, max: number, fallback: 
   const n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max)
     fail(400, 'VALIDATION_ERROR', `${label} must be a whole number from ${min} to ${max}.`);
+  return n;
+};
+
+// A number the planner read off their own screen and is handing back. Absent is not zero here:
+// not sending it is a client that never read the proposal, which is the case this refuses.
+const given = (value: unknown, what: string) => {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) fail(400, 'VALIDATION_ERROR', `Send the ${what} you read.`);
   return n;
 };
 
@@ -502,9 +519,40 @@ export class ScheduleController {
         fail(404, 'NOT_FOUND', `Order ${moving} is not in the schedule (no routing or not open).`);
       if (!ids.includes(target) || target === moving)
         fail(400, 'VALIDATION_ERROR', 'Choose another scheduled order to move next to.');
+      // AV-13.7 step 2: once the current shift has reported anything, this is no longer a plan the
+      // planner is free to redraw. It is what people on the floor are working to, and re-sequencing
+      // it takes a half-finished operation out of somebody's hands. So the move stops being a
+      // commit and becomes a proposal: it is raised here, it says what it costs when it is read,
+      // and it changes the plan only when a person accepts it.
+      const floor: any = await shiftEntries(db, plant.id);
+      if (movesAreQuestions(floor.events)) {
+        const asked: any = await raiseMove(db, actor, plant.id, {
+          approval: floor.approval,
+          events: floor.events,
+          runNo,
+          movedOrder: moving,
+          targetOrder: target,
+          position: String(raw.position),
+        });
+        if (asked.problems)
+          invalid(asked.problems.map((message: string) => ({ column: 'order', message })));
+        await audit(db, actor, 'schedule.move_requested', 'schedule_move_request', asked.id, null, {
+          request_no: asked.requestNo,
+          moved_order: moving,
+          target_order: target,
+          position: raw.position,
+          baseline_revision: Number(floor.approval.revision),
+          baseline_events: floor.events,
+          run_no: runNo,
+        });
+        return {
+          requestNo: asked.requestNo,
+          decisionNo: null,
+          message: `Move request ${asked.requestNo}: ${moving} ${raw.position} ${target}. This shift has already reported ${floor.events} ${floor.events === 1 ? 'entry' : 'entries'}, so the move is a proposal -- read what it costs the promises, then accept it.`,
+        };
+      }
       const from = ids.indexOf(moving) + 1;
-      const next = ids.filter((x) => x !== moving);
-      next.splice(next.indexOf(target) + (raw.position === 'after' ? 1 : 0), 0, moving);
+      const next = resequence(ids, moving, target, String(raw.position)) as string[];
       const plan = {
         ...dc.plan,
         manualOrder: next,
@@ -541,6 +589,97 @@ export class ScheduleController {
         decisionNo: d.no,
         message: `Decision #${d.no}: ${moving} moved from #${from} to #${to}. ${summary.broken.length ? summary.broken.length + ' promise(s) now late: ' + summary.broken.map((b: any) => b.order).join(', ') + '.' : 'No promise breaks.'}`,
         impact: summary,
+      };
+    });
+  }
+
+  // ---------- AV-13.7 (step 2) the planner's move inbox ----------
+  // Reading the inbox is the schedule's own right; answering it is the right that takes decisions,
+  // which is the same pair the rest of this file already uses. A proposal needs no new right of
+  // its own: the person who may move an order is the person who may accept a move.
+  @Get('plants/:plantId/move-requests') async moveRequests(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+  ) {
+    const actor = await access(req, 'planning.read');
+    return scoped(actor.tenant_id, async (db) => {
+      const plant = await requirePlant(db, actor, id(plantId));
+      return { items: await moveRequestRows(db, plant.id, { limit: limitOf(req) }) };
+    });
+  }
+
+  // One request, with its proposal replayed as of now. Reading it stores nothing, so the numbers
+  // it reports are the numbers Accept will ask for back.
+  @Get('plants/:plantId/move-requests/:requestId') async moveRequest(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+    @Param('requestId') requestId: string,
+  ) {
+    const actor = await access(req, 'planning.read');
+    return scoped(actor.tenant_id, async (db) => {
+      const plant = await requirePlant(db, actor, id(plantId));
+      const proposal = await moveProposalFor(db, plant.id, id(requestId));
+      if (!proposal) fail(404, 'NOT_FOUND', 'That move request was not found at this plant.');
+      return proposal;
+    });
+  }
+
+  @Post('plants/:plantId/move-requests/:requestId/accept') async acceptMoveRequest(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+    @Param('requestId') requestId: string,
+  ) {
+    id(plantId);
+    id(requestId);
+    const raw = body(req, ['revision', 'events', 'runNo']);
+    const read = {
+      revision: given(raw.revision, 'revision'),
+      events: given(raw.events, 'entry count'),
+      runNo: given(raw.runNo, 'calculation number'),
+    };
+    return mutate(req, 'schedule.plan', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      await db.query('SELECT 1 FROM planning_state FOR UPDATE');
+      const result: any = await acceptMove(db, actor, plant.id, requestId, read);
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'revision', message })));
+      await audit(
+        db,
+        actor,
+        'schedule.move_accepted',
+        'schedule_move_request',
+        requestId,
+        { position: result.from },
+        { position: result.to, decision_no: result.decisionNo },
+      );
+      return {
+        ...result,
+        message: `Move request ${result.requestNo} accepted as decision #${result.decisionNo}: moved from #${result.from} to #${result.to}. ${result.impact.broken.length ? result.impact.broken.length + ' promise(s) now late: ' + result.impact.broken.map((b: any) => b.order).join(', ') + '.' : 'No promise breaks.'} The schedule recalculates in a few seconds.`,
+      };
+    });
+  }
+
+  @Post('plants/:plantId/move-requests/:requestId/dismiss') async dismissMoveRequest(
+    @Req() req: Request,
+    @Param('plantId') plantId: string,
+    @Param('requestId') requestId: string,
+  ) {
+    id(plantId);
+    id(requestId);
+    const raw = body(req, ['reason']);
+    const reason = String(raw.reason ?? '').trim();
+    return mutate(req, 'schedule.plan', async (db, actor) => {
+      const plant = await requirePlant(db, actor, plantId);
+      const result: any = await dismissMove(db, actor, plant.id, requestId, reason);
+      if (result.problems)
+        invalid(result.problems.map((message: string) => ({ column: 'reason', message })));
+      await audit(db, actor, 'schedule.move_dismissed', 'schedule_move_request', requestId, null, {
+        request_no: result.requestNo,
+        reason,
+      });
+      return {
+        ...result,
+        message: `Move request ${result.requestNo} dismissed. The schedule keeps the order it has.`,
       };
     });
   }

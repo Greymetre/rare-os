@@ -287,7 +287,8 @@ test('AV-10 delivery: order OTIF, time buffer, alerts, the planner day and CSV e
   } finally {
     const items = `SELECT id FROM items WHERE code LIKE '${p}%'`,
       sites = `SELECT id FROM sites WHERE code LIKE '${p}%'`;
-    sql(`DELETE FROM planning_decisions WHERE site_id IN (${sites});
+    sql(`DELETE FROM schedule_move_requests WHERE site_id IN (${sites});
+      DELETE FROM planning_decisions WHERE site_id IN (${sites});
       DELETE FROM plant_sequence WHERE site_id IN (${sites});
       DELETE FROM plant_planning WHERE site_id IN (${sites});
       DELETE FROM planning_results WHERE item_id IN (${items});

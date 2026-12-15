@@ -36,7 +36,12 @@ export function adherence(rows) {
 export function auditRows(completions, standards, { minCompletions = 5, driftPct = 10 } = {}) {
   const byItem = new Map();
   for (const c of completions) {
-    if (!(c.quantity > 0) || c.elapsed == null) continue;
+    // Both numbers have to be measurements. A completion with no recorded working time is not a
+    // fast one -- it is one nobody timed, and dividing it by its quantity would pull the plant's
+    // standard towards zero. AV-13.7 made this reachable without anybody typing it: the minutes
+    // now come off the runs, and a run that was started and ended in the same moment records
+    // none. So it is skipped here, exactly as a completion with no quantity is.
+    if (!(c.quantity > 0) || !(Number(c.elapsed) > 0)) continue;
     if (!byItem.has(c.itemId)) byItem.set(c.itemId, []);
     byItem.get(c.itemId).push(Number(c.elapsed) / Number(c.quantity));
   }

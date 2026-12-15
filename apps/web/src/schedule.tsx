@@ -1124,6 +1124,11 @@ export function Scheduler({
     [plan, setPlan] = useState<any>(null),
     [report, setReport] = useState<any>(null),
     [dragging, setDragging] = useState<string | null>(null),
+    // AV-13.7 step 2: the moves that were asked rather than taken, and the one being read.
+    [moves, setMoves] = useState<any>(null),
+    [asked, setAsked] = useState<string | null>(null),
+    [proposal, setProposal] = useState<any>(null),
+    [why, setWhy] = useState(''),
     [busy, setBusy] = useState(false);
   const canPlan = permissions.includes('schedule.plan') && view === 'current';
   useEffect(() => {
@@ -1165,6 +1170,46 @@ export function Scheduler({
   }
   const move = (order: string, target: string, position: 'before' | 'after') =>
     decide('move', { order, target, position });
+  // The inbox of moves this plant was asked about. Answered ones stay on the list so that the
+  // planner can see a move was refused rather than quietly lost.
+  useEffect(() => {
+    let live = true;
+    call(`plants/${plantId}/move-requests`)
+      .then((d) => live && setMoves(d))
+      // A read nobody could take is not an empty inbox. Showing nothing here would tell a planner
+      // who has just been told their move is a proposal that there is no proposal.
+      .catch(() => live && setMoves({ unread: true, items: [] }));
+    return () => {
+      live = false;
+    };
+  }, [plantId, tick, refreshKey]);
+  // Reading a proposal fetches it fresh. If the fetch is refused, the old one is cleared first --
+  // a proposal nobody could read must not sit on the screen looking like the current answer.
+  useEffect(() => {
+    if (!asked) return;
+    let live = true;
+    setProposal(null);
+    call(`plants/${plantId}/move-requests/${asked}`)
+      .then((d) => live && setProposal(d))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [plantId, asked, tick]);
+  function answerMove(path: 'accept' | 'dismiss', payload: any) {
+    setBusy(true);
+    setError('');
+    call(`plants/${plantId}/move-requests/${asked}/${path}`, 'POST', payload)
+      .then((d) => {
+        setNotice(d.message);
+        setAsked(null);
+        setProposal(null);
+        setWhy('');
+        setTick((x) => x + 1);
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setBusy(false));
+  }
   useEffect(() => {
     let live = true;
     call(
@@ -1638,6 +1683,150 @@ export function Scheduler({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </section>
+      )}
+      {(moves?.unread || moves?.items?.length > 0) && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Moves waiting to be accepted</h2>
+              <p className="panel-sub">
+                This plant's shift has started reporting, so moving an order by hand no longer
+                changes the plan on its own. Read what a move costs, then accept it or say why it is
+                not being made.
+              </p>
+            </div>
+          </div>
+          {moves.unread && (
+            <p className="panel-body">
+              These could not be read just now, so this is not a list of none. Refresh to read them
+              again.
+            </p>
+          )}
+          <div className="table-wrap">
+            <table className="compact">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Move</th>
+                  <th>Asked by</th>
+                  <th>When</th>
+                  <th>Answer</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {moves.items.map((m: any) => (
+                  <tr key={m.id}>
+                    <td>{m.requestNo}</td>
+                    <td>
+                      {m.movedOrder} {m.position} {m.targetOrder}
+                    </td>
+                    <td>{m.raisedBy ?? '—'}</td>
+                    <td>{new Date(m.raisedAt).toLocaleString()}</td>
+                    <td className="cell-sub">
+                      {m.state === 'open'
+                        ? 'Waiting'
+                        : m.state === 'accepted'
+                          ? `Accepted as decision #${m.decisionNo}`
+                          : `Not made: ${m.dismissReason}`}
+                    </td>
+                    <td>
+                      {m.state === 'open' && (
+                        <button
+                          className="button"
+                          disabled={busy}
+                          onClick={() => setAsked(asked === m.id ? null : m.id)}
+                        >
+                          {asked === m.id ? 'Close' : 'Read it'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {asked && !proposal && <p className="panel-sub">Working out what this move costs…</p>}
+          {asked && proposal && (
+            <div className="panel-body">
+              <h3>
+                Move request {proposal.request.requestNo}: {proposal.request.movedOrder}{' '}
+                {proposal.request.position} {proposal.request.targetOrder}
+              </h3>
+              {proposal.problems.length > 0 ? (
+                <>
+                  {proposal.problems.map((text: string) => (
+                    <p key={text}>{text}</p>
+                  ))}
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    onClick={() => setTick((x) => x + 1)}
+                  >
+                    Read it again
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>
+                    It would move {proposal.request.movedOrder} from #{proposal.from} to #
+                    {proposal.to}. {proposal.impact.changed} order(s) change;{' '}
+                    {proposal.impact.broken.length === 0
+                      ? 'no promise is broken'
+                      : `${proposal.impact.broken.length} promise(s) go late: ${proposal.impact.broken
+                          .map((b: any) => b.order)
+                          .join(', ')}`}
+                    .
+                  </p>
+                  <p className="panel-sub">
+                    Worked out against revision {proposal.against.revision},{' '}
+                    {proposal.against.events} reported{' '}
+                    {proposal.against.events === 1 ? 'entry' : 'entries'} and calculation #
+                    {proposal.against.runNo}. If any of those moves while this is open, accepting is
+                    refused and the proposal has to be read again.
+                  </p>
+                </>
+              )}
+              {canPlan && proposal.request.state === 'open' && (
+                <div className="filters">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={busy || proposal.problems.length > 0}
+                    onClick={() =>
+                      answerMove('accept', {
+                        revision: proposal.against.revision,
+                        events: proposal.against.events,
+                        runNo: proposal.against.runNo,
+                      })
+                    }
+                  >
+                    Accept this move
+                  </button>
+                  <label>
+                    Or leave the order where it is, because
+                    <input
+                      type="text"
+                      value={why}
+                      maxLength={200}
+                      onChange={(e) => setWhy(e.target.value)}
+                      placeholder="The shift ends before it matters"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy || !why.trim()}
+                    onClick={() => answerMove('dismiss', { reason: why.trim() })}
+                  >
+                    Leave it
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

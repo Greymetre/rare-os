@@ -76,6 +76,23 @@ test('master-data self-audit: consistent drift is flagged, noise is not', () => 
   );
 });
 
+test('an untimed completion is not a fast one, so the audit leaves it out', () => {
+  const standards = new Map([['A', 1]]);
+  const five = [18, 17.9, 18.1, 18, 18].map((x) => ({
+    itemId: 'A',
+    quantity: 10,
+    elapsed: x * 10,
+  }));
+  // AV-13.7 reads the minutes off the runs, so a run started and ended in the same moment arrives
+  // here as zero. Counted, it would be a cycle time of nothing per piece and would drag the
+  // plant's standard down; it is no more a measurement than a completion with no quantity is.
+  const withZero = auditRows([...five, { itemId: 'A', quantity: 10, elapsed: 0 }], standards);
+  assert.equal(withZero[0].completions, 5);
+  assert.deepEqual(withZero[0].series, auditRows(five, standards)[0].series);
+  // Nothing but untimed completions is not an audit at all.
+  assert.deepEqual(auditRows([{ itemId: 'A', quantity: 10, elapsed: 0 }], standards), []);
+});
+
 test('the audit rule reproduces the simulation handover figures', { skip: demoSeed }, () => {
   const seed = JSON.parse(fs.readFileSync(DEMO, 'utf8'));
   const actuals = seed.routing_actual_elapsed;
