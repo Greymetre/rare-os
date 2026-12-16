@@ -131,3 +131,24 @@ test('every slip of one printing carries the same revision and stamp', () => {
   assert.match(footer, /revision 3$/);
   assert.match(footer, /^Printed 2026-12-10 07:15 from the approved schedule/);
 });
+
+test('a slip takes its quantity from the earliest operation in time, not in weekday order', () => {
+  // Postgres hands a planned start back as a `Date`, whose text begins with the weekday. Sorted
+  // as text, "Thu Dec 17" lands before "Wed Dec 16", so a lot that runs over midnight gets its
+  // slip quantity off the wrong operation -- and only on the days of the week where the names
+  // happen to sort the wrong way, which is how this survived a green suite.
+  const slips = buildSlips([
+    job({ sequence: 20, quantity: '58', planned_start: new Date('2026-12-17T02:00:00.000Z') }),
+    job({ sequence: 10, quantity: '60', planned_start: new Date('2026-12-16T22:00:00.000Z') }),
+  ]);
+  assert.equal(slips.length, 1);
+  assert.equal(slips[0].quantity, 60);
+
+  // And the same two rows the other way round: the earliest is the earliest whichever order they
+  // arrive in.
+  const other = buildSlips([
+    job({ sequence: 10, quantity: '60', planned_start: new Date('2026-12-17T02:00:00.000Z') }),
+    job({ sequence: 20, quantity: '58', planned_start: new Date('2026-12-16T22:00:00.000Z') }),
+  ]);
+  assert.equal(other[0].quantity, 58);
+});

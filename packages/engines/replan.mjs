@@ -123,6 +123,9 @@ export function replan({
   totals = new Map(),
   stops = [],
   machines = new Map(),
+  // AV-13.9: resource id -> minutes a lane loses when it changes to a different item. A caller
+  // that passes none gets the plan it got before.
+  changeovers = new Map(),
   now = Date.now(),
 } = {}) {
   const moment = ms(now) ?? Date.now();
@@ -167,6 +170,16 @@ export function replan({
     );
 
   const freeAt = new Map(); // laneKey -> when this machine is next free
+  // What each lane is making, read from the plan the planner approved rather than from the order
+  // this replay happens to lay its rows in. A segment is usually laid on its new lane *before*
+  // that lane's own work, so asking "what have I put here so far" answers nothing; asking "what
+  // does this lane make" answers correctly.
+  const laneItems = new Map(); // `${resourceId}|${machine}` -> Set of item ids
+  for (const j of jobs) {
+    const key = laneKey(j.resource_id, j.machine);
+    if (!laneItems.has(key)) laneItems.set(key, new Set());
+    laneItems.get(key).add(j.item_id ?? null);
+  }
   const finishOf = new Map(); // `${parent}|${sequence}` -> latest finish of every piece of it
   const noteFinish = (parentLot, sequence, at) => {
     const key = `${parentLot}|${Number(sequence)}`;
@@ -263,17 +276,29 @@ export function replan({
       }
     }
 
+    // A lane that has to change to a different item loses its setup time, and the proposal has
+    // to pay for it or it promises a finish the floor cannot make. It is charged **only on work
+    // this proposal moves**: the approved window of a lot that stays where it is already has the
+    // scheduler's changeover inside it (AV-9's `allocate`), and charging it twice would push a
+    // lane that nothing happened to later every time somebody read the proposal.
+    const lane = laneKey(job.resource_id, machine);
+    const switching = moved && !(laneItems.get(lane)?.has(job.item_id ?? null) ?? false);
+    const setup = switching
+      ? Math.max(0, Number(changeovers.get(job.resource_id) ?? 0)) * 60000
+      : 0;
+
     // A re-plan moves work later, never earlier. Pulling an untouched lane forward because a
     // gap opened somewhere else is not a smaller plan, it is a different one -- and the lot's
     // materials, its slip and the person who was going to run it were all arranged around the
     // time the planner approved. Work that is being moved anyway starts as soon as it can.
-    const start = Math.max(
-      moment,
-      freeAt.get(laneKey(job.resource_id, machine)) ?? 0,
-      upstreamFinish(job),
-      blocked.get(laneKey(job.resource_id, machine)) ?? 0,
-      moved ? 0 : ms(job.planned_start),
-    );
+    const start =
+      Math.max(
+        moment,
+        freeAt.get(lane) ?? 0,
+        upstreamFinish(job),
+        blocked.get(lane) ?? 0,
+        moved ? 0 : ms(job.planned_start),
+      ) + setup;
     const finish = start + rate * remaining;
     rows.push(
       base(job, {
@@ -285,7 +310,7 @@ export function replan({
         segment: split,
       }),
     );
-    freeAt.set(laneKey(job.resource_id, machine), finish);
+    freeAt.set(lane, finish);
     noteFinish(job.parent_lot, job.sequence, finish);
 
     const wasStart = ms(job.planned_start);

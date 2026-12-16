@@ -61,6 +61,18 @@ type Job = {
   section_name: string | null;
 };
 
+// AV-13.8 what the merge with the shift before did, said before Approve is pressed.
+type Carried = {
+  planned: number;
+  kept: number;
+  dropped: number;
+  reduced: number;
+  missing: number;
+  missingQuantity: number;
+  shift: { date: string; name: string } | null;
+  sentences: string[];
+};
+
 const clock = (value: string) =>
   value ? new Date(value).toISOString().slice(0, 16).replace('T', ' ') : '';
 
@@ -85,6 +97,7 @@ export function ShiftSchedule({
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [run, setRun] = useState<any>(null);
   const [preview, setPreview] = useState<Summary | null>(null);
+  const [carried, setCarried] = useState<Carried | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [items, setItems] = useState<Approval[]>([]);
   const [open, setOpen] = useState<{ approval: Approval; jobs: Job[] } | null>(null);
@@ -113,6 +126,7 @@ export function ShiftSchedule({
         setShifts(board.shifts ?? []);
         setRun(board.run ?? null);
         setPreview(board.preview ?? null);
+        setCarried(board.carried ?? null);
         setProblems(board.problems ?? []);
         setItems(list.items ?? []);
         if (shift === null && board.shifts?.length) setShift(Number(board.shifts[0].sequence));
@@ -239,6 +253,32 @@ export function ShiftSchedule({
           Held for materials: {preview.heldLots.join(', ')}. These stay in the revision with their
           reason and are not offered to any machine.
         </p>
+      ) : null}
+
+      {carried && (carried.dropped || carried.reduced || carried.missing) ? (
+        <div className="floor-card">
+          <h3>Read against the shift before</h3>
+          <p className="hint">
+            {carried.shift
+              ? `The last shift approved here was ${carried.shift.name} on ${carried.shift.date}. `
+              : ''}
+            What it made has been taken off this plan, so nothing is asked for twice. These{' '}
+            {carried.dropped + carried.reduced} operation
+            {carried.dropped + carried.reduced === 1 ? '' : 's'} differ from the published
+            calculation:
+          </p>
+          <ul>
+            {carried.sentences.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {carried.missing ? (
+            <p className="field-error">
+              {carried.missingQuantity} still has to be made on work this plan does not contain.
+              Check those orders before approving — approving will not carry them.
+            </p>
+          ) : null}
+        </div>
       ) : null}
 
       {problems.map((p) => (

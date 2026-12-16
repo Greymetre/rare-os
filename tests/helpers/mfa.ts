@@ -17,6 +17,15 @@ function otp(secret: string) {
 }
 // Enroll only explicitly disposable test stacks; never discover/read real users' OTP secrets.
 export async function completeTestMfa(page: Page, email: string) {
+  // The sign-in theme slides its card in over 320ms, and Playwright will not click a control
+  // that is still moving: under a loaded machine the retries outlast the action timeout and the
+  // run fails on an animation. The theme already honours `prefers-reduced-motion`, so the suite
+  // asks for that switch rather than reaching into the product's stylesheet -- but it asks for
+  // it HERE and not in the project's `use`, because the product honours it elsewhere too and
+  // the landing page stops its lever rotation under it, which `foundation.spec.ts` asserts.
+  // This helper is the one place every sign-in passes through, including the contexts a spec
+  // opens for its other people, which do not inherit the project's `use` anyway.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   let stage = '';
   await expect
     .poll(

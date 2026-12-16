@@ -1,3 +1,179 @@
+# Current handoff — 16 December 2026 (AV-13.9 — the floor's own work keeps its place)
+
+**Local, not pushed, and it adds no migration, no column and no permission code.** Full regression
+PASSED on 16 December 2026: 13/13 steps, **45/45 specs in 33.2m, 545 unit tests, 129 screens, 0
+rate-limiter waits**.
+
+It sits on top of AV-13.8 (also unpushed), which sits on `b3b723c`. **CI runs #57 (`de6a694`) and
+#58 (`b3b723c`) are green**, read from a pasted screenshot — but **LIVE has not been looked at for
+AV-13.6**, and the camera path on a real tablet is still verified by no test.
+
+AV-13.9 closes section 3's **point 7** and the part of **point 4** that was genuinely missing. With
+that, all seven points of the plan's section 3 are closed.
+
+## What it changes
+
+1. **Work the floor has started is never re-sequenced.** AV-9 already said "released work runs
+   first, in release order, and is never moved" — but it read `release_no`, and an operator never
+   touches that column: they report against an approved shift (AV-13.3). So an order could carry
+   hours of recorded work with no release number, and the next calculation would move it wherever
+   it liked: the queue on a lane changing under the hands of the person standing at the machine.
+   "Under way" is now two claims on two different facts, kept apart: **started** (the floor
+   reported — it _happened_, so it leads, in the order it was started) and then **released** (an
+   intention, in release order). Both are in the head of the plan, and the grouping and the
+   planner's manual order touch only `rest`, so neither can pull started work out of it. **No new
+   table**: which orders have started is summed from the report rows on every calculation, and the
+   schedule header says out loud how many orders it did not move.
+
+2. **A move that would change nothing is refused, with the reason.** With started work pinned at the
+   head, accepting a move of that order would alter nothing while Accept said "done" — which is
+   worse than a refusal, because a planner then stops reading proposals at all. A move _of_ a
+   started order and a move _next to_ one are both refused now (400, saying why), and the same rule
+   is asked twice: when the move is raised, and again on Accept — the request waits in an inbox, and
+   somebody can start that order in the meantime.
+
+3. **The replay pays for a changeover.** `packages/engines/replan.mjs` already was the constrained
+   forward pass point 4 described — predecessor structure, lanes, cycle minutes from the approved
+   window, outage, entered work, segments — standing beside the scheduler instead of inside it. The
+   one real gap was that it moved work to another lane without charging that lane's setup, which is
+   a finish time the floor cannot keep. Setup is charged now, and **only on moved work**: a lot
+   still in its own place already has the scheduler's changeover inside its approved window (AV-9's
+   `allocate`), so charging again would push the lane later every time a proposal was read. Which
+   item a lane is making is read from the **approved plan**, not from what the replay has laid so
+   far — a segment is often placed _before_ that lane's own work, so "what has been laid" is empty.
+
+## Two faults in the spec, one shape
+
+Once started work is pinned at the head, `items[0].order_ref` no longer says "nothing moved" — it
+says "the head is where it always was". Two assertions were written that way and both failed
+honestly; full-queue comparisons replaced them. The spec's plant also had only two orders and both
+were reported on, which would have left AV-13.7's proposal flow with nothing movable: two orders
+nobody touches (`WO3`, `WO4`) were added.
+
+## Two runs lost to the harness, not the feature
+
+Both were the suite describing an app it had changed or outrun, and both were caught by assertions
+already in place.
+
+- **A switch the product honours is not a test switch.** MFA enrollment was flaky because the
+  sign-in theme slides its card in over 320ms and Playwright will not click something still moving.
+  The theme honours `prefers-reduced-motion`, so the suite asked for it — in the project's `use`,
+  for every page. But the product honours it everywhere too: the landing page stops its lever
+  rotation for a reader who asked for less motion (WCAG 2.2.2), and `foundation.spec.ts` reads that
+  rotation. The switch now lives in `tests/helpers/mfa.ts`, the one place every sign-in passes
+  through, and a baseline test keeps it out of `playwright.config.ts`.
+- **An empty list is not an answer while the app is still loading.** `ui-audit` clicked each module
+  and counted `.module-group` straight away, but a module reports its menu to the sidebar only once
+  its own master data has answered — after the click. Every module came back "no screen tree" and
+  the whole app read as eight one-screen modules: **8 photographs instead of 129**, with "Loading
+  planning data…" on screen and no error, so nothing was recorded as a fault. `take()` now takes
+  its beat _before_ asking `networkidle`, and an empty sidebar is believed only after a grace. What
+  caught it was the floor written for exactly this day: `expect(shot).toBeGreaterThan(80)`.
+
+## Still to do
+
+- **The LIVE check for AV-13.6**, which adds no migration: LIVE should still report 54 migrations,
+  and the check is that the screens still open. **The camera path is verified by no test** and has
+  to be looked at by hand on a real tablet.
+- **AV-13.8 and AV-13.9 are both unpushed**, waiting on the user's word.
+
+---
+
+# Current handoff — 16 December 2026 (AV-13.8 — what the next shift inherits)
+
+**Local, not pushed, and it adds no migration, no column and no permission code.** Full regression
+PASSED on 16 December 2026: 13/13 steps, 45/45 specs in 33.5m, 536 unit tests, 129 screens.
+
+It sits on top of `b3b723c`. **CI runs #57 (`de6a694`, 37m 28s) and #58 (`b3b723c`, 37m 5s) are
+green**, read from a pasted screenshot — but **LIVE has not been looked at for AV-13.6**, and the
+camera path on a real tablet is still verified by no test.
+
+AV-13.8 closes the half of the plan's section 3, point 6 that AV-13.5 left open. AV-13.5 began
+saying what a shift left unfinished and stopped there: approving the next shift copied the
+published plan, and that plan was built hours earlier with every order planned whole. So the floor
+could be handed a plan asking for sixty when twenty were made that morning, and the only thing
+between an operator and making the same work twice was somebody reading one screen and retyping it
+into another.
+
+## What it changes
+
+1. **Approving a shift reconciles the plan with what the shift before it made.** An operation that
+   was finished is not offered again; one that was half made comes back for what is left; a
+   quantity never falls to or below zero, because a row asking a machine for nothing is a row
+   somebody has to learn to ignore. Rejects count as work done — an operation that cut twenty good
+   and spoiled five put twenty-five pieces through the machine, and what the five cost is the
+   remake list's question (AV-13.3), not a number hidden in a plan.
+
+2. **It matches on the parent lot and the step, never on the lot id — and that is why it needs no
+   rescheduling.** A re-plan splits a lot into `WO1` and `WO1~R1` mid-shift (AV-13.4), but a
+   segment is a device for getting through one shift: the production order behind it is still
+   open, so the next publication plans that order whole, under its own name. Matching on the parent
+   adds the two halves back together. Matching on the lot id would leave the segment homeless, and
+   giving it a place would mean re-running the plant's calendar inside a running shift — moving
+   work an operator has already started. **Section 3's point 4 is therefore still untouched.**
+
+3. **"What does it still owe" and "what may it touch" stay two questions.** Packing that made 30 of
+   an order of 60 is asked for 30. The shift report may say a smaller number is left to carry,
+   because cutting passed only its good pieces on and the ones it spoiled do not travel — that cap
+   is `inputQuantity`'s rule, applied at the machine every time the lane is read (AV-13.3). Writing
+   it into the plan here would be one rule kept in two places.
+
+4. **One shift is never subtracted twice.** "The shift before" means the last approval of a
+   _different_ shift. Approving again mid-shift writes the next revision of a shift that is already
+   running, whose reports are read across every one of its revisions (AV-13.4); subtracting them
+   here as well would ask the floor to make the same work twice. The spec approves one shift twice
+   and asserts both revisions draw the same quantities.
+
+5. **Nothing changes silently.** What was dropped, what was reduced and what is still open but
+   absent from the new plan are each named in a sentence on the screen that carries the Approve
+   button — before it is pressed, not in the revision afterwards. Open work the plan does not
+   contain is **not** carried: the cause is usually an order closed or taken out of the
+   publication, and that is the planner's to fix.
+
+6. **No table, no column, no permission.** What the last shift made is its reports; a stored
+   "carried forward" figure would be a second record of one fact and would drift at the first
+   correction. A baseline test refuses such a column in every migration. Approving a shift was
+   already `shopfloor.confirm`'s.
+
+Files: `packages/engines/handover.mjs` (+`.d.mts`, pure), `previousShift` and the merge in
+`packages/schema/shift-db.mjs`, the note in `apps/web/src/shift.tsx`, the handover figures in the
+audit entry in `apps/api/src/shift.controller.ts`, `tests/handover.test.mjs` (13), a baseline test,
+and an AV-13.8 section in `tests/availability-shift.spec.ts` (now titled AV-13.1 to AV-13.8).
+
+## Two faults this run found that had nothing to do with AV-13.8
+
+Both were green in CI the day before and red today, and both were the calendar.
+
+- **A `Date` compared as text sorts by the weekday.** `planned_start` arrives from Postgres as a
+  `Date`, and `String(date)` begins with the day name, so `"Thu Dec 17"` sorts before
+  `"Wed Dec 16"`. Three engines (`slip`, `report`, `shiftreport`) ordered a plan that way, so a lot
+  whose work crosses midnight took its slip quantity off the wrong operation — on the days of the
+  week whose names happen to sort the wrong way. Tue→Wed is fine; Wed→Thu is not, and today is the
+  16th. All three now compare time, a baseline test forbids the text comparison, and
+  `tests/slip.test.mjs` pins the day-boundary case.
+- **A fixture counted the month's days when claims come fortnightly.** `reach-expense` needs three
+  past days inside one claim period. It had been fixed once already for the 1st and 2nd of a month,
+  but periods run 1–15 and 16–end, so on the 16th the period was a day old and two of the days it
+  wanted were in the future — which the API rightly refuses. It now reads the period and works in
+  the one before when fewer than three of its days have passed.
+
+**A dependency gate also had to be cleared to run any of this.** A new advisory landed on `semver`
+(GHSA-rfgr-cjwv-66j6, ReDoS) in the **production** tree under `bullmq`. Production advisories are
+never accepted here, so `bullmq` was bumped 6.3.6 → 6.7.14, which npm names as the fix and which is
+not a major. `node scripts/audit.mjs` now reports no production advisories.
+
+## Still to do
+
+- **Section 3's point 4** — a constrained forward-pass replay that understands recorded work and
+  remaining-work segments, without touching the old path.
+- **Section 3's point 7** — released work must not silently re-sequence; an accepted proposal's
+  evaluation clock and record snapshot frozen.
+- **The LIVE check for AV-13.6**, which adds no migration: LIVE should still report 54 migrations,
+  and the check is that the screens still open. **The camera path is verified by no test** and has
+  to be looked at by hand on a real tablet.
+
+---
+
 # Current handoff — 15 December 2026 (AV-13.6 — the tablet this floor screen runs on)
 
 **Pushed to `main` on 15 December 2026 as `de6a694`.** It sits on top of `ca8eba1` (AV-13.7, migration

@@ -1,4 +1,10 @@
 import type { JobSummary, PlantAxis, ShiftWindow } from '../engines/shift.d.mts';
+import type { HandoverResult } from '../engines/handover.d.mts';
+
+export type CarriedNote = HandoverResult['totals'] & {
+  shift?: { date: string; name: string } | null;
+  sentences: string[];
+};
 
 export function plantShifts(db: any, siteId: string): Promise<any[]>;
 export function publishedRun(db: any, siteId: string): Promise<any | null>;
@@ -16,6 +22,16 @@ export function shiftBoard(
   window: ShiftWindow | null;
   problems: string[];
   preview: JobSummary | null;
+  carried: CarriedNote | null;
+}>;
+export function previousShift(
+  db: any,
+  siteId: string,
+  input: { date: string; sequence: number | string },
+): Promise<{
+  approval: any | null;
+  jobs: any[];
+  totals: Map<string, { good: number; reject: number }>;
 }>;
 export function latestApproval(db: any, siteId: string): Promise<any | null>;
 export function listApprovals(db: any, siteId: string, limit?: number): Promise<any[]>;
@@ -30,5 +46,11 @@ export function approveShift(
   input: { date: string; sequence: number | string },
 ): Promise<
   | { problems: string[] }
-  | { id: string; revision: number; summary: JobSummary; window: ShiftWindow }
+  | {
+      id: string;
+      revision: number;
+      summary: JobSummary;
+      window: ShiftWindow;
+      carried: CarriedNote;
+    }
 >;

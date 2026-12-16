@@ -26,5 +26,6 @@ export function moveProblems(input?: {
   against?: MoveBaseline;
   read?: MoveBaseline | null;
   ids?: string[] | null;
+  started?: Set<string> | null;
 }): string[];
 export function describeMove(question: MoveQuestion): string;

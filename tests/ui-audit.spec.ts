@@ -68,8 +68,12 @@ test('UI audit: a photograph of every screen', async ({ page }) => {
     // than pacing is wrong, and then the message is recorded as the fault it is.
     for (let attempt = 0; ; attempt++) {
       // Settle: the screens fetch on mount, and a photograph of a spinner tells nobody anything.
-      await page.waitForLoadState('networkidle').catch(() => undefined);
+      // The beat comes first and the settle second, in that order: React issues a screen's fetch
+      // after the click has painted, so asking whether the network is idle in the same breath as
+      // the click asks about a page that has not sent its request yet -- and the answer is a
+      // confident "yes" about a screen still showing "Loading…".
       await page.waitForTimeout(300);
+      await page.waitForLoadState('networkidle').catch(() => undefined);
       await page.screenshot({
         path: `.local/ui-${String(shot).padStart(3, '0')}-${slug(name)}.png`,
         fullPage: true,
@@ -120,6 +124,16 @@ test('UI audit: a photograph of every screen', async ({ page }) => {
     await take(`${module}-landing`);
 
     const groups = page.locator('.module-group');
+    // A module reports its menu to the sidebar once its own master data has answered, which is
+    // after the click, not with it. An empty sidebar is therefore believed only after the module
+    // has had a chance to fill it: reading the count straight away once turned the whole app into
+    // eight one-screen modules, 8 photographs instead of 129, because every module was still
+    // loading. A module that really has one screen waits here and finds nothing, which costs the
+    // walk a few seconds and is the cheaper of the two mistakes.
+    await groups
+      .first()
+      .waitFor({ state: 'attached', timeout: 5000 })
+      .catch(() => undefined);
     // A module without a screen tree is one screen, already photographed above.
     if (!(await groups.count())) {
       console.log(`[ui-audit] ${module}: no screen tree`);

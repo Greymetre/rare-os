@@ -44,10 +44,20 @@ export function routeOf(jobs, parentLot) {
 //
 // Held lots get no paper. A slip is an instruction to work a lot, and AV-13.1 already keeps a
 // held lot off every machine list; printing it would put a contradiction in somebody's hand.
+// A planned start comes back from Postgres as a `Date`, and `String(date)` begins with the
+// weekday -- so comparing two of them as text puts "Thu Dec 17" before "Wed Dec 16". The order
+// then depends on which day of the week the plan happens to fall on, which is why it was right
+// yesterday and wrong today. Compared as time, and an unreadable one sorts first rather than
+// landing anywhere.
+const startedAt = (value) => {
+  const at = Date.parse(String(value ?? ''));
+  return Number.isFinite(at) ? at : 0;
+};
+
 export function buildSlips(jobs = []) {
   const ordered = [...jobs].sort(
     (a, b) =>
-      String(a.planned_start).localeCompare(String(b.planned_start)) ||
+      startedAt(a.planned_start) - startedAt(b.planned_start) ||
       String(a.lot_id).localeCompare(String(b.lot_id)) ||
       Number(a.sequence) - Number(b.sequence),
   );

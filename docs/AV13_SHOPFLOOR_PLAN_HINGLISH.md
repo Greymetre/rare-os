@@ -65,6 +65,8 @@ Client ka message "availability aur scheduling mein kuch changes hain" — yeh w
    structure, machine counts, cycle minutes, setup — plus lane outage, entered work aur segments.
    Humein `scheduler.mjs` mein ek naya constrained-replay entry point chahiye, **purana path chhuye
    bina** (demo ne bhi exactly yahi kiya: `sfNormalForward` alag rakha).
+   _Ye **AV-13.4 ne** de diya — `packages/engines/replan.mjs`, scheduler ke bagal mein, purana path
+   bilkul chhue bina. Bacha hua ek hi tha — setup — jo **AV-13.9 ne** band kiya; neeche._
 
 5. **Material gate ab operator list tak pahunchega.** AV-8 ka conditional commit lots ko gated rakhta
    hai. Naya rule: _material-gated lot operator ki released machine list par aata hi nahi._ Yani gate
@@ -73,10 +75,13 @@ Client ka message "availability aur scheduling mein kuch changes hain" — yeh w
 6. **Shift clock.** Scheduler din ke minutes mein sochta hai. Shift report, carry-over aur "open next
    shift" ke liye shift boundaries chahiye. `calendar_shifts` master already hai — usse shift window
    derive karenge; schedule ko shift-wise todna **is milestone mein nahi** (warna AV-6 hil jaayega).
+   _AV-13.5 ne shift window aur carry-over list de di; "open next shift" **AV-13.8 ne** band kiya —
+   neeche._
 
 7. **Released work silently re-sequence na ho** — yeh rule AV-9 mein already hai, par ab woh
    per-operation reported work tak extend hoga, aur accepted proposal ka evaluation clock + record
    snapshot freeze hona chahiye, taki baad mein koi render dubara schedule na kar de.
+   _**AV-13.9 ne** band kiya; neeche._
 
 ## 4. Proposed milestones
 
@@ -259,6 +264,90 @@ baseline aur segment waise bhi naye sire se bante hain.
   se **verify nahi hota**; wo haath se dekhna padega.
 - **Tablet layout sirf floor screens par hai.** `.floor-touch` class My machine ke root par hai, to
   planner/finance screens ke control apne size par hain.
+
+### AV-13.8 ne jo tay kiya (section 3 ka point 6, bacha hua aadha)
+
+1. **Agli shift ko sirf bacha hua kaam milta hai.** AV-13.5 ne batana shuru kiya tha ki shift kya
+   adhoora chhod gayi, aur list wahin ruk gayi thi. Approve karna published plan ki **copy** likhta
+   tha, aur wo plan AV-6..AV-9 ne order **poora** maan kar banaya tha — ghante bhar pehle kya ban
+   chuka, isse usko koi matlab nahi. Natija: ek screen par list padho, doosri par type karo. Ab
+   approve karte waqt plan pichhli shift se mila kar likha jaata hai — poora ho chuka operation
+   dobara offer nahi hota, aadha hua utna hi aata hai jitna bacha hai.
+
+2. **Milan parent lot + step par, lot id par nahi — aur yahi re-schedule se bachata hai.** Beech
+   shift mein re-plan lot ko `WO1` aur `WO1~R1` kar deta hai (AV-13.4), par segment sirf ek shift
+   nikalne ka tareeka hai: peechhe wala production order abhi khula hai, to agla publication us
+   order ko poora, apne naam se plan karta hai. Parent par milane se split ke dono hisse jud kar
+   usi ek operation ko ghata dete hain. Lot id par milate to segment ka ghar hi na hota aur usko
+   jagah dene ke liye plant ka calendar dobara chalana padta — yaani chalu shift mein kisi ke haath
+   se shuru kiya hua operation hilana. **Section 3 ka point 4 (scheduler ko recorded work samajhna)
+   isliye abhi bhi khula hai, par AV-13.8 ko uski zaroorat nahi padi.**
+
+3. **Reject bhi bana hua kaam hai.** Jis operation ne 20 theek aur 5 kharab kiye, usne 25 piece
+   machine se nikale. 5 ko dobara maangna 60 ke order se 65 maangna hai. Kharab kitne ka pada — ye
+   remake list ka sawaal hai (AV-13.3), plan mein chhupa hua number nahi.
+
+4. **"Kitna owe karta hai" aur "kitna chhoo sakta hai" do alag sawaal hain.** Packing ne 60 ke order
+   mein se 20 kiye, to agli shift **40** maangti hai. Shift report usi waqt "38 carry karna hai"
+   kehti hai — aur dono theek hain: 40 wo hai jo ye operation order ka abhi bhi owe karta hai, 38 wo
+   jisko wo asal mein haath laga sakta hai, kyunki cutting ne 58 good pass kiye aur 2 kharab aage
+   jaate hi nahi. Ye cap `inputQuantity` ka rule hai jo **har baar lane padhte waqt** lagta hai
+   (AV-13.3); usko plan mein pakka kar dena wahi rule do jagah likhna hota, aur doosri copy pehli
+   correction par hi galat ho jaati.
+
+5. **Ek shift do baar nahi ghatati.** "Pichhli shift" ka matlab aakhri **doosri** shift hai. Beech
+   shift mein dobara approve karna usi chalu shift ki agli revision likhta hai, jiske reports waise
+   bhi har revision se pade jaate hain (AV-13.4) — wahan dobara ghatana floor se wahi kaam dobara
+   karwana hai. Spec isi ko pakadti hai: ek hi shift do baar approve karo, dono revision ki
+   quantities bilkul barabar.
+
+6. **Chupke se kuch nahi badalta.** Jo gira, jo ghata, aur jo khula hai par naye plan mein hai hi
+   nahi — teeno naam le kar usi screen par likhe jaate hain jahan Approve ka button hai, approve ke
+   baad wali revision mein nahi. Jo plan mein hai hi nahi use approve carry **nahi** karta: wajah
+   aksar band ho gaya order ya publication se nikla kaam hoti hai, aur wo planner ka theek karne ka
+   kaam hai, chupchaap lane chalu rakhne ka nahi.
+
+7. **Koi nayi table nahi, koi naya permission nahi.** Pichhli shift ne kya banaya — ye uske reports
+   hain (AV-13.3). Ek "carried forward" column ek hi fact ka doosra record hota aur pehli correction
+   par alag ho jaata; baseline test har migration mein aise column ko mana karta hai. Shift approve
+   karna pehle se `shopfloor.confirm` ka tha.
+
+### AV-13.9 ne jo tay kiya (section 3 ke point 4 ka bacha hua, aur point 7)
+
+1. **"Under way" ke do matlab hain, aur wo ek jaise nahi hain.** AV-9 ne use `release_no` se padha
+   tha. Operator us column ko chhoota hi nahi — wo approved shift ke saamne report karta hai
+   (AV-13.3) — to ek order par ghanton ka kaam ho sakta tha aur release number ek bhi nahi, aur
+   agli calculation use khiska deti: machine par khade bande ke haath se lane ki queue badal jaati.
+   Ab head mein pehle **started** kaam hai (floor ne report kiya; jis order mein shuru hua usi order
+   mein, kyunki ye _hua_ hai, socha hua nahi), uske baad **released** (iraada, release order mein).
+   Grouping aur planner ka manual order sirf `rest` ko chhute hain, to AV-7 ka manual order bhi
+   started kaam ko head se bahar nahi khinch sakta. Aur calculation ye **keh kar** deti hai, chupke
+   se nahi: "N order(s) the floor has already started run first".
+
+2. **Jo move kuch badalta hi nahi, usko mana karna chahiye.** Started kaam pin hai, to us order ka
+   move accept karne se plan mein kuch nahi badalta — par Accept kehta "ho gaya". Aisa proposal
+   refuse hone se bura hai: planner agla proposal padhna band kar deta hai. Ab wo request uthti hi
+   nahi, aur target bhi agar pin hai to wahi jawab — "before WO7" ka matlab hi nahi agar WO7 wahan
+   nahi jahan ye move pahunch sake. Ek hi rule do jagah se poocha jaata hai: uthte waqt, aur dobara
+   Accept par, kyunki sawaal inbox mein pada rehta hai aur usi beech koi us order par kaam shuru kar
+   sakta hai.
+
+3. **Replay us lane ka setup bharta hai jise item badalna pade.** AV-13.4 kaam doosri lane par daal
+   deta tha par changeover charge nahi karta tha — yaani aisa finish time ka waada jo floor nibha hi
+   nahi sakta. Ab setup lagta hai, aur **sirf moved kaam par**: jo lot apni jagah par hai uski
+   approved window mein scheduler ka changeover pehle se hai, dobara lagana us lane ko har baar
+   proposal padhne par aage khiska dega. Lane kya bana rahi hai ye approved plan se padha jaata hai,
+   is baat se nahi ki replay ne ab tak us lane par kya rakha — segment aksar us lane ke apne kaam se
+   _pehle_ rakha jaata hai.
+
+4. **Point 4 ka bada hissa AV-13.4 pehle hi de chuka tha.** `replan.mjs` wahi constrained replay hai
+   jo plan maang raha tha — routed units, predecessor structure, lanes, cycle minutes, lane outage,
+   entered work, segments — scheduler ke **bagal mein**, purana path chhue bina. Plan ne use
+   `scheduler.mjs` ke andar maanga tha; jagah alag hai, shakal wahi. Bacha hua sirf setup tha.
+
+5. **Koi nayi table nahi.** Kaunsa order floor ne shuru kiya — ye reports se har baar joda jaata
+   hai. Ek `started_on_floor` column ek hi fact ka doosra record hota, aur pehli correction par alag
+   ho jaata; baseline test har migration mein aise column ko mana karta hai.
 
 ## 5. Parity ka tareeka (Nilkamal rule)
 

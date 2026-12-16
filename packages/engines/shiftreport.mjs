@@ -19,6 +19,16 @@ import { inputQuantity, isDone, nothingToWork, operationKey, reported } from './
 // nobody walks a floor asking every machine how it is doing.
 export const SILENT_MINUTES = 30;
 
+// A planned start comes back from Postgres as a `Date`, and `String(date)` begins with the
+// weekday -- so comparing two of them as text puts "Thu Dec 17" before "Wed Dec 16". The order
+// then depends on which day of the week the plan happens to fall on, which is why it was right
+// yesterday and wrong today. Compared as time, and an unreadable one sorts first rather than
+// landing anywhere.
+const startedAt = (value) => {
+  const at = Date.parse(String(value ?? ''));
+  return Number.isFinite(at) ? at : 0;
+};
+
 const number = (value) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
@@ -240,7 +250,7 @@ export function shiftReport({ jobs = [], totals = new Map() } = {}) {
   return {
     rows: rows.sort(
       (a, b) =>
-        String(a.plannedStart).localeCompare(String(b.plannedStart)) ||
+        startedAt(a.plannedStart) - startedAt(b.plannedStart) ||
         a.lotId.localeCompare(b.lotId) ||
         a.sequence - b.sequence,
     ),

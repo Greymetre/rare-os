@@ -323,3 +323,66 @@ test('AV-13.4 a re-plan plans what the operation can make, not what the plan onc
   assert.equal(find(split.rows, 'WO1', 20).quantity, 20);
   assert.equal(find(split.rows, 'WO1~R1', 20).quantity, 38);
 });
+
+test('AV-13.9 a lane that has to change item is charged for its setup', () => {
+  // CUT machine 1 stops at 06:30 with 20 of WO1 made. The remainder moves to machine 2, which is
+  // in the middle of WO2 — a different item. A real machine does not take the next item without
+  // being changed over, and a proposal that promises a finish without that time is a proposal
+  // the floor cannot keep.
+  const jobs = baseline().map((j) => ({
+    ...j,
+    item_id: j.parent_lot === 'WO1' ? 'FG1' : 'FG2',
+  }));
+  const totals = tallies([entry('WO1', 10, 20)]);
+  const stops = [stop()];
+  const free = replan({ jobs, totals, stops, machines, now: Date.parse(NOW) });
+  const paid = replan({
+    jobs,
+    totals,
+    stops,
+    machines,
+    changeovers: new Map([['cut', 30]]),
+    now: Date.parse(NOW),
+  });
+
+  const moved = (out) => out.rows.find((r) => r.segment === true);
+  assert.ok(moved(free), 'the remainder is a segment of its own');
+  assert.equal(Number(moved(free).machine), 2);
+  assert.equal(
+    Date.parse(moved(paid).plannedStart) - Date.parse(moved(free).plannedStart),
+    30 * 60000,
+    'the segment waits the changeover out before it starts',
+  );
+
+  // The same item needs no change, so nothing is charged for it.
+  const sameItem = jobs.map((j) => ({ ...j, item_id: 'FG1' }));
+  const together = replan({
+    jobs: sameItem,
+    totals,
+    stops,
+    machines,
+    changeovers: new Map([['cut', 30]]),
+    now: Date.parse(NOW),
+  });
+  assert.equal(moved(together).plannedStart, moved(free).plannedStart);
+});
+
+test('AV-13.9 a lot that nothing happened to is not charged a second time', () => {
+  // The approved window already has the scheduler's changeover inside it (AV-9's `allocate`).
+  // Charging again would push a lane nothing happened to later every time the proposal was read,
+  // so the setup is paid only on work this proposal moves.
+  const jobs = baseline().map((j) => ({
+    ...j,
+    item_id: j.parent_lot === 'WO1' ? 'FG1' : 'FG2',
+  }));
+  const of = (changeover) =>
+    replan({
+      jobs,
+      totals: tallies([]),
+      stops: [],
+      machines,
+      changeovers: new Map([['cut', changeover]]),
+      now: Date.parse(NOW),
+    }).rows.map((r) => [r.lotId, r.sequence, r.plannedStart]);
+  assert.deepEqual(of(30), of(0));
+});

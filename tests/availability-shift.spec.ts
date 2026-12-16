@@ -47,7 +47,7 @@ const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOSt
 // second pair of orders: the revision AV-13.1 already froze is exactly the data a slip is made
 // of -- one released lot and one held one -- and the browser suite is close enough to its time
 // guard that a duplicate setup is a cost with nothing bought.
-test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, and the shift signed off', async ({
+test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, the shift signed off, and what the next one inherits', async ({
   page,
   browser,
   request,
@@ -1664,12 +1664,64 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     // nothing left to re-sequence. Everything above has been reported against this shift, so
     // re-sequencing the plant now would take a half-finished operation out of somebody's hands.
     // AV-9's move committed on the spot. From here it asks.
+    // Two orders nobody has touched. Until AV-13.9 this plant had only the two the floor was
+    // working on, and a planner re-sequencing a plant where **every** order is in progress is a
+    // situation with no answer: there is nothing left to move. Both are made on FG2, which has a
+    // single cutting operation, so neither adds a second packing job to any later assertion.
+    // They are not published, so the approved shifts below are drawn from the same calculation
+    // they always were.
+    await upload(
+      'production_orders',
+      [
+        'plant,order_no,item,quantity,start_date,due_date,order_type,reference',
+        `${plant},${p}-WO3,${p}FG2,40,,${day(3)},PCMT,`,
+        `${plant},${p}-WO4,${p}FG2,40,,${day(4)},PCMT,`,
+      ].join('\n'),
+    );
     await ok('planning/runs', 'POST', {});
     const beforeMove = await recalculated();
     const planNow = await ok(`plants/${plantId}/decisions`);
     const queue = (await ok(`plants/${plantId}/schedule`)).items.map((o: any) => o.order_ref);
-    expect(queue.length).toBeGreaterThan(1);
-    const [headOrder, follower] = queue;
+
+    // ---------- AV-13.9 the plan does not move work the floor has started ----------
+    // AV-9 read "under way" off `release_no`, which an operator never touches: they report
+    // against the approved shift. So an order could carry hours of work and still be free to be
+    // re-sequenced, which moves a lane's queue under somebody standing at the machine.
+    const touched = [`${p}-WO1`, `${p}-WO2`];
+    expect(queue.slice(0, touched.length).slice().sort()).toEqual(touched.slice().sort());
+    expect(queue.slice(touched.length)).toEqual([`${p}-WO3`, `${p}-WO4`]);
+    // And the planner is told, rather than left to notice that the order of work is partly not
+    // theirs any more.
+    expect(
+      ((await ok(`plants/${plantId}/schedule`)).header?.messages ?? []).join(' '),
+      'the calculation says what the floor fixed',
+    ).toMatch(/2 order\(s\) the floor has already started run first/);
+
+    const headOrder = `${p}-WO3`,
+      follower = `${p}-WO4`;
+
+    // Asking to move work the floor has started is refused, not turned into a proposal. The
+    // calculation would not move it, so accepting would change nothing and report that it had --
+    // and a planner who accepts a proposal that does nothing stops reading the next one.
+    for (const [moved, target, says] of [
+      [`${p}-WO1`, headOrder, `${p}-WO1 is already being worked on the floor`],
+      [follower, `${p}-WO2`, `${p}-WO2 is already being worked on the floor`],
+    ] as const)
+      await rejected(
+        `plants/${plantId}/decisions/move`,
+        'POST',
+        {
+          order: moved,
+          target,
+          position: 'before',
+          runNo: Number(beforeMove.current.run_no),
+          version: planNow.version,
+        },
+        400,
+        new RegExp(says.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      );
+    // Nothing was raised by either refusal: a question nobody can answer is not put in an inbox.
+    expect((await ok(`plants/${plantId}/move-requests`)).items.length).toBe(0);
     const askMove = {
       order: follower,
       target: headOrder,
@@ -1681,7 +1733,11 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     expect(moveAsk.decisionNo).toBe(null);
     expect(moveAsk.message).toMatch(/so the move is a proposal/);
     // And nothing moved. That is the whole of it: the floor keeps the order it is working to.
-    expect((await ok(`plants/${plantId}/schedule`)).items[0].order_ref).toBe(headOrder);
+    // The whole queue is compared, not just its head -- since AV-13.9 the head is the work the
+    // floor has started, which would read as "unchanged" however much moved behind it.
+    expect((await ok(`plants/${plantId}/schedule`)).items.map((o: any) => o.order_ref)).toEqual(
+      queue,
+    );
 
     const movePath = `plants/${plantId}/move-requests`;
     const moveRow = (await ok(movePath)).items.find((m: any) => m.requestNo === moveAsk.requestNo);
@@ -1750,7 +1806,14 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     expect(moveDone.decisionNo).toBeGreaterThan(0);
     expect(moveDone.message).toMatch(/accepted as decision/);
     await recalculated();
-    expect((await ok(`plants/${plantId}/schedule`)).items[0].order_ref).toBe(follower);
+    // The move happened -- behind the work the floor is on. Since AV-13.9 the head of the plan is
+    // what the machines are running, so "first" is no longer the test of whether a move took
+    // effect: the test is that the two orders changed places and the head did not move at all.
+    const queueAfterMove = (await ok(`plants/${plantId}/schedule`)).items.map(
+      (o: any) => o.order_ref,
+    );
+    expect(queueAfterMove.slice(0, touched.length)).toEqual(queue.slice(0, touched.length));
+    expect(queueAfterMove.slice(touched.length)).toEqual([follower, headOrder]);
     // Answered once. Asking the same request again is not a second move.
     await rejected(
       `${movePath}/${moveRow.id}/accept`,
@@ -1863,6 +1926,122 @@ test('AV-13.1 to AV-13.5 the approved shift, its paper, what a machine reports, 
     expect(after135.history.length).toBe(2);
     expect(after135.confirmationState.state).toBe('confirmed');
     expect(Number(after135.history[1].entries)).toBeLessThan(Number(after135.history[0].entries));
+
+    // ---------- AV-13.8 what the next shift inherits from this one ----------
+    // The morning is over and the night shift is approved off the same publication. That
+    // publication knows nothing about what was made: AV-6..AV-9 planned every order whole, hours
+    // ago. Without the merge the night shift is handed the morning's work again at full quantity,
+    // and the only thing between an operator and cutting the same sixty twice is somebody reading
+    // the day shift's report off one screen and retyping it into another.
+    const dayRow = (await ok(`plants/${plantId}/shift-approvals`)).items.find(
+      (i: any) => Number(i.shift_sequence) === 1,
+    );
+    const dayJobs = (await ok(`plants/${plantId}/shift-approvals/${dayRow.id}`)).jobs;
+    const night8 = await ok(`plants/${plantId}/shift-approvals`, 'POST', {
+      date: day(0),
+      shift: 2,
+    });
+    const carried8 = night8.carried;
+    // Every assertion below is given the figures it judged. A handover that comes out wrong is a
+    // sentence somebody has to read, so a failure that only says "false" costs a whole run.
+    const said = JSON.stringify(carried8);
+    expect(carried8.dropped + carried8.reduced, said).toBeGreaterThan(0);
+    expect(carried8.sentences.length, said).toBe(
+      carried8.dropped + carried8.reduced + carried8.missing,
+    );
+
+    // WO2 was cut to the last piece this morning and closed, so the night shift is not offered it
+    // again -- not at sixty, and not at zero either. A row asking a machine for nothing is a row
+    // somebody on the floor has to work out how to ignore.
+    expect(
+      carried8.sentences.some(
+        (line: string) => line.includes(`${p}-WO2`) && line.includes('was finished last shift'),
+      ),
+      said,
+    ).toBe(true);
+    const nightJobs = (await ok(`plants/${plantId}/shift-approvals/${night8.id}`)).jobs;
+    const drawn = JSON.stringify(
+      nightJobs.map((j: any) => [j.lot_id, j.sequence, Number(j.quantity)]),
+    );
+    expect(
+      nightJobs.some((j: any) => String(j.lot_id).startsWith(`${p}-WO2`)),
+      drawn,
+    ).toBe(false);
+    for (const j of nightJobs) expect(Number(j.quantity), drawn).toBeGreaterThan(0);
+
+    // The operation that was half made comes back for what is left of **its own** work.
+    //
+    // That is not the same number the shift report printed as "still to carry", and both are
+    // right: this one is how much of the order the operation still owes, that one is how much it
+    // can actually touch, because cutting passed only its good pieces on and the ones it spoiled
+    // do not travel. The second is `inputQuantity`'s rule, applied at the machine every time the
+    // lane is read (AV-13.3). Baking it into the plan here would be the same rule written twice,
+    // and the second copy goes wrong the first time an entry is corrected.
+    // WO1 is an order of 60. Whatever packing got through today, the night shift asks for the
+    // rest of it -- read from the reports rather than written down here, because a number typed
+    // into a test is a second record of the same fact and goes wrong the same way the plan did.
+    const packed8 = nightJobs.find((j: any) => j.operation_code === 'PACK');
+    const packedToday = Number(
+      sql(`SELECT coalesce(sum(r.good_quantity + r.reject_quantity),0)::int
+             FROM operation_reports r
+             JOIN report_sessions s ON s.id = r.session_id
+             JOIN shift_approvals a ON a.id = s.approval_id
+            WHERE a.site_id='${plantId}' AND a.shift_sequence=1
+              AND s.sequence=${Number(packed8.sequence)}`),
+    );
+    expect(
+      packedToday,
+      'the day shift packed nothing, so there is no handover to read',
+    ).toBeGreaterThan(0);
+    expect(Number(packed8.quantity), drawn).toBe(60 - packedToday);
+    // And the sentence the planner reads says the same number as the plan it describes.
+    expect(carried8.sentences.join(' | '), said).toMatch(
+      new RegExp(`so this shift asks for ${Number(packed8.quantity)}\\.`),
+    );
+    // A lot split across two lanes this morning is matched on its parent, so the night plan draws
+    // the order under its own name rather than carrying a segment that belongs to one shift.
+    expect(
+      nightJobs.every((j: any) => !String(j.lot_id).includes('~')),
+      drawn,
+    ).toBe(true);
+    expect(
+      nightJobs.reduce((n: number, j: any) => n + Number(j.quantity), 0),
+      drawn,
+    ).toBeLessThan(dayJobs.reduce((n: number, j: any) => n + Number(j.quantity), 0));
+
+    // Approving again writes the next revision of a shift that may already be running, and that
+    // shift's own reports are read across every one of its revisions (AV-13.4). Subtracting them
+    // here as well would ask the floor to make the same work twice, so a second approval of the
+    // same shift reads the same plan.
+    const again8 = await ok(`plants/${plantId}/shift-approvals`, 'POST', {
+      date: day(0),
+      shift: 2,
+    });
+    expect(Number(again8.revision)).toBe(Number(night8.revision) + 1);
+    expect(again8.carried).toEqual(carried8);
+    const row = (j: any) => `${j.lot_id}|${j.sequence}|${Number(j.quantity)}`;
+    const again8Jobs = (await ok(`plants/${plantId}/shift-approvals/${again8.id}`)).jobs;
+    expect(again8Jobs.map(row).sort()).toEqual(nightJobs.map(row).sort());
+
+    // Nothing changes silently. The planner reads what the merge did on the screen that carries
+    // the Approve button, before pressing it -- not in the revision afterwards.
+    await roomToRead();
+    await openScreen(page, 'Shift schedule');
+    await page.getByLabel('Plant').selectOption({ label: `Plant ${plant} (${plant})` });
+    await page.getByLabel('Shift date').fill(day(0));
+    await page
+      .getByRole('combobox', { name: 'Shift', exact: true })
+      .selectOption({ label: 'C (22:00–06:00)' });
+    await expect(
+      page.getByRole('heading', { name: 'Read against the shift before' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`so this shift asks for ${Number(packed8.quantity)}\\.`)),
+    ).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`${p}-WO2 step \\d+ \\([A-Z]+\\) was finished last shift`)),
+    ).toBeVisible();
+    await page.screenshot({ path: '.local/ui-av13-8-handover.png', fullPage: true });
   } finally {
     for (const context of made.contexts) await context?.close();
     for (const identityId of made.identities)

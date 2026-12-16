@@ -224,3 +224,85 @@ test('buffers: a made item at planned loading scales its zones and times its pla
   assert.equal(stuck.zones.topOfGreen, 186);
   assert.match(stuck.messages.join(' '), /unbounded at the planned loading/);
 });
+
+// ---------- AV-13.9 work the floor has started ----------
+
+test('an order the floor has started runs first, and the calculation does not move it', () => {
+  // Three orders in due-date order. The floor started the last of them an hour ago — and nobody
+  // released anything, because an operator reports against the approved shift and never touches
+  // a release number (AV-13.3). Read off `release_no` alone, as AV-9 did, this order is free to
+  // be re-sequenced, which moves a lane's queue under somebody standing at the machine.
+  const book = [
+    order('O1', 'A', 10, '2026-01-05', 5),
+    order('O2', 'B', 10, '2026-01-06', 6),
+    order('O3', 'B', 10, '2026-01-07', 7),
+  ];
+  const free = schedulePlant({ orders: book, routings, resources, dayMinutes: 480 });
+  assert.deepEqual(free.sequence, ['O1', 'O2', 'O3']);
+  assert.equal(free.startedOrders, 0);
+
+  const pinned = schedulePlant({
+    orders: book,
+    routings,
+    resources,
+    dayMinutes: 480,
+    started: new Map([['O3', 1000]]),
+  });
+  assert.deepEqual(pinned.sequence, ['O3', 'O1', 'O2']);
+  assert.equal(pinned.startedOrders, 1);
+});
+
+test('started work is ordered by when it started, and sits ahead of released work', () => {
+  // Two claims, and they are not the same claim. "The floor started this" is a thing that
+  // happened; "a planner released this" is a thing that was intended. The first goes first.
+  const book = [
+    { ...order('O1', 'B', 10, '2026-01-05', 5), releaseNo: 1 },
+    order('O2', 'B', 10, '2026-01-06', 6),
+    order('O3', 'B', 10, '2026-01-07', 7),
+  ];
+  const s = schedulePlant({
+    orders: book,
+    routings,
+    resources,
+    dayMinutes: 480,
+    started: new Map([
+      ['O3', 2000],
+      ['O2', 1000],
+    ]),
+  });
+  assert.deepEqual(s.sequence, ['O2', 'O3', 'O1']);
+  assert.equal(s.startedOrders, 2);
+});
+
+test("a planner's manual order cannot pull started work out of the head", () => {
+  // AV-7 lets a planner set the order of work. It applies to the work that has not begun: the
+  // head is not a preference, it is a report of where the plant actually is.
+  const book = [
+    order('O1', 'B', 10, '2026-01-05', 5),
+    order('O2', 'B', 10, '2026-01-06', 6),
+    order('O3', 'B', 10, '2026-01-07', 7),
+  ];
+  const s = schedulePlant({
+    orders: book,
+    routings,
+    resources,
+    dayMinutes: 480,
+    started: new Map([['O3', 1000]]),
+    plan: { manualOrder: ['O1', 'O2', 'O3'], groups: [], releases: new Map() },
+  });
+  assert.equal(s.sequence[0], 'O3');
+  assert.deepEqual(s.sequence, ['O3', 'O1', 'O2']);
+});
+
+test('an order the caller knows nothing about is simply not started', () => {
+  const book = [order('O1', 'B', 10, '2026-01-05', 5), order('O2', 'B', 10, '2026-01-06', 6)];
+  const s = schedulePlant({
+    orders: book,
+    routings,
+    resources,
+    dayMinutes: 480,
+    started: new Map([['O9', 1000]]),
+  });
+  assert.deepEqual(s.sequence, ['O1', 'O2']);
+  assert.equal(s.startedOrders, 0);
+});

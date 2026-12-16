@@ -329,6 +329,37 @@ export async function loadDowntime(db, siteId = null) {
   return out;
 }
 
+// AV-13.9 which orders the floor has actually started, and when it started each.
+//
+// AV-9 read "under way" off `release_no`, and an operator never touches that column: they report
+// against the approved shift (AV-13.3). An order can therefore have hours of work on it and no
+// release number, and the next calculation would be free to re-sequence it -- moving a lane's
+// queue under somebody standing at the machine. The earliest report is what orders them, because
+// the claim being made is "this happened", not "this was intended".
+//
+// Nothing is stored. The answer is summed from the report rows every time, like every other
+// floor figure since AV-13.3.
+export async function loadStartedWork(db, siteId = null) {
+  const out = new Map();
+  for (const r of (
+    await db.query(
+      `SELECT a.site_id, j.production_order_id, min(r.reported_at) AS first_report
+         FROM operation_reports r
+         JOIN report_sessions s ON s.id = r.session_id
+         JOIN shift_approvals a ON a.id = s.approval_id
+         JOIN shift_jobs j ON j.approval_id = s.approval_id
+          AND j.lot_id = s.lot_id AND j.sequence = s.sequence
+        WHERE ($1::uuid IS NULL OR a.site_id = $1)
+        GROUP BY a.site_id, j.production_order_id`,
+      [siteId],
+    )
+  ).rows) {
+    if (!out.has(r.site_id)) out.set(r.site_id, new Map());
+    out.get(r.site_id).set(r.production_order_id, Date.parse(String(r.first_report)));
+  }
+  return out;
+}
+
 // Downtime on the schedule axis: a date becomes a day index; a past date stops the first day.
 export const downtimeOn = (rows, dates) =>
   (rows ?? [])
@@ -509,6 +540,7 @@ export async function scheduleSites(
   const actionsBySite = await loadExpediteActions(db);
   const plansBySite = await loadOrderPlans(db);
   const downtimeBySite = await loadDowntime(db);
+  const startedBySite = await loadStartedWork(db);
   const codes = new Map(
     (
       await db.query('SELECT id,code FROM items WHERE id=ANY($1::uuid[])', [
@@ -543,6 +575,7 @@ export async function scheduleSites(
       clubWindowDays: plant.settings.club_window_days,
       plan: planOf(sequences.get(siteId), dates),
       downtime: downtimeOn(downtimeBySite.get(siteId), dates),
+      started: startedBySite.get(siteId) ?? new Map(),
     });
     if (s.groupingExhausted)
       messages.push(
@@ -551,6 +584,12 @@ export async function scheduleSites(
     if (sequences.get(siteId)?.manual_order?.length)
       messages.push(
         'The order of work was set by a planner; new orders are placed by due date among them.',
+      );
+    // Said out loud, because a plant whose order of work is partly fixed by what is already on
+    // the machines reads differently from one this calculation chose freely.
+    if (s.startedOrders)
+      messages.push(
+        `${s.startedOrders} order(s) the floor has already started run first, in the order they were started, and this calculation did not move them.`,
       );
     const horizon = Math.min(
       dates.length,
@@ -1020,6 +1059,10 @@ export async function decisionContext(db, siteId) {
     dayMinutes: D,
     clubWindowDays: plant.settings.club_window_days,
     downtime: downtimeOn((await loadDowntime(db, siteId)).get(siteId), dates),
+    // Every preview on this screen is built from the same book as the calculation itself, so a
+    // preview that re-sequenced started work would show the planner a plan the plant would never
+    // produce -- and they would accept it.
+    started: (await loadStartedWork(db, siteId)).get(siteId) ?? new Map(),
   };
   const schedule = schedulePlant({ ...base, plan });
   const ctx = {

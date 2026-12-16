@@ -11,6 +11,10 @@ export default defineConfig({
     baseURL: env.APP_URL,
     headless: true,
     actionTimeout: 15000,
+    // `reducedMotion` is deliberately NOT set here: the product honours that switch, so asking
+    // for it everywhere would silence behaviour the suite is meant to read (the landing page
+    // stops its lever rotation for a reader who asked for less motion). It is asked for on the
+    // sign-in page alone, in `tests/helpers/mfa.ts`.
     channel: 'chrome',
     trace: 'off',
     screenshot: 'only-on-failure',

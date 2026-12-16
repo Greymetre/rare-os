@@ -27,10 +27,13 @@ export async function reportedEvents(db, approvalIds) {
 async function jobsOf(db, approvalId) {
   return (
     await db.query(
-      `SELECT parent_lot, lot_id, sequence, operation_code, resource_id, machine,
-              production_order_id, quantity, planned_start, planned_finish,
-              material_released, gate_reason
-         FROM shift_jobs WHERE approval_id = $1`,
+      // AV-13.9 the item comes with the job, because a lane that changes item loses its setup
+      // time and the replay has to pay for it.
+      `SELECT j.parent_lot, j.lot_id, j.sequence, j.operation_code, j.resource_id, j.machine,
+              j.production_order_id, j.quantity, j.planned_start, j.planned_finish,
+              j.material_released, j.gate_reason, o.item_id
+         FROM shift_jobs j JOIN production_orders o ON o.id = j.production_order_id
+        WHERE j.approval_id = $1`,
       [approvalId],
     )
   ).rows;
@@ -47,11 +50,17 @@ async function entriesOf(db, approvalIds) {
   ).rows;
 }
 
-async function machineCounts(db, siteId) {
+async function laneRows(db, siteId) {
   const rows = (
-    await db.query('SELECT id, machine_count FROM resources WHERE site_id = $1', [siteId])
+    await db.query(
+      'SELECT id, machine_count, changeover_minutes FROM resources WHERE site_id = $1',
+      [siteId],
+    )
   ).rows;
-  return new Map(rows.map((r) => [r.id, Number(r.machine_count)]));
+  return {
+    machines: new Map(rows.map((r) => [r.id, Number(r.machine_count)])),
+    changeovers: new Map(rows.map((r) => [r.id, Number(r.changeover_minutes ?? 0)])),
+  };
 }
 
 const REQUEST = `SELECT q.*, a.revision AS current_revision,
@@ -122,14 +131,21 @@ export async function proposalFor(db, siteId, requestId, { now = new Date() } = 
   if (!approval) return { request, problems: ['No shift is approved for this plant.'] };
 
   const ids = await shiftRevisionIds(db, approval.id);
-  const [jobs, entries, stops, machines, events] = await Promise.all([
+  const [jobs, entries, stops, lanes, events] = await Promise.all([
     jobsOf(db, approval.id),
     entriesOf(db, ids),
     openStopRows(db, siteId),
-    machineCounts(db, siteId),
+    laneRows(db, siteId),
     reportedEvents(db, ids),
   ]);
-  const proposal = replan({ jobs, totals: tallies(entries), stops, machines, now });
+  const proposal = replan({
+    jobs,
+    totals: tallies(entries),
+    stops,
+    machines: lanes.machines,
+    changeovers: lanes.changeovers,
+    now,
+  });
   return {
     request,
     // What the planner is being shown this against. Accept has to be handed both numbers back.

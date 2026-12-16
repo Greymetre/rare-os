@@ -2,7 +2,10 @@
 // The rules live in packages/engines/shift.mjs; this file only reads and writes.
 
 import { randomUUID } from 'node:crypto';
+import { handover, handoverSentences } from '../engines/handover.mjs';
+import { tallies } from '../engines/report.mjs';
 import { approvalProblems, buildJobs, jobSummary, shiftWindow } from '../engines/shift.mjs';
+import { shiftRevisionIds } from './report-db.mjs';
 
 // A plant's clock is recorded in UTC. Availability has no per-plant timezone yet — Reach solved
 // the same thing with a settings column — so the composition is pinned here rather than left to
@@ -91,14 +94,33 @@ export async function shiftBoard(db, siteId, { date = null, sequence = null } = 
   const operations = run ? await runOperations(db, run.run_id, siteId) : [];
   const problems = approvalProblems({ run, shifts, operations, window: chosen ? window : null });
   let preview = null;
+  let carried = null;
   if (run && operations.length) {
     const [axis, orders] = await Promise.all([
       runAxis(db, run.run_id, siteId),
       runOrders(db, run.run_id, siteId),
     ]);
-    preview = jobSummary(buildJobs({ operations, orders, plant: axis }));
+    const built = buildJobs({ operations, orders, plant: axis });
+    // What the merge with the shift before will do, said before Approve rather than after. A
+    // planner who learns on the next screen that a third of the plan vanished has been told, not
+    // asked.
+    if (window) {
+      const before = await previousShift(db, siteId, {
+        date: window.date,
+        sequence: window.sequence,
+      });
+      const merged = handover({ jobs: built, before: before.jobs, totals: before.totals });
+      preview = jobSummary(merged.jobs);
+      carried = {
+        ...merged.totals,
+        shift: before.approval
+          ? { date: before.approval.shift_date, name: before.approval.shift_name }
+          : null,
+        sentences: handoverSentences(merged),
+      };
+    } else preview = jobSummary(built);
   }
-  return { run, shifts, latest, window, problems, preview };
+  return { run, shifts, latest, window, problems, preview, carried };
 }
 
 export async function latestApproval(db, siteId) {
@@ -153,6 +175,47 @@ export async function approvalDetail(db, approvalId) {
   return { approval, jobs };
 }
 
+// AV-13.8 what the shift before this one was given, and what it made.
+//
+// "Before" means the last approval of a **different** shift. Approving again mid-shift writes a
+// new revision of the shift that is already running, and that shift's reports are read across
+// every one of its revisions (AV-13.4) -- subtracting them here as well would ask the floor to
+// make the same work twice. The rows read are the newest revision's, since an older revision was
+// superseded, while the entries are read across all of them, because an operator reported
+// against whichever revision was current when they pressed Save.
+export async function previousShift(db, siteId, { date, sequence }) {
+  const approval = (
+    await db.query(
+      `SELECT id, to_char(shift_date,'YYYY-MM-DD') AS shift_date, shift_sequence, shift_name, revision
+         FROM shift_approvals
+        WHERE site_id=$1 AND NOT (shift_date=$2::date AND shift_sequence=$3)
+        ORDER BY revision DESC LIMIT 1`,
+      [siteId, date, sequence],
+    )
+  ).rows[0];
+  if (!approval) return { approval: null, jobs: [], totals: new Map() };
+  const ids = await shiftRevisionIds(db, approval.id);
+  const [jobs, entries] = await Promise.all([
+    db
+      .query(
+        `SELECT parent_lot, lot_id, sequence, operation_code, resource_id, machine,
+                production_order_id, quantity, material_released
+           FROM shift_jobs WHERE approval_id=$1`,
+        [approval.id],
+      )
+      .then((r) => r.rows),
+    db
+      .query(
+        `SELECT s.lot_id, s.sequence, r.good_quantity, r.reject_quantity
+           FROM operation_reports r JOIN report_sessions s ON s.id = r.session_id
+          WHERE s.approval_id = ANY($1::uuid[])`,
+        [ids],
+      )
+      .then((r) => r.rows),
+  ]);
+  return { approval, jobs, totals: tallies(entries) };
+}
+
 // Freeze one shift. Every row is copied, because the calculation it came from is deleted once a
 // newer publication replaces it and it falls out of the run retention window.
 export async function approveShift(db, actor, siteId, { date, sequence }) {
@@ -168,11 +231,26 @@ export async function approveShift(db, actor, siteId, { date, sequence }) {
     runAxis(db, run.run_id, siteId),
     runOrders(db, run.run_id, siteId),
   ]);
-  const jobs = buildJobs({ operations, orders, plant: axis });
-  if (!jobs.length)
+  const built = buildJobs({ operations, orders, plant: axis });
+  if (!built.length)
     return {
       problems: [
         'Nothing in the published schedule falls on a planned working day, so there is no work to approve.',
+      ],
+    };
+
+  // AV-13.8 the plan is reconciled with what the shift before it made, so an operation that was
+  // finished is not offered twice and a half-made one comes back for what is left.
+  const before = await previousShift(db, siteId, {
+    date: window.date,
+    sequence: window.sequence,
+  });
+  const merged = handover({ jobs: built, before: before.jobs, totals: before.totals });
+  const jobs = merged.jobs;
+  if (!jobs.length)
+    return {
+      problems: [
+        'The shift before this one finished everything in the published schedule. Publish a new one before approving.',
       ],
     };
 
@@ -241,5 +319,11 @@ export async function approveShift(db, actor, siteId, { date, sequence }) {
       jobs.map((j) => j.gateReason),
     ],
   );
-  return { id, revision, summary: jobSummary(jobs), window };
+  return {
+    id,
+    revision,
+    summary: jobSummary(jobs),
+    window,
+    carried: { ...merged.totals, sentences: handoverSentences(merged) },
+  };
 }

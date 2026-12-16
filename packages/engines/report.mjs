@@ -112,13 +112,23 @@ export function laneOperations(jobs = [], { resourceId, machine } = {}) {
   );
 }
 
+// A planned start comes back from Postgres as a `Date`, and `String(date)` begins with the
+// weekday -- so comparing two of them as text puts "Thu Dec 17" before "Wed Dec 16". The order
+// then depends on which day of the week the plan happens to fall on, which is why it was right
+// yesterday and wrong today. Compared as time, and an unreadable one sorts first rather than
+// landing anywhere.
+const startedAt = (value) => {
+  const at = Date.parse(String(value ?? ''));
+  return Number.isFinite(at) ? at : 0;
+};
+
 // The lane's list, in the scheduler's order, with everything an operator needs to choose.
 export function laneBoard(jobs, laneJobs, totals, openSessions = []) {
   return laneJobs
     .slice()
     .sort(
       (a, b) =>
-        String(a.planned_start).localeCompare(String(b.planned_start)) ||
+        startedAt(a.planned_start) - startedAt(b.planned_start) ||
         String(a.lot_id).localeCompare(String(b.lot_id)) ||
         Number(a.sequence) - Number(b.sequence),
     )

@@ -24,10 +24,29 @@ export const STALE =
 
 // Everything that makes an open question unanswerable *now*. `against` is what the floor and the
 // calculation say at this moment; `read` is the trio the planner handed back from their screen.
-export function moveProblems({ request, against = {}, read = null, ids = null } = {}) {
+export function moveProblems({
+  request,
+  against = {},
+  read = null,
+  ids = null,
+  started = null,
+} = {}) {
   const problems = [];
   if (!request) return ['That move request was not found at this plant.'];
   if (request.state !== 'open') return ['That request has already been answered.'];
+  // AV-13.9. Work the floor has started runs first and the calculation never re-sequences it, so
+  // accepting a move of one would change nothing and say it had. A proposal that quietly does
+  // nothing is worse than one that is refused: the planner stops believing the next one. The
+  // order it is being moved next to matters as much -- "before WO7" means nothing if WO7 is
+  // pinned somewhere this move cannot reach.
+  if (started?.has?.(request.movedOrder))
+    problems.push(
+      `${request.movedOrder} is already being worked on the floor. Work that has started runs in the order it was started and is not re-sequenced, so this move would change nothing.`,
+    );
+  else if (started?.has?.(request.targetOrder))
+    problems.push(
+      `${request.targetOrder} is already being worked on the floor, so it keeps its place at the head of the plan and nothing can be moved next to it.`,
+    );
   if (ids) {
     if (!ids.includes(request.movedOrder))
       problems.push(

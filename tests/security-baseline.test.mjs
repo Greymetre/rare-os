@@ -2416,7 +2416,10 @@ test('AV-13.7 a planner re-sequencing a shift that has started is asking, not te
   assert.match(engine, /Number\(read\.revision\) !== Number\(against\.revision\)/);
   assert.match(engine, /Number\(read\.events\) !== Number\(against\.events\)/);
   assert.match(engine, /Number\(read\.runNo\) !== Number\(against\.runNo\)/);
-  assert.match(db, /const stale = moveProblems\(\{ request: proposal\.request/);
+  assert.match(db, /const stale = moveProblems\(\{\s*request: proposal\.request/);
+  // AV-13.9: and the same question is asked again at Accept about the floor, because a request
+  // can sit in an inbox while somebody starts the very order it is about.
+  assert.match(db, /started: startedRefs\(proposal\.dc\)/);
 
   // A read nobody could take is not an empty inbox -- the AV-13.5 rule, on the screen that raises
   // these questions: a planner told their move is a proposal must not then be shown no proposal.
@@ -2475,4 +2478,155 @@ test('AV-13.6 a request that never left the tablet is not reported as one that d
     /catch \{[\s\S]{0,200}?return (\{|undefined|null)/,
     'a dropped request is raised, never returned as an empty answer',
   );
+});
+
+test('AV-13.8 the next shift inherits what the last one made, and no table records it', () => {
+  const engine = code('packages/engines/handover.mjs');
+  const db = code('packages/schema/shift-db.mjs');
+  const web = code('apps/web/src/shift.tsx');
+
+  assert.doesNotMatch(engine, /db\.query|await |fetch\(/, 'the handover rules must be pure');
+
+  // AV-13.8 adds no table and no column. What the last shift made is its reports (AV-13.3); a
+  // stored "carried forward" quantity would be a second record of the same fact, and it would
+  // drift the first moment an entry was corrected.
+  const migrations = readdirSync(join(root, 'db/migrations'));
+  for (const file of migrations)
+    assert.doesNotMatch(
+      ddl(`db/migrations/${file}`),
+      /carried_forward|carry_over|shift_handover/i,
+      `${file} must not store what the handover computes`,
+    );
+
+  // The whole of why this needs no rescheduling: a segment is a device for getting through one
+  // shift, and the order behind it is planned whole in the next publication. Matching on the
+  // parent lot and the step adds the halves of a split lot back together; matching on the lot id
+  // would leave the segment homeless and the parent asking for the full quantity again.
+  assert.match(engine, /const key = \(parentLot, sequence\) =>/);
+  assert.match(engine, /key\(job\.parent_lot, job\.sequence\)/);
+  assert.match(
+    engine,
+    /inPlan = new Set\(jobs\.map\(\(j\) => key\(j\.parentLot, j\.sequence\)\)\)/,
+  );
+
+  // A quantity may never go below zero or be credited twice, whatever the floor reported.
+  assert.match(engine, /Math\.max\(0, \(made\.get\(k\) \?\? 0\) - \(spent\.get\(k\) \?\? 0\)\)/);
+  assert.match(engine, /const used = Math\.min\(credit, quantity\)/);
+
+  // Approving again mid-shift writes the next revision of a shift whose reports are already read
+  // across every revision (AV-13.4). Subtracting them here as well would ask the floor to make
+  // the same work twice, so "the shift before" excludes the one being approved.
+  assert.match(db, /WHERE site_id=\$1 AND NOT \(shift_date=\$2::date AND shift_sequence=\$3\)/);
+  assert.match(db, /ORDER BY revision DESC LIMIT 1/);
+
+  // Nothing changes silently. The planner reads what the merge did on the screen that carries the
+  // Approve button, before pressing it -- not in the revision afterwards.
+  assert.match(db, /carried = \{/);
+  assert.match(db, /sentences: handoverSentences\(merged\)/);
+  assert.match(web, /Read against the shift before/);
+  assert.match(web, /carried\.sentences\.map/);
+
+  // Open work the new plan does not contain is named, and approving does not quietly carry it:
+  // the cause is an order closed or dropped from the publication, which is the planner's to fix.
+  assert.match(engine, /export function openLastShift/);
+  assert.match(engine, /still has \$\{m\.open\} to make and is not in this plan at all/);
+
+  // AV-13.8 needed no permission code of its own: approving a shift was already the planner's.
+  assert.match(code('apps/api/src/shift.controller.ts'), /mutate\(req, 'shopfloor\.confirm'/);
+  assert.doesNotMatch(code('packages/schema/permissions.mjs'), /shopfloor\.(carry|handover)/);
+});
+
+test('a planned start is ordered as time, never as the text of a Date', () => {
+  // `String(new Date(...))` begins with the weekday, so comparing two of them as text puts
+  // "Thu Dec 17" before "Wed Dec 16". Three engines sorted a plan that way, and the fault showed
+  // up only on the days of the week whose names happen to sort the wrong way: the slip for a lot
+  // that runs over midnight took its quantity from the wrong operation. Nothing may go back.
+  for (const file of [
+    'packages/engines/slip.mjs',
+    'packages/engines/report.mjs',
+    'packages/engines/shiftreport.mjs',
+    'packages/engines/shift.mjs',
+    'packages/engines/reprint.mjs',
+    'packages/engines/handover.mjs',
+  ])
+    assert.doesNotMatch(
+      code(file),
+      /String\([a-z]+\.planned_?[Ss]tart[^)]*\)\.localeCompare/,
+      `${file} must order a planned start by time, not by the text of a Date`,
+    );
+  assert.match(code('packages/engines/slip.mjs'), /startedAt\(a\.planned_start\)/);
+  assert.match(code('packages/engines/report.mjs'), /startedAt\(a\.planned_start\)/);
+  assert.match(code('packages/engines/shiftreport.mjs'), /startedAt\(a\.plannedStart\)/);
+});
+
+test('AV-13.9 work the floor has started is not re-sequenced, and the replay pays for a setup', () => {
+  const scheduler = code('packages/engines/scheduler.mjs');
+  const scheduleDb = code('packages/schema/schedule-db.mjs');
+  const replan = code('packages/engines/replan.mjs');
+  const move = code('packages/engines/moverequest.mjs');
+  const moveDb = code('packages/schema/moverequest-db.mjs');
+
+  // AV-13.9 adds no table and no column. Which orders the floor has started is summed from the
+  // report rows every time, like every other floor figure since AV-13.3.
+  for (const file of readdirSync(join(root, 'db/migrations')))
+    assert.doesNotMatch(
+      ddl(`db/migrations/${file}`),
+      /started_on_floor|floor_started_at|is_started/i,
+      `${file} must not store what the reports already say`,
+    );
+
+  // The head of the plan is two different claims, kept apart: what happened, then what was
+  // intended. Started work is ordered by when it started, released work by its release number.
+  assert.match(scheduler, /const under = units\.filter\(\(u\) => startedAt\(u\) !== null\)/);
+  assert.match(scheduler, /under\.sort\(\(a, b\) => startedAt\(a\) - startedAt\(b\)/);
+  assert.match(scheduler, /running: under\.concat\(released\)/);
+  // `rest` is the only list the grouping and the planner's manual order ever touch, so neither
+  // can pull started work out of the head.
+  assert.match(
+    scheduler,
+    /rest: units\.filter\(\(u\) => startedAt\(u\) === null && u\.releaseNo == null\)/,
+  );
+  assert.match(
+    scheduler,
+    /const \{ running, rest, started: startedCount \} = runningFirst\(routed, started\)/,
+  );
+
+  // Every preview on the Scheduler screen reads the same floor as the calculation, or a planner
+  // accepts a plan the plant would never produce.
+  assert.match(scheduleDb, /export async function loadStartedWork/);
+  assert.match(scheduleDb, /started: startedBySite\.get\(siteId\) \?\? new Map\(\)/);
+  assert.match(
+    scheduleDb,
+    /started: \(await loadStartedWork\(db, siteId\)\)\.get\(siteId\) \?\? new Map\(\)/,
+  );
+  // And it is said out loud rather than left for the planner to notice.
+  assert.match(scheduleDb, /run first, in the order they were started/);
+
+  // A move of started work would change nothing and report that it had, which is worse than a
+  // refusal: the planner stops reading the next proposal.
+  assert.match(move, /started\?\.has\?\.\(request\.movedOrder\)/);
+  assert.match(move, /started\?\.has\?\.\(request\.targetOrder\)/);
+  assert.match(moveDb, /const started = startedRefs\(dc\)/);
+
+  // The replay pays for a lane it has to change over, and only on work it moves: a lot that
+  // stays where it is already carries the scheduler's changeover inside its approved window.
+  assert.match(replan, /const switching = moved && !\(laneItems\.get\(lane\)\?\.has/);
+  assert.doesNotMatch(
+    replan,
+    /const switching = [^\n]*lastItem/,
+    'the lane item is read from the approved plan, not from the order rows happen to be laid in',
+  );
+});
+
+test('reduced motion is asked for on the sign-in page, never for the whole suite', () => {
+  // The sign-in theme's 320ms card animation made MFA enrollment flaky, and asking the browser
+  // for `prefers-reduced-motion` fixes it -- but the product honours that switch everywhere, so
+  // setting it in the project's `use` silenced the landing page's lever rotation and failed the
+  // test that reads it. A test switch that turns product behaviour off is not a test switch.
+  assert.doesNotMatch(
+    code('playwright.config.ts'),
+    /reducedMotion:\s*'reduce'/,
+    'the suite must not ask every page for reduced motion',
+  );
+  assert.match(code('tests/helpers/mfa.ts'), /emulateMedia\(\{ reducedMotion: 'reduce' \}\)/);
 });

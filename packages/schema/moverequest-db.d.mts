@@ -40,3 +40,4 @@ export function dismissMove(
   requestId: string,
   reason: string,
 ): Promise<any>;
+export function startedRefs(dc: any): Set<string>;

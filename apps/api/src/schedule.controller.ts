@@ -1,7 +1,11 @@
 import { planningStatus } from '../../../packages/schema/planning-db.mjs';
 import { materialsOverview, schedulingOverview } from '../../../packages/schema/overview-db.mjs';
 import { compareClub, impact, snapshot } from '../../../packages/engines/decisions.mjs';
-import { movesAreQuestions, resequence } from '../../../packages/engines/moverequest.mjs';
+import {
+  moveProblems,
+  movesAreQuestions,
+  resequence,
+} from '../../../packages/engines/moverequest.mjs';
 import {
   acceptMove,
   dismissMove,
@@ -9,6 +13,7 @@ import {
   moveRequestRows,
   raiseMove,
   shiftEntries,
+  startedRefs,
 } from '../../../packages/schema/moverequest-db.mjs';
 import { expediteRows } from '../../../packages/engines/materials-decisions.mjs';
 import {
@@ -519,6 +524,21 @@ export class ScheduleController {
         fail(404, 'NOT_FOUND', `Order ${moving} is not in the schedule (no routing or not open).`);
       if (!ids.includes(target) || target === moving)
         fail(400, 'VALIDATION_ERROR', 'Choose another scheduled order to move next to.');
+      // AV-13.9: work the floor has started runs first and the calculation never re-sequences it,
+      // so this move would change nothing whichever branch it took below -- and saying it moved
+      // something is worse than refusing. Asked through the same rule the proposal is read by, so
+      // the planner is told the same thing wherever they meet it.
+      const onTheFloor: string[] = moveProblems({
+        request: {
+          movedOrder: moving,
+          targetOrder: target,
+          position: raw.position as 'before' | 'after',
+          state: 'open',
+        },
+        started: startedRefs(dc),
+      });
+      if (onTheFloor.length)
+        invalid(onTheFloor.map((message: string) => ({ column: 'order', message })));
       // AV-13.7 step 2: once the current shift has reported anything, this is no longer a plan the
       // planner is free to redraw. It is what people on the floor are working to, and re-sequencing
       // it takes a half-finished operation out of somebody's hands. So the move stops being a

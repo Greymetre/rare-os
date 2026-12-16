@@ -407,20 +407,29 @@ test('RCH-6 expenses: the policy version, the leave day, the cap, the two desks 
     // — the second and third of the month are then still to come, and the API rightly refuses an
     // expense dated in the future. It failed on 1 December with nothing in the build changed.
     //
-    // So the period is chosen rather than assumed: the current one once three of its days have
-    // passed, and otherwise the month before, every day of which is behind us. `my-claim` takes
-    // a date and derives the period from it, which is what makes this a fixture fix and not a
-    // change to any rule.
+    // That fix counted days of the **month**, and claims do not come in months: the client's
+    // answer to question 10 is fortnightly, the 1st to the 15th and the 16th to the end. So the
+    // same fault came back on 16 December, when the current period was one day old and the two
+    // days after it were still to come. Counting the month's days cannot see that; counting the
+    // period's days can.
+    //
+    // So the period is read rather than assumed, and if it has not got three days behind it the
+    // fixture works in the one before — the day before this period began is the last day of it,
+    // and every day of that one is past. `my-claim` takes a date and derives the period from it,
+    // which is what makes this a fixture fix and not a change to any rule.
     const opening = await okRep('reach/expense/my-claim');
-    const dayOfMonth = Number(String(opening.today).slice(8, 10));
-    // The date whose claim period this fixture works in: today once three of the month's days
-    // have passed, and otherwise the last day of the month before.
+    const todayIso = String(opening.today);
+    const daysBehind = (from: string) =>
+      Math.round(
+        (Date.parse(todayIso + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000,
+      );
+    const running = (await okRep('reach/expense/my-claim?date=' + todayIso)).period;
+    // The date whose claim period this fixture works in. Three days are needed, so the period
+    // must have begun at least two days ago.
     const claimDate =
-      dayOfMonth >= 3
-        ? String(opening.today)
-        : new Date(Date.parse(String(opening.today).slice(0, 8) + '01T00:00:00Z') - 86400000)
-            .toISOString()
-            .slice(0, 10);
+      daysBehind(running.from) >= 2
+        ? todayIso
+        : new Date(Date.parse(running.from + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
     // **Every** read of the claim has to name that date, not just the first. Reading `my-claim`
     // bare asks for the period containing today, which on the first of a month is a different,
     // empty claim — and then `priced` is null and the failure points at the assertion rather

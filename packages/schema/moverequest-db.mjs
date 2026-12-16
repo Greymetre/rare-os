@@ -129,6 +129,10 @@ export async function moveProposalFor(db, siteId, requestId) {
   return proposal;
 }
 
+// Which orders of the plan the floor has already started, by the name the plan calls them.
+export const startedRefs = (dc) =>
+  new Set((dc?.units ?? []).filter((u) => dc?.base?.started?.has?.(u.id)).map((u) => oidOf(u)));
+
 async function replayMove(db, siteId, requestId) {
   const request = await moveRequestRow(db, siteId, requestId);
   if (!request) return null;
@@ -151,7 +155,10 @@ async function replayMove(db, siteId, requestId) {
       impact: null,
     };
   const ids = dc ? [...new Set(dc.units.map(oidOf))] : [];
-  const problems = moveProblems({ request, against, ids });
+  // AV-13.9. The floor reports against lots, and the plan is sequenced by order, so the orders
+  // the floor has started are named here in the plan's own terms before the rules see them.
+  const started = startedRefs(dc);
+  const problems = moveProblems({ request, against, ids, started });
   if (problems.length) return { request, against, dc, problems, impact: null };
   const manualOrder = resequence(ids, request.movedOrder, request.targetOrder, request.position);
   const after = scheduleWith(dc, {
@@ -180,7 +187,14 @@ export async function acceptMove(db, actor, siteId, requestId, read) {
   const proposal = await replayMove(db, siteId, requestId);
   if (!proposal) return { problems: ['That move request was not found at this plant.'] };
   if (proposal.problems.length) return { problems: proposal.problems };
-  const stale = moveProblems({ request: proposal.request, against: proposal.against, read });
+  // Asked again at Accept, not only when the proposal was drawn: a question can sit in an inbox
+  // while somebody starts the very order it is about.
+  const stale = moveProblems({
+    request: proposal.request,
+    against: proposal.against,
+    read,
+    started: startedRefs(proposal.dc),
+  });
   if (stale.length) return { problems: stale };
   const row = proposal.dc.row ?? {};
   await savePlan(db, actor.tenant_id, siteId, {

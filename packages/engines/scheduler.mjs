@@ -100,12 +100,33 @@ export function releaseMinute(u, dayMinutes) {
 
 // The planner's order of work: listed orders in their listed order (lots by lot number), others
 // inserted before the first listed unit with a later sequence date.
-// Released work runs first, in the order it was released; it is never re-sequenced.
-export const runningFirst = (units) => {
-  const running = units
-    .filter((u) => u.releaseNo != null)
+//
+// Work that is already under way runs first and is never re-sequenced. AV-9 read that off
+// `release_no` alone, and AV-13.3 made that too narrow: an operator reports against the approved
+// shift, not against a release, so an order can have hours of work on it and no release number at
+// all. Re-sequencing one of those moves a lane's queue under somebody who is standing at the
+// machine. So "under way" now means either -- and the two are ordered on different facts, because
+// they are different claims:
+//
+//   * **started**: the floor has reported work on it, ordered by when it started. This is not a
+//     plan, it is a thing that happened, so it goes ahead of anything merely intended.
+//   * **released**: a release number and nothing made yet, in release order, as before.
+//
+// `started` is a Map of order id to the moment the first report landed. An order the caller knows
+// nothing about is simply not in it, which is how every path that does not read the floor keeps
+// the behaviour it had.
+export const runningFirst = (units, started = new Map()) => {
+  const startedAt = (u) => started.get(u.id) ?? started.get(oidOf(u)) ?? null;
+  const under = units.filter((u) => startedAt(u) !== null);
+  const released = units
+    .filter((u) => startedAt(u) === null && u.releaseNo != null)
     .sort((a, b) => a.releaseNo - b.releaseNo || a.ref.localeCompare(b.ref));
-  return { running, rest: units.filter((u) => u.releaseNo == null) };
+  under.sort((a, b) => startedAt(a) - startedAt(b) || a.ref.localeCompare(b.ref));
+  return {
+    running: under.concat(released),
+    rest: units.filter((u) => startedAt(u) === null && u.releaseNo == null),
+    started: under.length,
+  };
 };
 
 export function manualSequence(units, manualOrder) {
@@ -351,14 +372,18 @@ export function schedulePlant({
   maxChecks,
   plan: decisions = null,
   downtime: downtimeEvents = null,
+  // AV-13.9: order id -> the moment the floor first reported work on it. A caller that does not
+  // read the floor passes nothing and gets exactly the plan it got before.
+  started = new Map(),
 }) {
   const routed = orders.filter((o) =>
     operationsOf(o, routings).some((op) => resources.has(op.resourceId)),
   );
   const unrouted = orders.filter((o) => !routed.includes(o));
-  // AV-9: released work runs first in release order and is never re-sequenced; downtime takes
-  // minutes off a machine on its day.
-  const { running, rest } = runningFirst(routed);
+  // AV-9: released work runs first in release order and is never re-sequenced; AV-13.9 adds the
+  // work the floor has actually started, ahead of it. Downtime takes minutes off a machine on
+  // its day.
+  const { running, rest, started: startedCount } = runningFirst(routed, started);
   const downtime = downtimeIntervals(downtimeEvents, resources, dayMinutes);
   // Inserted and rush orders do not start new clubs: the book keeps the clubs it would have without
   // them (Nilkamal handover: the landed placement's cohorts), each still checked against promises.
@@ -508,6 +533,10 @@ export function schedulePlant({
     changeoverSaved: round4(saved),
     makespan,
     horizonDays,
+    // How many of the orders at the head are there because the floor has started them. The
+    // planner is told, because a plant whose order of work is partly fixed by what is already on
+    // the machines reads differently from one the calculation chose freely.
+    startedOrders: startedCount,
     check: { backward, overlaps },
   };
 }

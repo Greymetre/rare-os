@@ -82,3 +82,36 @@ test('the question reads as the planner asked it, not as positions', () => {
   assert.equal(describeMove(open), 'A before C');
   assert.equal(describeMove({ ...open, position: 'after' }), 'A after C');
 });
+
+test('AV-13.9 a move of work the floor has started is refused, not quietly ignored', () => {
+  // Started work runs first and the calculation never re-sequences it, so accepting this would
+  // change nothing and report that it had. A proposal that silently does nothing costs more than
+  // one that is refused: the planner stops reading the next one.
+  const refused = moveProblems({
+    request: open,
+    against,
+    ids: ['A', 'B', 'C'],
+    started: new Set(['A']),
+  });
+  assert.equal(refused.length, 1);
+  assert.match(refused[0], /^A is already being worked on the floor\./);
+  assert.match(refused[0], /so this move would change nothing\.$/);
+
+  // The order it would be moved next to matters as much: "before C" means nothing if C is held
+  // at the head where this move cannot reach it.
+  const target = moveProblems({
+    request: open,
+    against,
+    ids: ['A', 'B', 'C'],
+    started: new Set(['C']),
+  });
+  assert.equal(target.length, 1);
+  assert.match(target[0], /^C is already being worked on the floor/);
+
+  // And a plant where nothing has been started behaves exactly as it did before.
+  assert.deepEqual(
+    moveProblems({ request: open, against, ids: ['A', 'B', 'C'], started: new Set() }),
+    [],
+  );
+  assert.deepEqual(moveProblems({ request: open, against, ids: ['A', 'B', 'C'] }), []);
+});

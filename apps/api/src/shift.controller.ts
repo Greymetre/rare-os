@@ -153,11 +153,15 @@ export class ShiftController {
         shift,
         jobs: result.summary.jobs,
         held: result.summary.held,
+        dropped: result.carried.dropped,
+        reduced: result.carried.reduced,
+        missing: result.carried.missing,
       });
       return {
         id: result.id,
         revision: result.revision,
         summary: result.summary,
+        carried: result.carried,
         message: `Shift ${result.window.name} on ${date} approved as revision ${result.revision}.`,
       };
     });

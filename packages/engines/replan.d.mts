@@ -42,6 +42,7 @@ export function replan(input?: {
   totals?: Map<string, { good: number; reject: number }>;
   stops?: any[];
   machines?: Map<string, number>;
+  changeovers?: Map<string, number>;
   now?: number | string | Date;
 }): {
   rows: PlanRow[];
