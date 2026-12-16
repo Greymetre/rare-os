@@ -1,10 +1,13 @@
 # Current handoff — 16 December 2026 (AV-13.9 — the floor's own work keeps its place)
 
-**Local, not pushed, and it adds no migration, no column and no permission code.** Full regression
-PASSED on 16 December 2026: 13/13 steps, **45/45 specs in 33.2m, 545 unit tests, 129 screens, 0
-rate-limiter waits**.
+**Pushed to `main` on 16 December 2026 as `ae8ab49`, together with AV-13.8** — "What the next
+shift inherits, and the floor's own work keeping its place". **It adds no migration, no column and
+no permission code**, so LIVE should still report 54 migrations. Full regression PASSED on the
+pushed tree: 13/13 steps, **45/45 specs in 33.2m, 545 unit tests, 129 screens, 0 rate-limiter
+waits**. **CI and the LIVE check for `ae8ab49` have not been read yet** — `gh` is not installed on
+this machine, so the user pastes both.
 
-It sits on top of AV-13.8 (also unpushed), which sits on `b3b723c`. **CI runs #57 (`de6a694`) and
+It sits on `b3b723c`. **CI runs #57 (`de6a694`) and
 #58 (`b3b723c`) are green**, read from a pasted screenshot — but **LIVE has not been looked at for
 AV-13.6**, and the camera path on a real tablet is still verified by no test.
 
@@ -75,7 +78,8 @@ already in place.
 - **The LIVE check for AV-13.6**, which adds no migration: LIVE should still report 54 migrations,
   and the check is that the screens still open. **The camera path is verified by no test** and has
   to be looked at by hand on a real tablet.
-- **AV-13.8 and AV-13.9 are both unpushed**, waiting on the user's word.
+- **CI and LIVE for `ae8ab49`** — the run has to be read, and LIVE checked for 54 migrations and
+  the Shift schedule and Scheduler screens still opening on Barjora.
 
 ---
 
