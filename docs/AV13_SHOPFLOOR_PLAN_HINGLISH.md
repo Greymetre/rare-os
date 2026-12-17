@@ -362,6 +362,37 @@ saath._ Isliye:
 - 75 ka matlab **75 gaddey nahi** — woh ek hi lot ke multiple routing operations ka jod hai. Report
   mein yeh line likhni hai, warna client isko output samjhega.
 
+### Parity kahan tak ho chuki hai (16 December 2026)
+
+**Shift A ka walk-through ho gaya.** `scripts/shopfloor-parity.mjs` demo ko usi `vm` + stub DOM
+mein boot karta hai jisme demo ke apne checks chalte hain (na browser, na database),
+`sfLoadFixture()` ke baad 16 events chalata hai, aur demo ke **approved jobs aur operator entries
+hamare apne engines** ko deta hai — `tallies`, `lotProgress`, `shiftReport`. **Chhe ke chhe figure
+match hote hain:** planned 12 = completed 1 + partly done 4 + not started 7, good 75, scrap 1. Aur
+"good 75 = 75 gaddey nahi" wali line script khud chhapti hai, taki report banane wala use bhool na
+sake. Script demo folder ko sirf **padhti** hai; repo mein kuch copy nahi hota aur CI mein ye nahi
+chalti, kyunki wo folder client material hai (bilkul `scripts/nilkamal-parity.mjs` ki tarah).
+
+Do cheezein isi se nikli hain, dono likh lene layak:
+
+- Demo ka confirmation **har** entry ginta hai, chahe us operation ka planned start shift ke baad
+  ho — walk-through do operation apne planned start se **pehle** report karta hai. Entry us
+  operation par darj hoti hai jis par kaam hua, us ghante par nahi jiski plan ummeed kar raha tha.
+  Hamare build mein yahi baat approval ke `shift_jobs` hone se aati hai, isliye parity ke liye
+  jobs ki poori list deni padti hai, sirf window wali nahi.
+- Operation level par hamara apna padhna `89 planned = 28 completed + 0 partly done + 61 not
+started` hai — lot level ke `1 / 4 / 7` se alag cut, kyunki lot tab "partly done" hota hai jab
+  uske kuchh operation ho chuke hon aur kuchh nahi; is walk-through mein jo bhi operation chhua
+  gaya wo poora hua. Dono readings sahi hain aur dono screen par hain.
+
+**25 VM checks ko port nahi kiya gaya, jaan-boojh kar.** Demo ke `tests/shopfloor_*_vm.cjs` apne
+build ke andar ke naam check karte hain — `sfLogin`, `sfNav`, `sfPlant`, `SF.fixture` — jo rules
+nahi, uski apni shakal hai. Wahi **rules** hamare yahan apne engines par pehle se test hote hain
+(`shopfloor.test.mjs`, `report.test.mjs`, `shiftreport.test.mjs`, `handover.test.mjs`,
+`slip.test.mjs`, `qr.test.mjs`, `replan.test.mjs`, `moverequest.test.mjs` aur `availability-shift.spec.ts`
+ke AV-13.1 se AV-13.9 sections), aur parity ka kaam figures milana hai, uske test dobara likhna
+nahi. Jo abhi bhi kisi test se sabit nahi hota wo ek hi cheez hai: **camera**.
+
 ## 6. Khule sawaal — client se poochne hain (build se pehle)
 
 1. **Reason masters.** Fixture khud kehta hai "Nilkamal-approved reason master supplied nahi tha".

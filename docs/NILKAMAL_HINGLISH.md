@@ -4,6 +4,11 @@ Reference: `Nilkamal_Simulation_Demo_Developer_Handover_21Sep2026` (final v13 de
 masters, stock, orders, buffers, kharidari) waisa hi hai; buffer ka hisaab aur flow ab Nilkamal demo
 jaisa hai. **Yeh client data hai: sirf local par, kabhi commit ya share mat karna.**
 
+> **Yeh doc frozen demo ke baare mein hai** (Barjora 1116, 57 FG, model day 27-Jul-2026), aur uska
+> loader `scripts/load-nilkamal.mjs` **har company delete** karta hai. Chaaron plant ka asli SAP data
+> alag cheez hai: `docs/NILKAMAL_REALDATA_HINGLISH.md` dekhein, jiska loader additive aur
+> single-tenant hai aur server par chal sakta hai.
+
 ## Load kaise karein (sirf local)
 
 ```sh

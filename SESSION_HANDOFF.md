@@ -1,4 +1,51 @@
-# Current handoff — 16 December 2026 (AV-13.9 — the floor's own work keeps its place)
+# Current handoff — 17 December 2026 (Nilkamal real-data pack — loader built and rehearsed, LIVE not loaded yet)
+
+**Not pushed. Not loaded anywhere.** The client sent
+`Nilkamal_RealData_Test_Pack_AllPlants_16Dec2026` (305 MB, all four mattress plants, NDA of
+23-Jul-2026 — Greymetre machines only, never Git, never a third-party service). The pack sits
+**outside** the `rare-os/` repo, so nothing can be committed by accident.
+
+**Built in this session, uncommitted:**
+
+- `scripts/load-nilkamal-realdata.mjs` — an **additive, single-tenant** loader for that pack. Every
+  statement names one `tenant_id=$1`; it never creates or deletes a company; it has no
+  `--replace-all-companies`. `--dry-run` reads the pack and writes nothing.
+- `tests/security-baseline.test.mjs` — a guard test for exactly those properties. It was checked
+  against the old loader and rejects it with 8 violations, so it has teeth.
+- `docs/NILKAMAL_REALDATA_HINGLISH.md` — the load guide, the data rules and the oracle comparison.
+- `docs/NILKAMAL_HINGLISH.md`, `docs/REGRESSION_TESTING_HINGLISH.md` — a pointer and a coverage row.
+
+`npm run verify:quick` is green: 546 unit tests, browser specs type-check, builds fine. It briefly
+went red on a **new critical vite advisory** (GHSA-p4f5-76q4-ffq7, dev-server RCE) that has nothing
+to do with this work; `apps/web` is now on **vite 8.4.4** and the advisory is gone.
+
+**Rehearsed on a throwaway Postgres, twice.** The second run rebuilt LIVE's actual situation — one
+`NILKAMAL` company holding the frozen demo, some Reach rows and three users — and loaded on top of
+it with `--replace-company-data`. Afterwards: all three users still active, the Reach rows gone, the
+real data in, and **0 orphan foreign keys across the whole database**. One load takes ~26 seconds.
+
+**The user's decisions:** load into the existing **`NILKAMAL`** company (not a new one), clearing
+everything except the admin — _"yah pura data nilkamal ka hi hai"_ — with **all-India demand**
+(199,082 rows). LIVE itself has not been loaded.
+
+Nine of the pack's answer-key numbers already match exactly off the data (invoice lines, SKUs, net
+units, window, stock units, stock value, locations, the 173 forward-dated production orders split
+113/26/12/22, and routed materials per plant 129/2,580/76/198). Two differ and are explained in the
+doc: loaded demand units are 699,891 (+358 returns no earlier sale can absorb) and return lines read
+3,735 against the oracle's 3,944 (a definition difference).
+
+**What LIVE looks like right now** (read 17 Dec): one company, `NILKAMAL`, 1 site, 280 items,
+20,392 demand rows, 1 field rep, 3 visits, 1 trade order, 3 users, and **54 migrations** — so
+AV-13.8 and AV-13.9 are deployed, which closes that part of the pending LIVE check.
+
+**Still open:** the Shift/Scheduler screens on LIVE have not been looked at. The camera path on a
+real tablet is still verified by no test. Remaining LIVE steps: push, create nothing (the company
+exists), copy `02_Normalised_Data` to the VPS (15 MB gzipped), dry-run there, then the real run with
+`--on-server --replace-company-data`, then open the screens.
+
+---
+
+# Previous handoff — 16 December 2026 (AV-13.9 — the floor's own work keeps its place)
 
 **Pushed to `main` on 16 December 2026 as `ae8ab49`, together with AV-13.8** — "What the next
 shift inherits, and the floor's own work keeping its place". **It adds no migration, no column and

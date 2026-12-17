@@ -2630,3 +2630,54 @@ test('reduced motion is asked for on the sign-in page, never for the whole suite
   );
   assert.match(code('tests/helpers/mfa.ts'), /emulateMedia\(\{ reducedMotion: 'reduce' \}\)/);
 });
+
+test('the real-data loader can only ever touch the one company it was told to load', () => {
+  // scripts/load-nilkamal.mjs reproduces the frozen demo and does it by deleting every company,
+  // which is correct on a laptop and ruinous on the server that carries Reach's live data. The
+  // real-data loader is the one meant to run there, so its single-tenant promise is held here
+  // rather than in a comment: without the client pack these scripts cannot run in CI at all.
+  const loader = code('scripts/load-nilkamal-realdata.mjs');
+
+  // Every delete names one tenant through a parameter. Not a list, not an inequality, not a join.
+  const deletes = [...loader.matchAll(/DELETE FROM [^`'"]+/g)].map((m) => m[0]);
+  assert.ok(deletes.length > 0, 'the loader clears a company it reloads');
+  for (const statement of deletes)
+    assert.match(
+      statement,
+      /WHERE tenant_id=\$1$/,
+      `every delete is scoped to the one tenant, but found: ${statement}`,
+    );
+  assert.doesNotMatch(loader, /tenant_id=ANY/, 'no delete may address a set of companies');
+  assert.doesNotMatch(loader, /tenant_id\s*<>/, 'no delete may address "every other company"');
+  assert.doesNotMatch(loader, /DELETE FROM tenants/, 'the loader never removes a company');
+  assert.doesNotMatch(
+    loader,
+    /replace-all-companies/,
+    'the whole point of this loader is that it has no such flag',
+  );
+
+  // The company has to exist already, so creating one is somebody's deliberate act in the app.
+  assert.doesNotMatch(loader, /INSERT INTO tenants/, 'the loader never creates a company');
+  assert.match(loader, /SELECT id,name FROM tenants WHERE code=\$1/);
+
+  // And it refuses to start without being told which company, on a server, or on top of data.
+  assert.match(loader, /if \(!dir \|\| !company\)/);
+  assert.match(loader, /flag\('--on-server'\)/);
+  assert.match(loader, /flag\('--replace-company-data'\)/);
+
+  // What a reload clears is worked out from the schema, never from a list kept by hand: a later
+  // migration adds a table, nobody remembers this file, and the load leaves rows behind that point
+  // at items and sites it has just replaced. `trade_order_lines` was already that case.
+  assert.match(
+    loader,
+    /information_schema\.columns[\s\S]*column_name='tenant_id'/,
+    'the clear set is read from the schema, so a new table is covered without anybody remembering',
+  );
+  // The people who can sign in are not data. Clearing a company must never take the admin with it.
+  for (const kept of ['tenants', 'app_users', 'roles', 'role_permissions', 'audit_log'])
+    assert.match(
+      loader,
+      new RegExp(`'${kept}',`),
+      `${kept} must stay in the keep list, or a reload signs everybody out of their own company`,
+    );
+});
