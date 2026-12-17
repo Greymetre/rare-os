@@ -84,7 +84,15 @@ export function Plants({
           <button
             className="button primary"
             disabled={busy}
-            onClick={() => setForm({ code: '', name: '', location: '', timezone: 'Asia/Kolkata' })}
+            onClick={() =>
+              setForm({
+                code: '',
+                name: '',
+                location: '',
+                timezone: 'Asia/Kolkata',
+                kind: 'plant',
+              })
+            }
           >
             Create plant
           </button>
@@ -119,6 +127,7 @@ export function Plants({
                       location: rest.location,
                       timezone: rest.timezone,
                       active: rest.active,
+                      kind: rest.kind,
                       version: rest.version,
                     }
                   : { ...rest, code },
@@ -153,6 +162,21 @@ export function Plants({
                 />
               </label>
             ))}
+            {/* What this site is, not whether it is switched on. A depot holds stock and sees
+                demand but makes nothing, so the screens that schedule and report work leave it
+                out -- while demand and stock screens still show it. Deactivating would have hidden
+                it from those too, which is why this is its own field. */}
+            <label>
+              Type
+              <select
+                disabled={busy}
+                value={form.kind ?? 'plant'}
+                onChange={(e) => setForm({ ...form, kind: e.target.value })}
+              >
+                <option value="plant">Plant — makes things</option>
+                <option value="depot">Depot — holds stock only</option>
+              </select>
+            </label>
             {form.id && (
               <label>
                 Status
@@ -183,6 +207,7 @@ export function Plants({
               <th>Code</th>
               <th>Location</th>
               <th>Timezone</th>
+              <th>Type</th>
               <th>Status</th>
               {canEdit && <th>Actions</th>}
             </tr>
@@ -194,6 +219,7 @@ export function Plants({
                 <td>{r.code}</td>
                 <td>{r.location}</td>
                 <td>{r.timezone}</td>
+                <td>{r.kind === 'depot' ? 'Depot' : 'Plant'}</td>
                 <td>{r.active ? 'Active' : 'Inactive'}</td>
                 {canEdit && (
                   <td>

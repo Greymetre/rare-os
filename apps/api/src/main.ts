@@ -81,6 +81,30 @@ class Errors implements ExceptionFilter {
     const ctx = host.switchToHttp(),
       req = ctx.getRequest<Request>(),
       res = ctx.getResponse<Response>();
+    // A depot makes nothing (migration 056). That rule lives in the database, because eight places
+    // across five schema files insert resources, routings and production orders, and the importers
+    // and both loaders insert them too -- guarding each by hand would leave the ninth uncovered.
+    // The cost of putting it there is that the refusal reaches the API as a Postgres error rather
+    // than an HttpException, so this is the one place that can turn it into the 409 it is, whichever
+    // route raised it. Without this it would read as a 503, which is a lie: the service is fine and
+    // the request was answered.
+    const sqlState =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    if (sqlState === 'DP001' || sqlState === 'DP002') {
+      res.status(409).json({
+        error: {
+          code: sqlState === 'DP001' ? 'SITE_IS_A_DEPOT' : 'SITE_MAKES_THINGS',
+          message:
+            sqlState === 'DP001'
+              ? 'This site is a depot. A depot holds stock and sees demand but does not manufacture, so it cannot be given machines, routings or production orders. Change its type on the Plants screen, or choose a plant.'
+              : 'This plant has machines, routings or production orders. Remove them before changing it to a depot.',
+          requestId: res.getHeader('X-Request-ID'),
+        },
+      });
+      return;
+    }
     const middlewareStatus =
       typeof error === 'object' &&
       error !== null &&

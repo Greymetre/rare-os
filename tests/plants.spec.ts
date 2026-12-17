@@ -1,5 +1,6 @@
 import { loadTestEnvironment } from './helpers/test-environment.mjs';
 import { completeTestMfa } from './helpers/mfa';
+import { openScreen } from './helpers/nav';
 import { test, expect } from '@playwright/test';
 import { randomUUID, randomBytes } from 'node:crypto';
 const env = loadTestEnvironment();
@@ -121,6 +122,7 @@ test('plants: creation, assignment, revocation, isolation and shared login', asy
   expect(second.items).toHaveLength(1);
   expect(second.items[0].id).not.toBe(first.items[0].id);
   expect(second.nextCursor).toBeNull();
+
   async function role(name: string, permissions: string[]) {
     let r = (await ok('roles?q=' + encodeURIComponent(name))).items.find(
       (x: any) => x.name === name,
@@ -306,6 +308,141 @@ test('plants: creation, assignment, revocation, isolation and shared login', asy
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: '.local/plants-mobile.png', fullPage: true });
+  // ---- a depot is not a plant (migration 055) -----------------------------------------------
+  // Last, deliberately. This block adds a third site to the company and there is no way to remove
+  // one, so running it earlier would break every count above it -- the assertion that the owner
+  // sees exactly two plants caught exactly that. The viewport is put back first: the mobile
+  // screenshot above left it at 390 wide.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Plants', exact: true }).click();
+  await page.getByLabel('Plant search').fill('');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: 'Create plant', exact: true }).click();
+  await page.getByLabel('Plant code', { exact: true }).fill('DEP');
+  await page.getByLabel('Plant name', { exact: true }).fill('Alpha Depot');
+  await page.getByLabel('Location', { exact: true }).fill('Surat');
+  // Not { exact: true }: a <select> wrapped in its <label> takes its accessible name from the
+  // label's whole text, which includes every option, so an exact match on "Type" finds nothing.
+  // That is why the rest of the suite reaches the plant picker as getByLabel('Plant') too.
+  await page.locator('.company-form').getByLabel('Type').selectOption('depot');
+  await page.getByRole('button', { name: 'Save plant', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'New plant', exact: true })).not.toBeVisible();
+  const everySite = await ok('plants?limit=100');
+  const depot = everySite.items.find((x: any) => x.code === 'DEP');
+  expect(depot.kind).toBe('depot');
+  // Ordered by code, not by id. The old ORDER BY s.id was UUID order, so a check on the order would
+  // have passed or failed at random. The company's own three codes are named; anything the seed or
+  // another spec left in this company is not counted, only required to be in its place.
+  const mine = (codes: string[]) => codes.filter((c) => ['DEL', 'DEP', 'JPR'].includes(c));
+  const everyCode = everySite.items.map((x: any) => x.code);
+  expect(everyCode).toEqual([...everyCode].sort());
+  expect(mine(everyCode)).toEqual(['DEL', 'DEP', 'JPR']);
+  // The filter a plant-only screen uses, and its mirror.
+  const onlyPlants = await ok('plants?limit=100&kind=plant');
+  const plantCodes = onlyPlants.items.map((x: any) => x.code);
+  expect(mine(plantCodes)).toEqual(['DEL', 'JPR']);
+  expect(plantCodes).not.toContain('DEP');
+  const onlyDepots = await ok('plants?limit=100&kind=depot');
+  expect(onlyDepots.items.map((x: any) => x.code)).toContain('DEP');
+  // Neither filter invents or loses a site.
+  expect(onlyPlants.total + onlyDepots.total).toBe(everySite.total);
+  // Paging still holds under the (code, id) keyset: one row at a time, in code order, no row
+  // repeated and none skipped.
+  const walked: string[] = [];
+  for (let after: string | null = null; ; ) {
+    const onePage: any = await ok('plants?limit=1' + (after ? '&after=' + after : ''));
+    walked.push(...onePage.items.map((x: any) => x.code));
+    after = onePage.nextCursor;
+    if (!after) break;
+  }
+  expect(walked).toEqual(everyCode);
+  expect(new Set(walked).size).toBe(walked.length);
+  // A kind the schema does not know is refused rather than silently ignored -- ignoring it would
+  // hand a scheduling screen the full list of depots again.
+  expect((await call('plants?kind=warehouse')).status()).toBe(400);
+  expect(
+    (
+      await call('plants', 'POST', {
+        code: 'BADKIND',
+        name: 'Bad kind',
+        location: 'Nowhere',
+        timezone: 'Asia/Kolkata',
+        kind: 'warehouse',
+      })
+    ).status(),
+  ).toBe(400);
+  // A plant with no machines, routings or orders can still be reclassified: the depot that was
+  // created by mistake has to be fixable.
+  const delhi = await ok('plants/' + d.delhi);
+  await ok('plants/' + d.delhi, 'PATCH', {
+    name: delhi.name,
+    location: delhi.location,
+    timezone: delhi.timezone,
+    active: delhi.active,
+    kind: 'depot',
+    version: delhi.version,
+  });
+  expect((await ok('plants/' + d.delhi)).kind).toBe('depot');
+  await ok('plants/' + d.delhi, 'PATCH', {
+    name: delhi.name,
+    location: delhi.location,
+    timezone: delhi.timezone,
+    active: delhi.active,
+    kind: 'plant',
+    version: delhi.version + 1,
+  });
+  expect((await ok('plants/' + d.delhi)).kind).toBe('plant');
+
+  // The screens themselves. This is the fault the API change exists to fix: the picker used to list
+  // every site in UUID order and select whichever came first, so Scheduler could open on a
+  // warehouse and report "No schedule published yet" about a site that can never have one.
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Your operations start here.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Availability', exact: true }).click();
+  const picker = page.locator('.plant-picker select');
+  // A scheduling screen offers plants only, and never opens on a depot.
+  await openScreen(page, 'Release Schedule');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('option')).toHaveCount(2);
+  await expect(picker.locator('option', { hasText: 'Alpha Depot' })).toHaveCount(0);
+  expect(await picker.locator('option:checked').textContent()).not.toContain('Depot');
+  // A demand screen offers every location, because a depot is where demand happens -- grouped, so a
+  // planner can see at a glance which four of them make anything.
+  await openScreen(page, 'Demand History');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('option')).toHaveCount(3);
+  await expect(picker.locator('option', { hasText: 'Alpha Depot' })).toHaveCount(1);
+  expect(
+    await picker.locator('optgroup').evaluateAll((g) => g.map((x) => x.getAttribute('label'))),
+  ).toEqual(['Plants', 'Depots and warehouses']);
+  // Select the depot here, then go back to a screen that cannot use one. The selection is held by
+  // the module, so without the replacement the picker would show blank while the screen below
+  // queried a warehouse.
+  await picker.selectOption({ label: 'Alpha Depot (DEP)' });
+  await expect(picker).toHaveValue(depot.id);
+  await openScreen(page, 'Release Schedule');
+  await expect(picker.locator('option')).toHaveCount(2);
+  await expect(picker).not.toHaveValue(depot.id);
+  expect(await picker.locator('option:checked').textContent()).not.toContain('Depot');
+
+  // Migration 056, the other direction: no screen offers a depot here any more, but the API must
+  // refuse one on its own. The rule is a database trigger, so this also proves the refusal survives
+  // the trip back -- a Postgres error the filter failed to read would arrive as a 503, which would
+  // claim the service was broken when in fact the request was answered.
+  const refused = await call(`plants/${depot.id}/resources`, 'POST', {
+    code: 'DEPPRESS',
+    name: 'Press at a warehouse',
+    machine_count: '1',
+  });
+  expect(refused.status(), JSON.stringify(await refused.json())).toBe(409);
+  const refusal = await refused.json();
+  expect(refusal.error.code).toBe('SITE_IS_A_DEPOT');
+  expect(refusal.error.message).toMatch(/does not manufacture/);
+  expect((await ok(`plants/${depot.id}/resources`)).items).toHaveLength(0);
+  // And what a depot is FOR still works on it. This is the half that `active=false` would have
+  // taken away, which is why that was not the fix.
+  expect((await ok(`plants/${depot.id}/demand-history`)).items).toEqual([]);
+  expect((await ok(`plants/${depot.id}/stock`)).items).toEqual([]);
   await staff.close();
   await owner.close();
   // The regression runner destroys this entire disposable database and identity store.

@@ -162,6 +162,85 @@ Per plant (routings / own / borrowed / ops / stock / prod orders / demand rows):
 
 Aakhri do ko oracle ke Screen_Test_Log mein "Differs - explained" likhna chahiye, "Fail" nahi.
 
+## 70 sites, par plant sirf 4 (`sites.kind`, migration 055)
+
+Load ke baad LIVE par 70 sites hain. Yeh **sahi hai**: demand saari India ki hai, aur demand ko
+site chahiye, to invoice history mein jo bhi depot/store/warehouse aaya wah site ban gaya. Par
+manufacture sirf chaar karte hain — 1111 Hosur, 1116 Barjora, 1131 Jammu, 1132 Puducherry.
+
+17-Dec ko screens dekhte waqt yahi pakda gaya. `sites` ke paas yeh batane ka koi tareeka hi nahi
+tha ki site hai kya, isliye plant picker 70 "plant" gin raha tha — aur do baaton ne milkar usey
+toota hua dikha diya:
+
+- list `ORDER BY s.id` thi. `id` ek UUID hai, yani list ka koi order hi nahi tha.
+- picker `active[0]` chun leta tha — yani sabse chhote UUID wali row, jo ek warehouse nikli.
+
+Nateeja: Scheduler **"Jaipur Furn. Non Ex. Depot (1204)"** par khulta tha aur _"No schedule published
+yet"_ kehta tha. Screen theek thi; us site par schedule ho hi nahi sakta.
+
+**`active=false` jawab nahi tha.** Har plant list `s.active` par filter karti hai, to 66 depots
+inactive karne se picker saaf ho jata — **par** har demand aur stock read `WHERE site_id=$1` hai,
+jo sirf us site ko chun kar hi pahunchta hai. Yani loaded demand ka 97% UI se bahar ho jata, aur
+wahi "saari India demand" wala faisla khatam ho jata. Stock rakhne wala aur demand dekhne wala
+depot **inactive nahi** hai; wah ek chalta hua location hai jo banata kuch nahi.
+
+**"Jis site par resource nahi, wah depot hai"** bhi reject kiya. Naya asli plant jiske resources
+abhi import nahi hue, wah chupke se depot ban kar apni hi setup screens se gayab ho jata.
+
+Isliye ek column: `sites.kind` — `'plant'` ya `'depot'`, default `'plant'`. Default maayne rakhta
+hai: migration se koi row dobara classify nahi hoti, har purani company aur Plants screen se bana
+har naya plant waisa hi chalta hai. Depot banane ke liye kisi ko jaan-boojh kar likhna padta hai.
+
+Uske baad:
+
+- Plants screen par ek **Type** field hai (Plant / Depot), aur table mein ek Type column.
+- List `code` se sort hoti hai, `id` se nahi. Cursor last row ka `id` hi rehta hai (har list isi
+  uuid check se guzarti hai), aur keyset `(code, id)` ko ek tuple ki tarah compare karta hai.
+- Scheduling, shop floor, Readiness, Plant planning aur Production orders `?kind=plant` maangte hain
+  — picker mein sirf chaar. Baaki sab (poora DDMRP, stock, customer/purchase orders, Demand History)
+  saare 70 dikhate hain, **do group mein**: "Plants" phir "Depots and warehouses".
+- Picker kabhi depot par nahi khulta. Aur agar demand screen par depot chuna hua ho aur aap
+  scheduling screen par jayein, to selection **badal di jati hai** — warna picker khali dikhta aur
+  neeche wali screen ek warehouse ko query karti rehti.
+- Plant ko depot banane se **mana** kar diya jata hai agar us par machine, routing ya production
+  order hai (409 `SITE_MAKES_THINGS`). Chhupane se wah kaam phans jata — rahega, par usse pahunchne
+  wali koi screen nahi bachegi.
+- Aur ulti disha bhi band hai (migration 056): jo site pehle se depot hai, us par resource, routing
+  ya production order ban hi nahi sakta — 409 `SITE_IS_A_DEPOT`. Yeh niyam **database mein** hai, ek
+  function aur teen trigger, kyunki aise insert aath jagah hain paanch schema files mein, upar se
+  importers aur dono loaders. Aath guard haath se likhne ka matlab hota: nauvan likha jayega aur yeh
+  niyam kisi ko yaad nahi rahega. Stock, demand, customer aur purchase orders par koi trigger nahi —
+  wahi to depot ka kaam hai.
+
+### Jo pehle se load ho chuka hai usey ek baar batana padta hai
+
+Loader ab khud `kind` likhta hai. Par LIVE ke 70 sites column banne se **pehle** load hue the, to wo
+sab default `'plant'` hain. Ek hi baar yeh chalana hai:
+
+```bash
+# Pehle dry run — yah DB kholta hai (kholna hi padta hai, kyunki batata hai kaunsi rows badlengi),
+# par kuch likhta nahi.
+docker compose run --rm --user root api \
+  node scripts/set-site-kind.mjs --company NILKAMAL \
+  --plants 1111,1116,1131,1132 --on-server --dry-run
+
+# Phir asli.
+docker compose run --rm --user root api \
+  node scripts/set-site-kind.mjs --company NILKAMAL \
+  --plants 1111,1116,1131,1132 --on-server
+```
+
+`--plants` mein jo naam nahi hai wah depot ban jata hai — isliye us list ka typo hi sabse bada khatra
+hai. Script do jagah mana karti hai, aur dono **likhne se pehle**:
+
+1. `--plants` ka koi code us company ka site hi nahi → poora run ruk jata hai, aur company ke saare
+   codes chhaap deta hai.
+2. Koi site depot ban raha hai par us par machine/routing/production order hai → run ruk jata hai aur
+   har aisi site ka naam aur ginti deta hai.
+
+Script `sites.kind` ke alawa kuch likhta hi nahi — na DELETE, na INSERT, aur har `UPDATE` par
+`tenant_id=$1`. Yeh teeno baatein `tests/security-baseline.test.mjs` mein bandhi hain.
+
 ## Jo is data se test ho hi nahi sakta
 
 Pack mein **shop-floor events hain hi nahi**. Factory Connect sirf **lanes** (machine master se) aur

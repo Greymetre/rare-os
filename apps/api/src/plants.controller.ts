@@ -35,16 +35,31 @@ export async function requirePlant(db: PoolClient, actor: any, plantId: string) 
     );
   return row;
 }
+// A site is a plant unless it is told otherwise. The default matters: every company that existed
+// before migration 055, and every plant created by a client that does not send this field, keeps
+// working exactly as it did.
+export const SITE_KINDS = ['plant', 'depot'] as const;
+function siteKind(value: unknown) {
+  if (value === undefined) return 'plant';
+  if (typeof value !== 'string' || !(SITE_KINDS as readonly string[]).includes(value))
+    fail(
+      400,
+      'INVALID_SITE_KIND',
+      'Choose whether this site manufactures (plant) or only holds stock (depot).',
+    );
+  return value as string;
+}
 function fields(req: Request, editing = false) {
   const b = body(
     req,
     editing
-      ? ['name', 'location', 'timezone', 'active', 'version']
-      : ['code', 'name', 'location', 'timezone'],
+      ? ['name', 'location', 'timezone', 'active', 'kind', 'version']
+      : ['code', 'name', 'location', 'timezone', 'kind'],
   );
   const name = text(b.name, 'Plant name', 2, 120),
     location = text(b.location, 'Location', 2, 200),
-    timezone = text(b.timezone, 'Timezone', 3, 80);
+    timezone = text(b.timezone, 'Timezone', 3, 80),
+    kind = siteKind(b.kind);
   try {
     new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
   } catch {
@@ -55,18 +70,28 @@ function fields(req: Request, editing = false) {
   const code = editing ? undefined : text(b.code, 'Plant code', 2, 30).toUpperCase();
   if (code && !/^[A-Z0-9][A-Z0-9_-]+$/.test(code))
     fail(400, 'INVALID_CODE', 'Plant code can contain letters, numbers, hyphens or underscores.');
-  return { ...b, name, location, timezone, code };
+  return { ...b, name, location, timezone, code, kind };
 }
 @Controller('api')
 export class PlantsController {
   @Get('plants') async list(@Req() req: Request) {
     const actor = await access(req, 'sites.read'),
-      { limit, after, q } = pagination(req);
+      { limit, after, q } = pagination(req),
+      // `?kind=plant` is how a screen that can only work where there are machines asks for the
+      // short list. Left off, every site comes back -- a depot sees demand and holds stock, so the
+      // screens that read those must still be able to select one.
+      kind = req.query.kind === undefined ? null : siteKind(req.query.kind);
     return scoped(actor.tenant_id, async (db) => {
       const rows = (
         await db.query(
-          'SELECT s.* FROM sites s WHERE ($1::uuid IS NULL OR s.id>$1) AND starts_with(lower(s.name),$2) AND ($3::boolean OR (s.active AND EXISTS(SELECT 1 FROM user_sites us WHERE us.tenant_id=s.tenant_id AND us.site_id=s.id AND us.user_id=$4))) ORDER BY s.id LIMIT $5',
-          [after, q, allPlants(actor), actor.id, limit + 1],
+          // Ordered by code, not by id. `id` is a UUID, so the old `ORDER BY s.id` was no order at
+          // all; with Nilkamal's seventy sites the list read as random. The cursor stays the last
+          // row's id -- every list in this API passes its cursor through the same uuid check -- and
+          // the row the id names supplies the code, so the keyset compares (code, id) as one tuple
+          // and cannot skip or repeat a row. A cursor whose row has since been deleted yields an
+          // empty page rather than a wrong one, which is the honest answer to "after what?".
+          'SELECT s.* FROM sites s WHERE ($1::uuid IS NULL OR (s.code,s.id)>((SELECT code FROM sites WHERE id=$1),$1)) AND starts_with(lower(s.name),$2) AND ($3::boolean OR (s.active AND EXISTS(SELECT 1 FROM user_sites us WHERE us.tenant_id=s.tenant_id AND us.site_id=s.id AND us.user_id=$4))) AND ($5::text IS NULL OR s.kind=$5) ORDER BY s.code,s.id LIMIT $6',
+          [after, q, allPlants(actor), actor.id, kind, limit + 1],
         )
       ).rows;
       return {
@@ -74,8 +99,8 @@ export class PlantsController {
         total: await countRows(
           db,
           'sites s',
-          'starts_with(lower(s.name),$1) AND ($2::boolean OR (s.active AND EXISTS(SELECT 1 FROM user_sites us WHERE us.tenant_id=s.tenant_id AND us.site_id=s.id AND us.user_id=$3)))',
-          [q, allPlants(actor), actor.id],
+          'starts_with(lower(s.name),$1) AND ($2::boolean OR (s.active AND EXISTS(SELECT 1 FROM user_sites us WHERE us.tenant_id=s.tenant_id AND us.site_id=s.id AND us.user_id=$3))) AND ($4::text IS NULL OR s.kind=$4)',
+          [q, allPlants(actor), actor.id, kind],
         ),
         pageSize: limit,
         nextCursor: rows.length > limit ? rows[limit - 1].id : null,
@@ -91,8 +116,8 @@ export class PlantsController {
     return mutate(req, 'sites.create', async (db, actor) => {
       const plantId = randomUUID();
       await db.query(
-        'INSERT INTO sites(id,tenant_id,code,name,location,timezone) VALUES($1,$2,$3,$4,$5,$6)',
-        [plantId, actor.tenant_id, b.code, b.name, b.location, b.timezone],
+        'INSERT INTO sites(id,tenant_id,code,name,location,timezone,kind) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [plantId, actor.tenant_id, b.code, b.name, b.location, b.timezone, b.kind],
       );
       if (!allPlants(actor))
         await db.query('INSERT INTO user_sites(tenant_id,user_id,site_id) VALUES($1,$2,$3)', [
@@ -114,9 +139,29 @@ export class PlantsController {
         fail(403, 'PERMISSION_DENIED', 'Activate/deactivate plants permission is required.');
       if (old.version !== v)
         fail(409, 'STALE_RECORD', 'Plant changed elsewhere. Refresh before saving.');
+      // Calling a plant a depot hides it from every screen that schedules or reports work. If it
+      // already carries that work, the hiding would strand it: the routings, machines and orders
+      // would still be there with no screen left to reach them. So the answer is no, and the user
+      // is told what to clear first rather than being left with a plant that has vanished.
+      if (old.kind === 'plant' && b.kind === 'depot') {
+        const work = (
+          await db.query(
+            `SELECT (SELECT count(*) FROM resources WHERE site_id=$1)
+                  + (SELECT count(*) FROM routings WHERE site_id=$1)
+                  + (SELECT count(*) FROM production_orders WHERE site_id=$1) AS n`,
+            [plantId],
+          )
+        ).rows[0].n;
+        if (Number(work) > 0)
+          fail(
+            409,
+            'SITE_MAKES_THINGS',
+            'This plant has machines, routings or production orders. Remove them before changing it to a depot.',
+          );
+      }
       await db.query(
-        'UPDATE sites SET name=$1,location=$2,timezone=$3,active=$4,version=version+1 WHERE id=$5',
-        [b.name, b.location, b.timezone, b.active, plantId],
+        'UPDATE sites SET name=$1,location=$2,timezone=$3,active=$4,kind=$5,version=version+1 WHERE id=$6',
+        [b.name, b.location, b.timezone, b.active, b.kind, plantId],
       );
       await audit(db, actor, 'plant.updated', 'plant', plantId, old, b);
       return { message: 'Plant updated. Inactive plants are unavailable to assigned staff.' };

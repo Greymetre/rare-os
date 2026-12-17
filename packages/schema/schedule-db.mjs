@@ -63,7 +63,12 @@ export async function loadPlantModel(db, today) {
       });
     return plants.get(siteId);
   };
-  for (const s of (await db.query('SELECT id FROM sites WHERE active')).rows) plant(s.id);
+  // Plants only. A depot has no calendar, no resources and no routings, so scheduling one produces
+  // an empty plan that nobody can act on -- and on Nilkamal's real data that was 66 of the 70 the
+  // engine was building. `kind` defaults to 'plant', so a company that has never set it is
+  // unaffected.
+  for (const s of (await db.query("SELECT id FROM sites WHERE active AND kind='plant'")).rows)
+    plant(s.id);
   for (const s of (await db.query('SELECT * FROM plant_planning')).rows)
     if (plants.has(s.site_id))
       plant(s.site_id).settings = {

@@ -201,6 +201,12 @@ const sites = siteCodes.map((code) => ({
   // Never invent a label for a location the pack does not name.
   name: named.get(code)?.name || code,
   location: named.get(code)?.zone || '',
+  // `sites.kind` (migration 055) is what stops a warehouse from being offered as a plant. Only
+  // these four have routings, machines and production orders in the pack; the rest are depots,
+  // stores and warehouses, and the screens that schedule or report work leave them out while the
+  // demand and stock screens keep showing them. The list is PLANTS, not "whatever turned out to
+  // have a routing": a plant whose routings failed to import is still a plant.
+  kind: PLANTS.includes(code) ? 'plant' : 'depot',
 }));
 const siteId = new Map(sites.map((s) => [s.code, s.id]));
 
@@ -834,7 +840,11 @@ const report = (headline) =>
     '',
     headline,
     `  cleared first        ${n(cleared)} rows of this company's old data (identity and access kept)`,
-    `  sites                ${n(sites.length)}  (4 plants + ${n(sites.length - 4)} depots and stores)`,
+    `  sites                ${n(sites.length)}  (${n(
+      sites.filter((s) => s.kind === 'plant').length,
+    )} plants + ${n(
+      sites.filter((s) => s.kind === 'depot').length,
+    )} depots and stores, written as sites.kind)`,
     `  units                ${n(units.length)}`,
     `  items                ${n(items.length)}  (one per material code, shared across plants)`,
     `  resources            ${n(resources.length)}  (16 work stations x 4 plants)`,
@@ -944,7 +954,7 @@ try {
 
   console.log('Writing …');
   await bulk(
-    "INSERT INTO sites(id,tenant_id,code,name,location,timezone) SELECT s.id,$1,s.c,s.n,s.l,'Asia/Kolkata' FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[]) AS s(id,c,n,l)",
+    "INSERT INTO sites(id,tenant_id,code,name,location,timezone,kind) SELECT s.id,$1,s.c,s.n,s.l,'Asia/Kolkata',s.k FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::text[]) AS s(id,c,n,l,k)",
     sites,
     (p) => [
       T,
@@ -952,6 +962,7 @@ try {
       col(p, (s) => s.code),
       col(p, (s) => s.name),
       col(p, (s) => s.location),
+      col(p, (s) => s.kind),
     ],
   );
   await q(

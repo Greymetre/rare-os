@@ -230,6 +230,26 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
       (await ok(`plants/${plants[plantTwo]}/resources`)).items[0].capacity_minutes_per_day,
     ).toBeNull();
 
+    // Migration 055: calling a plant a depot hides it from every screen that schedules or reports
+    // work. This plant now has a machine, so hiding it would strand that machine with no screen left
+    // to reach it. The refusal is the honest answer, and it names what has to be cleared first.
+    const makesThings = await ok(`plants/${plants[plantTwo]}`);
+    await rejected(
+      `plants/${plants[plantTwo]}`,
+      'PATCH',
+      {
+        name: makesThings.name,
+        location: makesThings.location,
+        timezone: makesThings.timezone,
+        active: makesThings.active,
+        kind: 'depot',
+        version: makesThings.version,
+      },
+      409,
+      /machines, routings or production orders/,
+    );
+    expect((await ok(`plants/${plants[plantTwo]}`)).kind).toBe('plant');
+
     // BOMs: a UI save, then parent/unit/decimal/overlap/cycle rules.
     await openScreen(page, 'BOMs');
     await page.getByRole('button', { name: 'Create BOM' }).click();

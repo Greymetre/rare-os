@@ -51,43 +51,76 @@ export function useList(csrf: string, path: string | null, deps: unknown[]) {
   return { items, next, total, busy, error };
 }
 
+// `plantsOnly` is for a screen that cannot mean anything at a location without machines -- the
+// scheduling screens, the shop floor, plant planning. Everything else leaves it off and gets every
+// site, because a depot sees demand and holds stock and those screens read exactly that.
+//
+// Nilkamal's real data is what made the difference matter: 70 sites, of which 4 manufacture. Before
+// this, the picker listed all 70 in UUID order and opened on whichever happened to be first, which
+// was a warehouse -- so Scheduler reported "No schedule published yet" on a site that could never
+// have one, and read as broken.
 export function PlantPicker({
   csrf,
   value,
   onChange,
+  plantsOnly = false,
 }: {
   csrf: string;
   value: string | null;
   onChange: (id: string) => void;
+  plantsOnly?: boolean;
 }) {
-  const { items, busy, error } = useList(csrf, 'plants?limit=100', []);
+  const { items, busy, error } = useList(
+    csrf,
+    'plants?limit=100' + (plantsOnly ? '&kind=plant' : ''),
+    [],
+  );
   const active = items.filter((p) => p.active);
+  const plants = active.filter((p) => p.kind !== 'depot');
+  const depots = active.filter((p) => p.kind === 'depot');
+  // Plants first, whatever the list holds: a depot is never what a screen should open on, and on a
+  // mixed list the server orders by code alone, so the first row can be a warehouse.
+  const options = [...plants, ...depots];
+  const key = options.map((p) => p.id).join(',');
   useEffect(() => {
-    if (!value && active.length) onChange(active[0].id);
-  }, [active.length]);
+    // Also the moment a plant-only screen inherits a depot that was selected on a demand screen:
+    // the selection is no longer in this list, so it is replaced rather than left showing blank
+    // while the screen below queries a site it cannot report on.
+    if (busy || !options.length) return;
+    if (!value || !options.some((p) => p.id === value)) onChange(options[0].id);
+  }, [key, value, busy]);
   if (error)
     return (
       <div className="error" role="alert">
         {error}
       </div>
     );
-  if (!busy && !active.length)
+  if (!busy && !options.length)
     return (
       <div className="notice" role="status">
-        No active plant is assigned to you. Create a plant or ask for plant access to set up
-        calendars, resources and routings.
+        {plantsOnly
+          ? 'No active plant is assigned to you. This screen works on a plant that makes things; a depot holds stock but does not manufacture. Create a plant or ask for plant access to set up calendars, resources and routings.'
+          : 'No active site is assigned to you. Create a plant or ask for plant access to set up calendars, resources and routings.'}
       </div>
     );
+  const option = (p: any) => (
+    <option key={p.id} value={p.id}>
+      {p.name} ({p.code})
+    </option>
+  );
   return (
     <div className="plant-picker">
       <label>
         Plant
         <select value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
-          {active.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} ({p.code})
-            </option>
-          ))}
+          {depots.length && plants.length ? (
+            <>
+              <optgroup label="Plants">{plants.map(option)}</optgroup>
+              <optgroup label="Depots and warehouses">{depots.map(option)}</optgroup>
+            </>
+          ) : (
+            options.map(option)
+          )}
         </select>
       </label>
     </div>

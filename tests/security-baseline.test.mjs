@@ -2681,3 +2681,96 @@ test('the real-data loader can only ever touch the one company it was told to lo
       `${kept} must stay in the keep list, or a reload signs everybody out of their own company`,
     );
 });
+
+test('the site-kind script writes one column of one company and nothing else', () => {
+  // scripts/set-site-kind.mjs exists because migration 055 defaults every existing row to 'plant'.
+  // It is the one script whose normal operating mode is "everything you did not name becomes a
+  // depot", and a depot is hidden from every screen that schedules or reports work -- so a typo in
+  // --plants is a way to make a working plant disappear. Those promises are held here.
+  const script = code('scripts/set-site-kind.mjs');
+
+  // It writes one column, on one table, in one company.
+  const writes = [...script.matchAll(/UPDATE [a-z_]+ SET [^`]*?WHERE [^`]+/g)].map((m) => m[0]);
+  assert.ok(writes.length > 0, 'the script sets a kind');
+  for (const statement of writes) {
+    assert.match(
+      statement,
+      /^UPDATE sites SET kind='(plant|depot)'/,
+      `only sites.kind: ${statement}`,
+    );
+    assert.match(statement, /WHERE tenant_id=\$1/, `one company only: ${statement}`);
+  }
+  for (const forbidden of [/DELETE FROM/, /INSERT INTO/, /DROP /, /ALTER TABLE/])
+    assert.doesNotMatch(script, forbidden, `the script only ever updates: ${forbidden}`);
+  assert.doesNotMatch(script, /tenant_id\s*<>/, 'never "every other company"');
+
+  // It refuses to start without being told both halves of the question, and on a server without the
+  // explicit flag the loader also demands.
+  assert.match(script, /if \(!company \|\| !plants\.length\)/);
+  assert.match(script, /flag\('--on-server'\)/);
+
+  // A --plants code that names no site is a typo, and it must stop the run before any write: if it
+  // did not, the sites that code was meant to protect would become depots.
+  const guard = script.indexOf('missing.length');
+  const firstWrite = script.indexOf('UPDATE sites SET kind=');
+  assert.ok(guard > 0 && firstWrite > 0, 'both the guard and the write are present');
+  assert.ok(
+    guard < firstWrite,
+    'an unknown plant code has to be refused before anything is written, not after',
+  );
+
+  // And a site that is manufacturing is not reclassified quietly: hiding it would strand its
+  // machines, routings and orders with no screen left to reach them.
+  assert.match(script, /FROM resources WHERE site_id=s\.id/);
+  assert.match(script, /FROM routings WHERE site_id=s\.id/);
+  assert.match(script, /FROM production_orders WHERE site_id=s\.id/);
+  assert.ok(
+    script.indexOf('stranded.length') < firstWrite,
+    'that refusal also has to come before the write',
+  );
+});
+
+test('a depot cannot be given things to make, and the rule is in the database', () => {
+  // Migration 055 stopped the screens offering a depot where machines are needed. 056 is the other
+  // direction: creating a resource, routing or production order at a site that is already a depot.
+  // Eight places across five schema files insert those rows, plus the importers and both loaders,
+  // so the rule is written once where every path has to pass rather than eight times by hand --
+  // the same reason the real-data loader derives its clear set from the schema.
+  const sql = code('db/migrations/056_depot_makes_nothing.sql');
+
+  // The whole manufacturing boundary is guarded, on creation and on being moved.
+  for (const table of ['resources', 'routings', 'production_orders'])
+    assert.match(
+      sql,
+      new RegExp(
+        `CREATE TRIGGER \\w+ BEFORE INSERT OR UPDATE OF site_id ON ${table}\\s+FOR EACH ROW EXECUTE FUNCTION site_must_manufacture\\(\\)`,
+      ),
+      `${table} has to refuse a depot on insert and on having its site changed`,
+    );
+
+  // And nothing else is. A depot holds stock and sees demand; guarding those would undo the whole
+  // reason it is kept as a site.
+  for (const allowed of ['stock', 'demand_history', 'customer_orders', 'purchase_orders'])
+    assert.doesNotMatch(
+      sql,
+      new RegExp(`ON ${allowed}\\b`),
+      `${allowed} must stay open to a depot`,
+    );
+
+  // Only 'depot' refuses. A site_id that matches nothing is the foreign key's fault to report.
+  assert.match(sql, /IF site_kind = 'depot' THEN/);
+  assert.doesNotMatch(sql, /IS DISTINCT FROM 'plant'/);
+
+  // The reverse invariant, as a backstop under the API's own 409.
+  assert.match(sql, /CREATE TRIGGER \w+ BEFORE UPDATE OF kind ON sites/);
+  assert.match(sql, /NEW\.kind = 'depot' AND OLD\.kind <> 'depot'/);
+
+  // A refusal the API cannot read is a 503, which would be a lie: the service is fine and the
+  // request was answered. Both codes have to be mapped, in the one filter every route passes.
+  const filter = code('apps/api/src/main.ts');
+  for (const state of ['DP001', 'DP002'])
+    assert.match(sql, new RegExp(`ERRCODE = '${state}'`), `${state} is raised`);
+  assert.match(filter, /sqlState === 'DP001' \|\| sqlState === 'DP002'/);
+  assert.match(filter, /res\.status\(409\)/);
+  assert.match(filter, /SITE_IS_A_DEPOT/);
+});

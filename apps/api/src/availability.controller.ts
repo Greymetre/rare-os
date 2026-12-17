@@ -88,7 +88,9 @@ export class AvailabilityController {
     return scoped(actor.tenant_id, async (db) => {
       const counts = (
         await db.query(
-          `SELECT (SELECT count(*) FROM sites WHERE active)::int AS plants,
+          // Plants, as the screen says -- a depot is an active site that makes nothing, and
+          // counting it here told a Nilkamal planner they had 70 plants to set up.
+          `SELECT (SELECT count(*) FROM sites WHERE active AND kind='plant')::int AS plants,
             (SELECT count(*) FROM units WHERE active)::int AS units,
             (SELECT count(*) FROM items WHERE active AND item_type='FG')::int AS fg,
             (SELECT count(*) FROM items WHERE active AND item_type='RM')::int AS rm,

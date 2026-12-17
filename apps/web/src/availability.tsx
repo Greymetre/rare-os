@@ -415,13 +415,25 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
     ...order.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
     ...floorMasters.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
   ] as string[]);
+  // Screens that only mean something where there are machines. The TOC/DBR engine schedules work
+  // and the shop floor reports it, so neither can run at a warehouse; readiness, plant planning and
+  // production orders are the three masters screens in the same position. Everything else -- the
+  // whole DDMRP side, stock, customer and purchase orders -- works at a depot too, because a depot
+  // holds stock and sees demand, so those keep the full site list.
+  const plantOnly = new Set<string>([
+    ...SCHEDULING.map(([t]) => t),
+    ...SHOPFLOOR.map(([t]) => t),
+    'Readiness',
+    'Plant planning',
+    'Production orders',
+  ]);
   const groups: [string, string, string[]][] = [
     ['Scheduling & Execution', 'TOC / DBR engine', allowed(SCHEDULING)],
     ['Materials Planning', 'DDMRP engine', allowed(MATERIALS)],
     ['Shop floor', 'who reports which lane', allowed(SHOPFLOOR)],
     ['Masters & setup', 'one dataset behind every screen', allowed(MASTERS)],
   ];
-  return { groups, companyWide, order };
+  return { groups, companyWide, plantOnly, order };
 }
 
 // The screen list lives in the shell's sidebar (the handover puts a module's screens under the
@@ -497,7 +509,7 @@ export function Availability({
       </div>
     );
   if (!kinds) return <p role="status">Loading planning data…</p>;
-  const { groups, companyWide, order } = menu!;
+  const { groups, companyWide, plantOnly, order } = menu!;
   const currentGroup = groups.find(([, , list]) => list.includes(tab)) ?? null;
   const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
   const current = kinds.find((k) => k.label === tab);
@@ -554,7 +566,14 @@ export function Availability({
           ))}
         </nav>
       )}
-      {!companyWide.has(tab) && <PlantPicker csrf={csrf} value={plantId} onChange={setPlantId} />}
+      {!companyWide.has(tab) && (
+        <PlantPicker
+          csrf={csrf}
+          value={plantId}
+          onChange={setPlantId}
+          plantsOnly={plantOnly.has(tab)}
+        />
+      )}
       {tab === 'Readiness' && <Readiness csrf={csrf} refreshKey={refreshKey} />}
       {tab === 'Readiness' && plantId && (
         <PlantReadiness csrf={csrf} plantId={plantId} refreshKey={refreshKey} />

@@ -1,47 +1,82 @@
-# Current handoff — 17 December 2026 (Nilkamal real-data pack — loader built and rehearsed, LIVE not loaded yet)
+# Current handoff — 17 December 2026 (real data on LIVE; a depot is now not a plant)
 
-**Not pushed. Not loaded anywhere.** The client sent
-`Nilkamal_RealData_Test_Pack_AllPlants_16Dec2026` (305 MB, all four mattress plants, NDA of
-23-Jul-2026 — Greymetre machines only, never Git, never a third-party service). The pack sits
-**outside** the `rare-os/` repo, so nothing can be committed by accident.
+**Not pushed yet.** Migration 055 adds `sites.kind` ('plant' | 'depot', default 'plant'), because
+looking at the screens after the load showed the plant picker offering all 70 sites as plants and
+opening on a warehouse, where Scheduler can only ever say "No schedule published yet". Two faults
+were behind it, both in code that two plants had never exercised: the list read `ORDER BY s.id`
+(a UUID, so no order at all), and the picker selected `active[0]`.
 
-**Built in this session, uncommitted:**
+What changed: the list orders by `(code, id)` with the cursor still the last row's id; `?kind=plant`
+gives the short list to screens that cannot work without machines (scheduling, shop floor,
+Readiness, Plant planning, Production orders) while demand and stock screens keep every site,
+grouped "Plants" then "Depots and warehouses"; the picker never opens on a depot and replaces the
+selection when a plant-only screen inherits one; Plants gets a Type field and column; `PATCH` to
+depot is refused 409 `SITE_MAKES_THINGS` when the site holds machines, routings or orders;
+Readiness counts plants, not sites; and the scheduling engine builds plants only (it was building
+all 70). `active=false` was the wrong lever and was rejected: every demand read is
+`WHERE site_id=$1`, so hiding depots would have put 97% of the loaded demand out of reach.
 
-- `scripts/load-nilkamal-realdata.mjs` — an **additive, single-tenant** loader for that pack. Every
-  statement names one `tenant_id=$1`; it never creates or deletes a company; it has no
-  `--replace-all-companies`. `--dry-run` reads the pack and writes nothing.
-- `tests/security-baseline.test.mjs` — a guard test for exactly those properties. It was checked
-  against the old loader and rejects it with 8 violations, so it has teeth.
-- `docs/NILKAMAL_REALDATA_HINGLISH.md` — the load guide, the data rules and the oracle comparison.
-- `docs/NILKAMAL_HINGLISH.md`, `docs/REGRESSION_TESTING_HINGLISH.md` — a pointer and a coverage row.
+**LIVE needs one command after this deploys.** Its 70 sites were loaded before the column existed,
+so they all default to 'plant' and the picker will look unchanged until this is run:
 
-`npm run verify:quick` is green: 546 unit tests, browser specs type-check, builds fine. It briefly
-went red on a **new critical vite advisory** (GHSA-p4f5-76q4-ffq7, dev-server RCE) that has nothing
-to do with this work; `apps/web` is now on **vite 8.4.4** and the advisory is gone.
+```bash
+docker compose run --rm --user root api node scripts/set-site-kind.mjs \
+  --company NILKAMAL --plants 1111,1116,1131,1132 --on-server --dry-run   # then without --dry-run
+```
 
-**Rehearsed on a throwaway Postgres, twice.** The second run rebuilt LIVE's actual situation — one
-`NILKAMAL` company holding the frozen demo, some Reach rows and three users — and loaded on top of
-it with `--replace-company-data`. Afterwards: all three users still active, the Reach rows gone, the
-real data in, and **0 orphan foreign keys across the whole database**. One load takes ~26 seconds.
+Anything not named in `--plants` becomes a depot, so a typo there is the real risk; the script
+refuses the whole run, before writing, both for a code that names no site and for a site that holds
+machines, routings or production orders. The loader writes `kind` itself now, so this is only for
+what is already there.
 
-**The user's decisions:** load into the existing **`NILKAMAL`** company (not a new one), clearing
-everything except the admin — _"yah pura data nilkamal ka hi hai"_ — with **all-India demand**
-(199,082 rows). LIVE itself has not been loaded.
+**Migration 056 closes the other direction.** Creating a resource, routing or production order at a
+site that is already a depot is refused -- by the database, not by the API: those rows are inserted
+in 8 places across 5 schema files plus the importers and both loaders, and guarding each by hand is
+how the ninth one ends up uncovered. One function, three triggers (INSERT and UPDATE OF site_id),
+and a fourth on `sites` as a backstop under the API's own 409. Stock, demand, customer and purchase
+orders are deliberately not guarded -- that is what a depot is for. The refusal reaches the API as a
+Postgres error, so the one global filter every route passes maps SQLSTATE `DP001`/`DP002` to a 409;
+without that it would read as a 503, which would claim the service was broken when the request was
+in fact answered.
 
-Nine of the pack's answer-key numbers already match exactly off the data (invoice lines, SKUs, net
-units, window, stock units, stock value, locations, the 173 forward-dated production orders split
-113/26/12/22, and routed materials per plant 129/2,580/76/198). Two differ and are explained in the
-doc: loaded demand units are 699,891 (+358 returns no earlier sale can absorb) and return lines read
-3,735 against the oracle's 3,944 (a definition difference).
+**Still open:** the picker asks for `limit=100`, which is fine at 70 and truncates silently past 100.
 
-**What LIVE looks like right now** (read 17 Dec): one company, `NILKAMAL`, 1 site, 280 items,
-20,392 demand rows, 1 field rep, 3 visits, 1 trade order, 3 users, and **54 migrations** — so
-AV-13.8 and AV-13.9 are deployed, which closes that part of the pending LIVE check.
+# Previous handoff — 17 December 2026 (Nilkamal's real SAP data is on LIVE)
 
-**Still open:** the Shift/Scheduler screens on LIVE have not been looked at. The camera path on a
-real tablet is still verified by no test. Remaining LIVE steps: push, create nothing (the company
-exists), copy `02_Normalised_Data` to the VPS (15 MB gzipped), dry-run there, then the real run with
-`--on-server --replace-company-data`, then open the screens.
+**LIVE now carries the real four-plant data.** Pushed as `2bdb7d1`, CI #62 green at `26906b0`
+(which also deployed), and loaded on the VPS the same day. The load cleared 27,396 rows of the old
+company — the frozen Barjora demo and the small Reach data — and wrote the real thing in one
+transaction. A backup was taken first:
+`/var/www/rare-os/.local/backups/before-nk-realdata/rare_os.dump` (1.2 MB, starts PGDMP).
+
+Verified from the database itself, not from the loader's own report: **1 company, 3 users all
+active (admin among them), 70 sites, 35,504 items, 199,082 demand rows, 699,891 demand units,
+planning date fixed at 2026-08-06.** Every count matches what the dry run predicted on both the
+laptop and the server.
+
+**The screens have not been looked at.** That is the next job and the only thing standing between
+this and "done": numbers being right says nothing about whether Scheduler, Buffer board, Demand
+history and Shift schedule are usable at this scale — 35,504 items, 11,059 routings, 84,685
+operations and a 70-entry plant picker are all far past anything these screens have met before.
+
+Two things that will look wrong but are not: **the Buffer board will be empty**, because the pack
+carries no buffer policy and buffers are something the tool is meant to _recommend_ (Materials →
+Recommended Buffers); and **order OTIF cannot be computed**, because 74 of the 76 open sales lines
+carry no delivery date. Both are recorded in the Assumption Register.
+
+**Running the loader on the VPS needs two things that are not obvious:** `--user root` on
+`docker compose run`, because `/var/www/rare-os/.local` is mode 700 and the container runs
+non-root — that directory must NOT be loosened, it holds `.env` overrides and the DB backups — and
+the data unpacked at `/var/www/rare-os/.local/nk-realdata/02_Normalised_Data`.
+
+**Also in this push:** `scripts/shopfloor-parity.mjs` (the AV-13 walk-through parity script, which
+had been sitting uncommitted), vite 8.4.4 for GHSA-p4f5-76q4-ffq7, and a retry on the Keycloak
+image's Maven Central download, which had failed a whole CI run on a 429.
+
+**Still open:** the screens, as above. The camera path on a real tablet is still verified by no
+test. The pack's 83-row `Screen_Test_Log` is waiting to be filled in and sent back to the client;
+nine of its answer-key numbers already match exactly, and the two that differ are explained in
+`docs/NILKAMAL_REALDATA_HINGLISH.md`.
 
 ---
 
