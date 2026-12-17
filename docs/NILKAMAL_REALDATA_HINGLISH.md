@@ -264,9 +264,9 @@ karta hai — client data ke roop mein nahi.
 | Shifts               | A 06:00–14:00, B 14:00–22:00, C 22:00–06:00, break 0 | `calendar_shifts`                                      |
 | Machine efficiency   | 85 %                                                 | `resources.efficiency_pct` (column ka default 100 hai) |
 
-**Saaton din kyun** — oracle khud kehta hai, maine chuna nahi. Reference_Conclusions row 23:
-_"Capacity formula | machines x 24 h x **365** x **85%** (e.g. Quilting 2 machines = 14,892 h/yr)"_,
-tolerance **"Exact"**. 2 × 24 × 365 × 0.85 = 14,892, ghante tak sahi. 365 din ka matlab hai har din
+**Saaton din kyun** — oracle khud kehta hai, maine chuna nahi. `Reference_Conclusions` row 23 ka
+capacity formula: `machines x 24 h x 365 x 85%`, uska apna example `Quilting 2 machines = 14,892
+h/yr`, aur tolerance **"Exact"**. 2 × 24 × 365 × 0.85 = 14,892, ghante tak sahi. 365 din ka matlab hai har din
 kaam ka din. Uska network number bhi yahi kehta hai: "Quilting 44% network, 33,659 h idle" — 8
 quilting machine × 24 h × 85 % = 163.2 h/din, to 60,105 h capacity = 368 din. 6-din hafta ~315 din
 aur ~51,400 h deta, dono se bahut door.
