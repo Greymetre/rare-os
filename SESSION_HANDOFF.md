@@ -1,6 +1,20 @@
 # Current handoff — 17 December 2026 (real data on LIVE; a depot is now not a plant)
 
-**Not pushed yet.** Migration 055 adds `sites.kind` ('plant' | 'depot', default 'plant'), because
+**Done on LIVE.** Pushed as `53e4cb3`, CI #63 green, deployed, and `scripts/set-site-kind.mjs` run
+on the server the same day. Verified from the database rather than from the script's own report:
+**66 depots, 4 plants** (1111 Hosur, 1116 Barjora, 1131 Bhiwandi, 1132 Gurugram); **0 machines,
+0 routings and 0 production orders at any depot**; and **191,813 demand rows still at depots**, out
+of 199,082 in all. That last number is the whole argument against `active = false`: it would have
+hidden 96% of the loaded demand while the counts on screen still looked right.
+
+Two traps the run itself turned up, both now fixed in the doc and in the script's own error text.
+The script must run on a service that connects as the database owner -- `migrate` or `seed`, as the
+loader does -- because `tenants` carries row-level security keyed on `app.tenant_id` and the company
+lookup necessarily runs before that is set, so on the `api` service no company is visible at all
+whatever the code is given. And `--user root` is not needed here: the loader needs it to read the
+pack out of `.local`, this script never touches disk.
+
+**What was pushed as `53e4cb3`:** Migration 055 adds `sites.kind` ('plant' | 'depot', default 'plant'), because
 looking at the screens after the load showed the plant picker offering all 70 sites as plants and
 opening on a warehouse, where Scheduler can only ever say "No schedule published yet". Two faults
 were behind it, both in code that two plants had never exercised: the list read `ORDER BY s.id`

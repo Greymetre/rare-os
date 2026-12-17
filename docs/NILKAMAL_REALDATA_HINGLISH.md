@@ -166,7 +166,8 @@ Aakhri do ko oracle ke Screen_Test_Log mein "Differs - explained" likhna chahiye
 
 Load ke baad LIVE par 70 sites hain. Yeh **sahi hai**: demand saari India ki hai, aur demand ko
 site chahiye, to invoice history mein jo bhi depot/store/warehouse aaya wah site ban gaya. Par
-manufacture sirf chaar karte hain — 1111 Hosur, 1116 Barjora, 1131 Jammu, 1132 Puducherry.
+manufacture sirf chaar karte hain — 1111 Hosur, 1116 Barjora, 1131 Bhiwandi, 1132 Gurugram
+(naam LIVE ke `sites` table se liye hain, 17-Dec-2026).
 
 17-Dec ko screens dekhte waqt yahi pakda gaya. `sites` ke paas yeh batane ka koi tareeka hi nahi
 tha ki site hai kya, isliye plant picker 70 "plant" gin raha tha — aur do baaton ne milkar usey
@@ -220,15 +221,22 @@ sab default `'plant'` hain. Ek hi baar yeh chalana hai:
 ```bash
 # Pehle dry run — yah DB kholta hai (kholna hi padta hai, kyunki batata hai kaunsi rows badlengi),
 # par kuch likhta nahi.
-docker compose run --rm --user root api \
+docker compose run --rm --no-deps migrate \
   node scripts/set-site-kind.mjs --company NILKAMAL \
   --plants 1111,1116,1131,1132 --on-server --dry-run
 
 # Phir asli.
-docker compose run --rm --user root api \
+docker compose run --rm --no-deps migrate \
   node scripts/set-site-kind.mjs --company NILKAMAL \
   --plants 1111,1116,1131,1132 --on-server
 ```
+
+**`api` service par yah chalegi hi nahi**, aur uska error gumraah karta hai: `tenants` par row-level
+security hai jo `app.tenant_id` par tiki hai, aur company ki lookup usse _pehle_ hoti hai — kyunki
+wahi lookup to id dhoondhti hai. To `rare_app` connection par koi bhi company dikhti hi nahi, code
+chahe sahi ho. `migrate` aur `seed` dono owner connection par chalte hain, isliye dono theek hain
+(loader bhi `seed` par chalta hai). `--user root` ki zaroorat nahi: loader ko wo chahiye tha kyunki
+wo `.local` se pack padhta hai, par yah script disk se kuch padhti hi nahi.
 
 `--plants` mein jo naam nahi hai wah depot ban jata hai — isliye us list ka typo hi sabse bada khatra
 hai. Script do jagah mana karti hai, aur dono **likhne se pehle**:

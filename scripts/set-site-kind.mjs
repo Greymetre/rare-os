@@ -47,7 +47,25 @@ const q = (text, params) => db.query(text, params);
 try {
   await q('BEGIN');
   const tenant = (await q('SELECT id,name FROM tenants WHERE code=$1', [company])).rows[0];
-  if (!tenant) throw Error(`No company with code ${company}. This script never creates one.`);
+  if (!tenant) {
+    // Two different faults read the same here, and saying only "no such code" sends anybody who
+    // hits the second one hunting for a typo that is not there. `tenants` carries row-level
+    // security keyed on `app.tenant_id`, and this lookup necessarily runs before that is set --
+    // finding the id to set is what it is for. So on the app's connection (rare_app) no company is
+    // visible at all, whatever the code. Listing what IS visible tells the two apart: a list means
+    // the code is wrong, an empty one means the connection is.
+    const visible = (await q('SELECT code FROM tenants ORDER BY code')).rows.map((r) => r.code);
+    throw Error(
+      `No company with code ${company} is visible here. ` +
+        (visible.length
+          ? `Companies on this connection: ${visible.join(', ')}.`
+          : 'No company at all is visible, which points at the connection rather than the code: ' +
+            '`tenants` has row-level security and the app user sees none of it. Run this on a ' +
+            'service that connects as the database owner, e.g. ' +
+            '`docker compose run --rm --no-deps migrate node scripts/set-site-kind.mjs ...`.') +
+        ' This script never creates a company.',
+    );
+  }
   const T = tenant.id;
   await q("SELECT set_config('app.tenant_id',$1,true)", [T]);
 
