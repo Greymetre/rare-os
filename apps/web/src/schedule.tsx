@@ -1295,7 +1295,14 @@ export function Scheduler({
               {h.unscheduled > 0 && (
                 <div className="zone-tile missing">
                   <strong>{h.unscheduled}</strong>
-                  <span>Not schedulable (no routing)</span>
+                  {/* A plant with no working calendar never reaches the engine: schedule-db.mjs
+                      records every open order as unscheduled before routing is ever looked at.
+                      Saying "no routing" there sends the planner to the wrong screen. */}
+                  <span>
+                    {h.day_minutes > 0
+                      ? 'Not schedulable (no routing)'
+                      : 'Not schedulable (no working calendar)'}
+                  </span>
                 </div>
               )}
             </div>

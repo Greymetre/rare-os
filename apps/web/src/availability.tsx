@@ -426,6 +426,11 @@ function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
     'Readiness',
     'Plant planning',
     'Production orders',
+    // A calendar states a plant's working time, and a depot has none: its one use is to let the
+    // scheduler run, and migration 056 refuses a depot the work that would need one. Left out of
+    // this list at first, which let a calendar be built against a warehouse where it could never
+    // be read.
+    'Calendars',
   ]);
   const groups: [string, string, string[]][] = [
     ['Scheduling & Execution', 'TOC / DBR engine', allowed(SCHEDULING)],

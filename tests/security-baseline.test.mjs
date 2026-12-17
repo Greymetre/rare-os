@@ -2774,3 +2774,66 @@ test('a depot cannot be given things to make, and the rule is in the database', 
   assert.match(filter, /res\.status\(409\)/);
   assert.match(filter, /SITE_IS_A_DEPOT/);
 });
+
+test('the real-data loader gives every plant the working time the oracle was computed on', async () => {
+  // The pack has no capacity master at all, and the loader used to write none: it cleared
+  // `calendars` on a reload and never put one back. A plant with no default calendar never reaches
+  // the scheduling engine -- loadPlantModel stops it and books the whole order list as unscheduled
+  // -- so all four plants read as "nothing can be scheduled here" on live data, and the screen
+  // blamed routing for it. This test is the reason that cannot come back quietly.
+  const loader = code('scripts/load-nilkamal-realdata.mjs');
+  const { validateShifts, calendarDayMinutes } = await import(
+    '../packages/engines/plant-model.mjs'
+  );
+
+  // One default calendar per plant, and its shifts, are written by the load itself.
+  assert.match(loader, /INSERT INTO calendars\(id,tenant_id,site_id,code,name,working_days/);
+  assert.match(loader, /INSERT INTO calendar_shifts\(/);
+  assert.match(
+    loader,
+    /const calendars = PLANTS\.map/,
+    'a calendar belongs to a plant; a depot manufactures nothing and states no working time',
+  );
+  assert.match(loader, /const WORKING_DAYS = '1111111';/);
+
+  // The shift times are not taken on trust: the product's own validator runs on them, so an edit
+  // that leaves a gap, an overlap or a short day fails here instead of on the client's screen.
+  const shifts = [...loader.matchAll(/\['([A-Z])', '(\d\d:\d\d)', '(\d\d:\d\d)'\]/g)].map((m) => ({
+    name: m[1],
+    start_time: m[2],
+    end_time: m[3],
+    break_minutes: 0,
+  }));
+  assert.equal(shifts.length, 3, 'three shifts, as the oracle assumes');
+  assert.deepEqual(validateShifts(shifts), [], 'the loader shifts must be a valid calendar');
+  assert.equal(
+    calendarDayMinutes(shifts),
+    24 * 60,
+    'three 8-hour shifts have to tile the whole day, or capacity is understated',
+  );
+
+  // 85% is the machine's, not the calendar's. The column defaults to 100, which would overstate
+  // every plant by a sixth while looking like a value somebody chose.
+  assert.match(loader, /const MACHINE_EFFICIENCY_PCT = 85;/);
+  assert.match(loader, /INSERT INTO resources\([^)]*efficiency_pct\)/);
+  assert.match(loader, /MACHINE_EFFICIENCY_PCT,/);
+
+  // None of it was measured, so the register has to say so in the client's own words.
+  assert.match(loader, /'CAPACITY-BASIS',/);
+  assert.match(loader, /No work-centre capacity master was supplied/);
+
+  // Nothing in this file may hold a hand-written list of tables to clear again: the one that was
+  // here is what made `calendars` look handled when it was only being emptied.
+  assert.doesNotMatch(
+    loader,
+    /const \w*TABLES = \[/,
+    'the clear set is read from the schema; a second list by hand is how the calendar went missing',
+  );
+
+  // And the screen must stop calling a missing calendar a missing routing.
+  assert.match(
+    code('apps/web/src/schedule.tsx'),
+    /h\.day_minutes > 0[\s\S]{0,120}no working calendar/,
+    'the no-routing wording is only true once the engine has actually run',
+  );
+});

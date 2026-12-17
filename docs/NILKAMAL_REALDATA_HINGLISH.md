@@ -249,6 +249,42 @@ hai. Script do jagah mana karti hai, aur dono **likhne se pehle**:
 Script `sites.kind` ke alawa kuch likhta hi nahi — na DELETE, na INSERT, aur har `UPDATE` par
 `tenant_id=$1`. Yeh teeno baatein `tests/security-baseline.test.mjs` mein bandhi hain.
 
+## Plant ka working time (calendar) — pack mein hai hi nahi
+
+Pack saaf likhta hai ki **capacity master nahi mila**: "Work-centre/capacity master: shifts, hours,
+efficiency — **MISSING**" (`05_Reference_Analysis/Data_Assessment_29Jul2026.md`, row B2). Phir bhi
+oracle ke saare jawab **24 ghante × 3 shift × 85 %** ko maan kar nikaale gaye hain. Isliye loader
+wahi likhta hai, aur Assumption Register mein `CAPACITY-BASIS` ke naam se ye **assumption** darj
+karta hai — client data ke roop mein nahi.
+
+| Cheez                | Value                                                | Kahan baithti hai                                      |
+| -------------------- | ---------------------------------------------------- | ------------------------------------------------------ |
+| Calendar code / naam | `NK24X3` / `24 hours, three shifts`                  | `calendars`, har plant par ek, `is_default`            |
+| Working days         | saaton din (`1111111`)                               | `calendars.working_days`                               |
+| Shifts               | A 06:00–14:00, B 14:00–22:00, C 22:00–06:00, break 0 | `calendar_shifts`                                      |
+| Machine efficiency   | 85 %                                                 | `resources.efficiency_pct` (column ka default 100 hai) |
+
+**Saaton din kyun** — oracle khud kehta hai, maine chuna nahi. Reference_Conclusions row 23:
+_"Capacity formula | machines x 24 h x **365** x **85%** (e.g. Quilting 2 machines = 14,892 h/yr)"_,
+tolerance **"Exact"**. 2 × 24 × 365 × 0.85 = 14,892, ghante tak sahi. 365 din ka matlab hai har din
+kaam ka din. Uska network number bhi yahi kehta hai: "Quilting 44% network, 33,659 h idle" — 8
+quilting machine × 24 h × 85 % = 163.2 h/din, to 60,105 h capacity = 368 din. 6-din hafta ~315 din
+aur ~51,400 h deta, dono se bahut door.
+
+**Ye zaroori kyun hai** — jis plant ka default calendar nahi hota, wah scheduling engine tak
+pahunchta hi nahi: `loadPlantModel` (`packages/schema/schedule-db.mjs`) usey pehle hi rok deta hai
+aur poori order book ko _unscheduled_ likh deta hai. 17-Dec ko LIVE par yahi hua tha — chaaron plant
+par Scheduler "Orders scheduled 0" aur "Not schedulable 113" dikha raha tha, aur tile uska ilzaam
+routing par daal raha thi. Tile ab calendar na hone par "no working calendar" kehti hai.
+
+Shift ke time apne-aap check hote hain: `tests/security-baseline.test.mjs` loader se teeno shift
+nikaal kar product ka apna `validateShifts()` unhi par chalata hai, aur `calendarDayMinutes()` ko
+1440 par bandhta hai. Gap, overlap ya chhota din yahin fail ho jayega, client ki screen par nahi.
+
+> 17-Dec-2026 ko LIVE par calendar **haath se** banaya gaya tha (Availability → Masters & setup →
+> Calendars), kyunki data pehle se load tha. Dubara load karne par loader khud bana dega. Dhyan
+> rahe: reload `calendars` saaf karta hai, to haath se bana calendar reload mein chala jayega.
+
 ## Jo is data se test ho hi nahi sakta
 
 Pack mein **shop-floor events hain hi nahi**. Factory Connect sirf **lanes** (machine master se) aur

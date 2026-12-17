@@ -48,63 +48,33 @@ const PURCHASE_LEAD_TIME_DAYS = 10;
 // All 47,708 routing rows carry zero setup. Changeover comes from the machine master instead.
 const UNTIMED_PLACEHOLDER_SECONDS = 0.001;
 
-// What a reload of THIS company clears, deepest dependency first. Same order as the frozen demo
-// loader keeps, for the same reason: a re-plan request names the stop that raised it, and
-// everything a shift carries goes before the approval itself. `user_sites` is in the list because
-// site ids are made fresh on every load, so a stale plant assignment would point at nothing; after
-// a reload, plant access has to be given again.
-const PLANNING_TABLES = [
-  'replan_requests',
-  'shift_confirmations',
-  'slip_reprints',
-  'shift_jobs',
-  'shift_approvals',
-  'schedule_move_requests',
-  'operation_reports',
-  'report_sessions',
-  'demand_events',
-  'demand_schemes',
-  'sales_targets',
-  'space_limits',
-  'planning_assumptions',
-  'cycle_time_adoptions',
-  'downtime_events',
-  'order_plans',
-  'expedite_actions',
-  'expedite_bundles',
-  'estimated_items',
-  'odd_size_families',
-  'planning_decisions',
-  'plant_sequence',
-  'schedule_publications',
-  'schedule_operations',
-  'schedule_orders',
-  'schedule_resources',
-  'schedule_plants',
-  'plant_planning',
-  'goods_receipt_lines',
-  'goods_receipts',
-  'purchase_proposals',
-  'planning_results',
-  'planning_runs',
-  'planning_state',
-  'planning_input_events',
-  'item_buffers',
-  'buffer_profiles',
-  'stock_balances',
-  'stock_locations',
-  'calendar_holidays',
-  'calendar_shifts',
-  'calendars',
-  'unit_conversions',
-  'item_suppliers',
-  'customers',
-  'suppliers',
-  'units',
-  'import_rows',
-  'import_batches',
-  'user_sites',
+// The pack supplies no capacity master at all: "Work-centre/capacity master: shifts, hours,
+// efficiency -- MISSING" (05_Reference_Analysis/Data_Assessment_29Jul2026.md, row B2). The oracle's
+// answers are nevertheless stated against 24 h x 3 shifts x 85%, so that is what this loader writes,
+// and the Assumption Register says in so many words that it is an assumption, not client data.
+//
+// Seven working days rather than six is not a choice either. The oracle's Reference_Conclusions
+// row 23 states the capacity formula outright -- "machines x 24 h x 365 x 85% (e.g. Quilting
+// 2 machines = 14,892 h/yr)", tolerance "Exact" -- and 2 x 24 x 365 x 0.85 is 14,892 to the hour.
+// 365 days means every day is a working day. Its network figure agrees: "Quilting 44% network,
+// 33,659 h idle" over 8 quilting machines is 163.2 h a day, so capacity of 60,105 h is 368 days.
+// A six-day week would give about 315 days and 51,400 h, nowhere near either number.
+//
+// Without a default calendar no plant can be scheduled at all: loadPlantModel in
+// packages/schema/schedule-db.mjs stops a plant that has none before the engine runs and records
+// every open order as unscheduled, which reads on screen as a routing gap it is not.
+const WORKING_DAYS = '1111111';
+const SHIFTS = [
+  ['A', '06:00', '14:00'],
+  ['B', '14:00', '22:00'],
+  // Crosses midnight. shiftSpan() in packages/engines/plant-model.mjs reads end <= start that way,
+  // and the three spans then tile 24 hours exactly without overlapping.
+  ['C', '22:00', '06:00'],
 ];
+// The 85% of "24 h x 3 shifts x 85%" belongs to the machine, not to the calendar: capacity per day
+// is dayMinutes x machines x efficiency / 100. The column's own default is 100, which would have
+// quietly overstated every plant by a sixth.
+const MACHINE_EFFICIENCY_PCT = 85;
 
 // ---------------------------------------------------------------- reading
 
@@ -209,6 +179,15 @@ const sites = siteCodes.map((code) => ({
   kind: PLANTS.includes(code) ? 'plant' : 'depot',
 }));
 const siteId = new Map(sites.map((s) => [s.code, s.id]));
+
+// One default calendar per plant. A depot gets none: it manufactures nothing, so it has no working
+// time to state, and migration 056 would refuse it work anyway.
+const calendars = PLANTS.map((code) => ({ id: uuid(), site: siteId.get(code) })).filter(
+  (c) => c.site,
+);
+const calendarShifts = calendars.flatMap((c) =>
+  SHIFTS.map(([name, start, finish], i) => ({ cal: c.id, seq: i + 1, name, start, finish })),
+);
 
 // ---- items ---------------------------------------------------------------
 // Our items are tenant-scoped: one material code is one item, whichever plants carry it. That is
@@ -782,6 +761,10 @@ const ASSUMPTIONS = [
     'The open sales order book is 76 lines and 74 carry no delivery date. Order OTIF cannot be computed; qualified demand comes from invoice history.',
   ],
   [
+    'CAPACITY-BASIS',
+    `Capacity is 24 hours a day in three 8-hour shifts, seven days a week, at ${MACHINE_EFFICIENCY_PCT}% machine efficiency. No work-centre capacity master was supplied (file B2: shifts, hours and efficiency are all missing), so none of this was measured. It is the basis the reference analysis was computed on, kept so the two agree.`,
+  ],
+  [
     'PLANNING-DATE-FIXED',
     `Planning runs on ${AS_OF}, the date the main tranche was extracted, not on today.`,
   ],
@@ -848,6 +831,7 @@ const report = (headline) =>
     `  units                ${n(units.length)}`,
     `  items                ${n(items.length)}  (one per material code, shared across plants)`,
     `  resources            ${n(resources.length)}  (16 work stations x 4 plants)`,
+    `  calendars            ${n(calendars.length)}  (24 h in 3 shifts, 7 days, ${MACHINE_EFFICIENCY_PCT}% efficiency)`,
     `  BOMs                 ${n(bomHeads.length)}  (${n(bomLineRows.length)} lines)`,
     `  routings             ${n(routingRows.length)}  (${n(routingRows.filter((r) => !r.borrowedFrom).length)} own plant, ${n(routingRows.filter((r) => r.borrowedFrom).length)} borrowed by material code)`,
     `  routing operations   ${n(opRows.length)}`,
@@ -965,6 +949,26 @@ try {
       col(p, (s) => s.kind),
     ],
   );
+  // The plant working time. Nothing above it can be scheduled without this.
+  await q(
+    `INSERT INTO calendars(id,tenant_id,site_id,code,name,working_days,is_default)
+     SELECT c.id,$1,c.site,'NK24X3','24 hours, three shifts',$2,true
+     FROM unnest($3::uuid[],$4::uuid[]) AS c(id,site)`,
+    [T, WORKING_DAYS, calendars.map((c) => c.id), calendars.map((c) => c.site)],
+  );
+  await q(
+    `INSERT INTO calendar_shifts(id,tenant_id,calendar_id,sequence,name,start_time,end_time,break_minutes)
+     SELECT gen_random_uuid(),$1,s.cal,s.seq,s.name,s.start::time,s.finish::time,0
+     FROM unnest($2::uuid[],$3::smallint[],$4::text[],$5::text[],$6::text[]) AS s(cal,seq,name,start,finish)`,
+    [
+      T,
+      calendarShifts.map((s) => s.cal),
+      calendarShifts.map((s) => s.seq),
+      calendarShifts.map((s) => s.name),
+      calendarShifts.map((s) => s.start),
+      calendarShifts.map((s) => s.finish),
+    ],
+  );
   await q(
     'INSERT INTO units(id,tenant_id,code,name,decimals) SELECT gen_random_uuid(),$1,u,u,3 FROM unnest($2::text[]) AS u',
     [T, units],
@@ -986,8 +990,8 @@ try {
     ],
   );
   await bulk(
-    `INSERT INTO resources(id,tenant_id,site_id,code,name,resource_type,machine_count,changeover_minutes)
-     SELECT r.id,$1,r.site,r.c,r.n,'MACHINE',r.m,r.co
+    `INSERT INTO resources(id,tenant_id,site_id,code,name,resource_type,machine_count,changeover_minutes,efficiency_pct)
+     SELECT r.id,$1,r.site,r.c,r.n,'MACHINE',r.m,r.co,$8
      FROM unnest($2::uuid[],$3::uuid[],$4::text[],$5::text[],$6::int[],$7::numeric[]) AS r(id,site,c,n,m,co)`,
     resources,
     (p) => [
@@ -998,6 +1002,7 @@ try {
       col(p, (r) => r.name),
       col(p, (r) => r.machines),
       col(p, (r) => r.changeover),
+      MACHINE_EFFICIENCY_PCT,
     ],
   );
 

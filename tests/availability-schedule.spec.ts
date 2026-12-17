@@ -443,6 +443,76 @@ test('AV-6 scheduler: sequence with protected grouping, drum, timing, load, Gant
     await openScreen(vp, 'Scheduler');
     await expect(vp.getByRole('row').filter({ hasText: p + '-WO1' })).toBeVisible();
     await expect(vp.getByRole('button', { name: /Publish run #/ })).toHaveCount(0);
+
+    // A plant with no working calendar. Its orders ARE routed on a real machine, so anything the
+    // screen says about routing here is wrong by construction: loadPlantModel stops this plant
+    // before the engine runs (schedule-db.mjs) and books the whole order list as unscheduled.
+    // Added last on purpose -- it is a second plant, and the counts above are asserted on one.
+    const plant2 = p + 'P2';
+    const plant2Id = (
+      await ok('plants', 'POST', {
+        code: plant2,
+        name: 'Plant ' + plant2,
+        location: 'Test',
+        timezone: 'Asia/Kolkata',
+      })
+    ).id;
+    await ok(`plants/${plant2Id}/resources`, 'POST', {
+      code: p + 'CUT2',
+      name: 'CUT2',
+      resource_type: 'MACHINE',
+      machine_count: '1',
+      efficiency_pct: '100',
+      changeover_minutes: '0',
+      calendar: '',
+      planned_utilization_pct: '',
+    });
+    await ok(`plants/${plant2Id}/routings`, 'POST', {
+      item: p + 'FG1',
+      revision: 'V1',
+      effective_from: '2020-01-01',
+      effective_to: '',
+      operations: [
+        {
+          sequence: '10',
+          operation_code: 'CUT2',
+          description: 'CUT2',
+          resource: p + 'CUT2',
+          setup_minutes: '0',
+          run_minutes_per_unit: '2',
+        },
+      ],
+    });
+    await upload(
+      'production_orders',
+      [
+        header,
+        `${plant2},${p}-WO5,${p}FG1,10,,${day(1)},PCMT,`,
+        `${plant2},${p}-WO6,${p}FG1,20,,${day(2)},PCMT,`,
+      ].join('\n'),
+    );
+    await recalculated();
+    const noCalendar = await ok(`plants/${plant2Id}/schedule?view=current`);
+    expect([
+      Number(noCalendar.header.day_minutes),
+      noCalendar.header.orders,
+      noCalendar.header.unscheduled,
+    ]).toEqual([0, 0, 2]);
+    expect(noCalendar.header.messages.join(' ')).toMatch(/No default calendar with working time/);
+    // Reloaded, not navigated: the picker fetched its list when the page opened, long before this
+    // plant existed, and a click between screens does not ask the server again. This test is about
+    // what the tile says, not about a list refreshing itself.
+    await page.reload();
+    await page.getByRole('button', { name: 'Availability', exact: true }).click();
+    await openScreen(page, 'Scheduler');
+    await page.getByLabel('Plant').selectOption({ label: `Plant ${plant2} (${plant2})` });
+    const tile = page.locator('.zone-tile.missing');
+    await expect(tile).toContainText('Not schedulable (no working calendar)');
+    await expect(tile).toContainText('2');
+    expect(await page.getByText('Not schedulable (no routing)').count()).toBe(0);
+    // And the plant that does have one still reads the other way round.
+    await page.getByLabel('Plant').selectOption({ label: `Plant ${plant} (${plant})` });
+    await expect(page.locator('.zone-tile.missing')).toContainText('Not schedulable (no routing)');
   } finally {
     await context?.close();
     if (identityId)

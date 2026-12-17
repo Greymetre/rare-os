@@ -406,6 +406,15 @@ test('plants: creation, assignment, revocation, isolation and shared login', asy
   await expect(picker.locator('option')).toHaveCount(2);
   await expect(picker.locator('option', { hasText: 'Alpha Depot' })).toHaveCount(0);
   expect(await picker.locator('option:checked').textContent()).not.toContain('Depot');
+  // Calendars is a masters screen, but a calendar is a plant's working time and a depot has none:
+  // its only use is to let the scheduler run, and a depot is refused the work that would need one.
+  // It was left out of the plant-only list at first, and a calendar was built against a warehouse
+  // where nothing could ever read it.
+  await openScreen(page, 'Calendars');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('option')).toHaveCount(2);
+  await expect(picker.locator('option', { hasText: 'Alpha Depot' })).toHaveCount(0);
+
   // A demand screen offers every location, because a depot is where demand happens -- grouped, so a
   // planner can see at a glance which four of them make anything.
   await openScreen(page, 'Demand History');
