@@ -331,6 +331,8 @@ export async function spaceView(db, siteId, service = 0.9) {
         topOfRed: r.topOfRed,
         topOfYellow: r.topOfYellow,
         topOfGreen: r.topOfGreen,
+        // The unit travels with the quantity, so the fit can refuse a set counted more than one way.
+        unit: r.unit,
         size: 1,
       })),
       Number(limit.capacity),
@@ -346,7 +348,9 @@ export async function networkView(db) {
     await db.query(
       `SELECT s.id,s.code,s.name,
          (SELECT count(*) FROM production_orders o WHERE o.site_id=s.id AND o.status='OPEN')::int AS open_orders
-       FROM sites s WHERE s.active ORDER BY s.code`,
+       -- Plants only. A depot makes nothing, so it has no constraint to compare, and listing all
+       -- 70 Nilkamal sites here buried the four that do in 66 rows of dashes.
+       FROM sites s WHERE s.active AND s.kind='plant' ORDER BY s.code`,
     )
   ).rows;
   const resources = (

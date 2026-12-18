@@ -429,6 +429,15 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
       expect(c.stockValue).toBeGreaterThan(0);
       expect(c.fillPct).toBeGreaterThan(0);
     }
+    // The space limit set earlier is a number of units, and the set it would measure is no longer
+    // counted one way, so the fit refuses rather than adding metres to pieces. The capacity itself
+    // survives: it never depended on the book.
+    const mixedSpace = await ok(`plants/${plantId}/tools/space?service=0.9`);
+    expect(mixedSpace.fit.mixedUnits).toEqual([p + 'M', p + 'NOS']);
+    expect(mixedSpace.fit.fits).toBeNull();
+    expect(mixedSpace.fit.need).toBeNull();
+    expect(mixedSpace.fit.rows).toEqual([]);
+    expect(mixedSpace.limit.capacity).toBe(60);
 
     // A viewer reads the tools but cannot change what the plan rests on.
     roleId = (
@@ -515,7 +524,11 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
     await openScreen(page, 'Scheme Intake');
     await expect(page.locator(`[data-scheme="${p}SC"]`)).toContainText('accepted');
     await openScreen(page, 'Space Mode');
-    await expect(page.getByText('The set against the space')).toBeVisible();
+    // By now the plant's book is counted in two units, so the ceiling in units cannot measure it:
+    // the fit tiles are gone and the screen says why. The single-unit fit was checked through the
+    // API above, before FG2 existed.
+    await expect(page.getByText(/cannot be measured against a ceiling in units/)).toBeVisible();
+    await expect(page.getByText('The set against the space')).toHaveCount(0);
     await openScreen(page, 'Assumptions');
     await expect(page.locator('[data-assumption="club_window_days"]')).toContainText('Confirmed');
     await openScreen(page, 'Network');

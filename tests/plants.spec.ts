@@ -346,6 +346,14 @@ test('plants: creation, assignment, revocation, isolation and shared login', asy
   expect(onlyDepots.items.map((x: any) => x.code)).toContain('DEP');
   // Neither filter invents or loses a site.
   expect(onlyPlants.total + onlyDepots.total).toBe(everySite.total);
+
+  // The network compares plants against each other, so a depot has no place in it: it makes
+  // nothing, so it has no constraint, and at Nilkamal 66 depot rows of dashes buried the four
+  // plants that do. The API is the rule; the screen below only has to show it.
+  const network = await ok('network');
+  const networkCodes = network.plants.map((x: any) => x.code);
+  expect(mine(networkCodes)).toEqual(['DEL', 'JPR']);
+  expect(networkCodes).not.toContain('DEP');
   // Paging still holds under the (code, id) keyset: one row at a time, in code order, no row
   // repeated and none skipped.
   const walked: string[] = [];
@@ -414,6 +422,12 @@ test('plants: creation, assignment, revocation, isolation and shared login', asy
   await expect(picker).toBeVisible();
   await expect(picker.locator('option')).toHaveCount(2);
   await expect(picker.locator('option', { hasText: 'Alpha Depot' })).toHaveCount(0);
+
+  // The network table itself: every plant has a row, the depot has none.
+  await openScreen(page, 'Network');
+  await expect(page.locator('[data-plant="DEL"]')).toBeVisible();
+  await expect(page.locator('[data-plant="JPR"]')).toBeVisible();
+  await expect(page.locator('[data-plant="DEP"]')).toHaveCount(0);
 
   // A demand screen offers every location, because a depot is where demand happens -- grouped, so a
   // planner can see at a glance which four of them make anything.

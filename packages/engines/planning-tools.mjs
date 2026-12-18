@@ -265,12 +265,28 @@ export function schemeDemand(schemes, today, horizonDays) {
 // A buffer set fitted to the space it has: red and yellow protect service, so green is trimmed
 // first, and only then the cushion. rows: [{ itemId, code, topOfRed, topOfYellow, topOfGreen, size }]
 // where size is the space one unit takes (1 for a unit count).
+// A ceiling in units can only be compared with a set that is counted in those units. The rule
+// `serviceCurve` follows applies here for the same reason: at a site whose book runs in NOS, M,
+// KG and L, 'the whole set is 3,72,142 units' is not a quantity, so neither is 'it does not fit
+// in 50,000'. A mixed set gets no fit at all, and names the units it found instead.
 export function spaceFit(rows, capacity) {
+  const units = new Set(rows.map((r) => r.unit ?? null));
+  if (units.size > 1)
+    return {
+      fits: null,
+      mixedUnits: [...units].filter(Boolean).sort(),
+      need: null,
+      capacity,
+      spare: null,
+      trimmed: null,
+      rows: [],
+    };
   const need = sum(rows.map((r) => r.topOfGreen * (r.size ?? 1)));
   const floor = sum(rows.map((r) => r.topOfYellow * (r.size ?? 1)));
   if (need <= capacity + EPS)
     return {
       fits: true,
+      mixedUnits: null,
       need,
       capacity,
       spare: capacity - need,
@@ -289,6 +305,7 @@ export function spaceFit(rows, capacity) {
   });
   return {
     fits: false,
+    mixedUnits: null,
     need,
     capacity,
     spare: 0,

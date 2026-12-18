@@ -209,6 +209,50 @@ test('space mode: green is trimmed first, red and yellow are protected', () => {
   assert.equal(spaceFit(rows, 50).below, true);
 });
 
+test('space mode: a set counted in two units is not measured against a ceiling in units', () => {
+  const nos = {
+    itemId: 'A',
+    code: 'A',
+    unit: 'NOS',
+    topOfRed: 10,
+    topOfYellow: 30,
+    topOfGreen: 60,
+  };
+  const metres = {
+    itemId: 'B',
+    code: 'B',
+    unit: 'M',
+    topOfRed: 20,
+    topOfYellow: 40,
+    topOfGreen: 80,
+  };
+  // One unit: the fit is exactly what it always was, and says which unit it is in.
+  const same = spaceFit([nos, { ...metres, unit: 'NOS' }], 105);
+  assert.equal(same.fits, false);
+  assert.equal(same.need, 140);
+  assert.equal(same.mixedUnits, null);
+  // Two units: no need, no verdict, and the units it found instead.
+  const mixed = spaceFit([nos, metres], 105);
+  assert.equal(mixed.fits, null);
+  assert.equal(mixed.need, null);
+  assert.equal(mixed.spare, null);
+  assert.deepEqual(mixed.rows, []);
+  assert.deepEqual(mixed.mixedUnits, ['M', 'NOS']);
+  // The ceiling itself is still reported: it is the one number that did not depend on the book.
+  assert.equal(mixed.capacity, 105);
+  // Items that carry no unit at all are alike as far as this can tell, so they still fit.
+  assert.equal(
+    spaceFit(
+      [
+        { ...nos, unit: null },
+        { ...metres, unit: null },
+      ],
+      200,
+    ).fits,
+    true,
+  );
+});
+
 test('target mode: the stock and the capacity a target asks for', () => {
   const weeks = new Array(13).fill(70);
   const items = [

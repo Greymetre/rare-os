@@ -779,7 +779,15 @@ export function PlanningTools({
               </div>
             </form>
           )}
-          {data.fit && (
+          {data.fit?.mixedUnits && (
+            <p className="panel-body">
+              This plant&apos;s set is counted in {data.fit.mixedUnits.join(', ')}, so it cannot be
+              measured against a ceiling in units: adding metres to pieces would not be a quantity,
+              and neither would the answer. Set the limit per unit, or hold the ceiling where
+              everything is counted the same way.
+            </p>
+          )}
+          {data.fit && !data.fit.mixedUnits && (
             <>
               <div className="zone-tiles schedule-tiles">
                 <div className={'zone-tile ' + (data.fit.fits ? 'green' : 'red')}>
