@@ -894,6 +894,11 @@ try {
   //
   // So: every table that carries a tenant_id is cleared, except the ones below, which are what
   // makes the company a company rather than what it holds.
+  // What a company is born with: every function a trigger on `tenants` runs when a company is
+  // created. A reload clears those rows like any other, so it has to run the same functions again.
+  // `tests/loader.test.mjs` reads the migrations and fails if a trigger exists that is not here.
+  const BORN_WITH = ['seed_shopfloor_reasons'];
+
   const KEEP = new Set([
     'tenants', // the company row itself
     'app_users', // the people who can sign in, the admin among them
@@ -934,6 +939,23 @@ try {
     for (const t of tenantTables)
       cleared += (await q(`DELETE FROM ${t} WHERE tenant_id=$1`, [T])).rowCount ?? 0;
     await q("SET LOCAL session_replication_role = 'origin'");
+
+    // Clearing is not creating. The clear-set above is derived from the schema, which is right --
+    // but it therefore also takes the rows a company is *born with*, and nothing here puts those
+    // back. `shopfloor_reasons` is seeded by a trigger on `tenants`, so a fresh company gets its
+    // fifteen reasons and a reloaded one got none: an operator could not report a rejection or a
+    // lot taken out of turn, because there was no reason to name. The same mistake as the working
+    // calendar, which this loader also wiped and did not make.
+    //
+    // Re-seeding is the company's own definition run again, not a copy of it kept here. The
+    // function matches by code, so a reason the company renamed keeps its wording and one it
+    // switched off stays off -- `shopfloor_reasons` has no delete in the product at all, because
+    // a reason already named in a written report must never leave the list, so `active=false` is
+    // the only way out and the row is still there to be matched. Checked on a throwaway database:
+    // fifteen after a reload, no duplicates, the edit and the switched-off row both survived.
+    // Any later trigger on `tenants` must be re-run here too -- `tests/loader.test.mjs` fails if
+    // one is added and this list is not.
+    for (const seed of BORN_WITH) await q(`SELECT ${seed}($1)`, [T]);
   }
 
   console.log('Writing …');
