@@ -95,6 +95,44 @@ test('service simulation: more service is more safety, and the zones say so', ()
   assert.ok(curve[2].averageStock > curve[0].averageStock);
 });
 
+test('a book counted in different units gets no quantity total, and says which units it found', () => {
+  // Nilkamal's depot 3031 is the case this exists for: 2,273 items in NOS, 191 in M, 45 in KG and
+  // one in L, all summed into a single "3,72,142 units" of which 83% was metres of thread.
+  const weeks = [70, 84, 56, 77, 63, 91, 70, 70, 84, 56, 70, 77, 63];
+  const base = { weeks, leadTimeDays: 7, orderCycleDays: 7 };
+  const mattress = { ...base, itemId: 'A', code: 'A', unit: 'NOS', unitCost: 10 };
+  const thread = { ...base, itemId: 'B', code: 'B', unit: 'M', unitCost: 2 };
+
+  // One unit: the totals are exactly what they always were.
+  const same = serviceCurve([mattress, { ...mattress, itemId: 'C', code: 'C' }]);
+  assert.equal(same[1].unit, 'NOS');
+  assert.equal(same[1].mixedUnits, null);
+  assert.equal(same[1].averageStock, serviceSimulation(mattress, 0.9).averageStock * 2);
+
+  // Two units: no quantity, and the units are named so the screen can say why.
+  const mixed = serviceCurve([mattress, thread]);
+  for (const c of mixed) {
+    assert.equal(c.averageStock, null, 'metres must not be added to pieces');
+    assert.equal(c.topOfGreen, null);
+    assert.equal(c.unit, null);
+    assert.deepEqual(c.mixedUnits, ['M', 'NOS']);
+    // Money counts the same way everywhere, and a share of demand has no unit at all.
+    assert.ok(c.stockValue > 0, 'a cost in rupees still totals across units');
+    assert.ok(c.fillPct >= 0 && c.fillPct <= 100);
+  }
+  // One item without a cost takes the value total away, as it always did -- separately from units.
+  assert.equal(serviceCurve([mattress, { ...thread, unitCost: null }])[1].stockValue, null);
+
+  // Items that carry no unit at all are not a visible mixture, so they still total.
+  const unknown = serviceCurve([
+    { ...base, itemId: 'D', code: 'D' },
+    { ...base, itemId: 'E', code: 'E' },
+  ]);
+  assert.equal(unknown[1].unit, null);
+  assert.equal(unknown[1].mixedUnits, null);
+  assert.ok(unknown[1].averageStock > 0, 'an unknown unit is not a mixture');
+});
+
 test('events and seasons: the zones rise early enough for the lead time', () => {
   const events = [
     { from: '2026-11-01', to: '2026-11-15', upliftPct: 50, itemIds: ['A'], family: '' },

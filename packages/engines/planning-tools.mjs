@@ -166,17 +166,31 @@ export function serviceSimulation(
 }
 
 // The whole book at one service level: what it would hold, and what it would cost.
+//
+// A quantity total is only a quantity if every item is counted the same way. At Nilkamal's depot
+// 3031 the book runs to 2,273 items in NOS, 191 in M, 45 in KG and 1 in L, and the old sum read
+// 3,72,142 "units" of which 3,07,783 -- 83% -- was metres of thread. So a mixed book gets no
+// quantity total at all, and says which units it found instead. This is the rule `stockValue`
+// already followed for a missing cost, applied to the one other thing that makes a sum a lie.
+//
+// Only a visible mixture refuses. Items that carry no unit at all are all alike as far as this can
+// tell, so they still total, exactly as they did before.
 export function serviceCurve(items, services = [0.85, 0.9, 0.95]) {
+  const units = new Set(items.map((i) => i.unit ?? null));
+  const mixed = units.size > 1;
   return services.map((service) => {
     const rows = items.map((i) => serviceSimulation(i, service));
     return {
       service,
       items: rows.length,
-      averageStock: Math.round(sum(rows.map((r) => r.averageStock))),
-      topOfGreen: Math.round(sum(rows.map((r) => r.topOfGreen))),
+      unit: mixed ? null : ([...units][0] ?? null),
+      mixedUnits: mixed ? [...units].filter(Boolean).sort() : null,
+      averageStock: mixed ? null : Math.round(sum(rows.map((r) => r.averageStock))),
+      topOfGreen: mixed ? null : Math.round(sum(rows.map((r) => r.topOfGreen))),
       stockValue: rows.some((r) => r.stockValue === null)
         ? null
         : Math.round(sum(rows.map((r) => r.stockValue))),
+      // A share of demand served is unit-free, so it survives a mixed book.
       fillPct: Math.round(mean(rows.map((r) => r.fillPct))),
     };
   });

@@ -211,6 +211,16 @@ export function PlanningTools({
               </p>
             </div>
           </div>
+          {data.curve?.[0]?.mixedUnits && (
+            <p className="panel-sub">
+              This book is counted in {data.curve[0].mixedUnits.join(', ')}, so there is no single
+              quantity to total: adding metres to pieces would not be a number of anything. Fill is
+              a share of demand, so it still holds.
+              {data.curve[0].stockValue === null
+                ? ' Stock value is the one figure that could compare them, and no cost is loaded.'
+                : ' Stock value compares them, because money counts the same way everywhere.'}
+            </p>
+          )}
           <div className="table-wrap">
             <table>
               <caption>What each service level would hold</caption>
@@ -241,6 +251,7 @@ export function PlanningTools({
               <thead>
                 <tr>
                   <th>Item</th>
+                  <th>Unit</th>
                   <th className="num">ADU</th>
                   <th className="num">Variability</th>
                   <th className="num">Lead time</th>
@@ -258,6 +269,7 @@ export function PlanningTools({
                       <strong>{r.code}</strong>
                       <div className="cell-sub">{r.name}</div>
                     </td>
+                    <td>{r.unit ?? '—'}</td>
                     <td className="num">{num(r.adu, 2)}</td>
                     <td className="num">{num(r.variability, 2)}</td>
                     <td className="num">{r.leadTimeDays}</td>

@@ -256,6 +256,10 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
     expect(fg.fillPct).toBeGreaterThanOrEqual(95);
     expect(fg.topOfGreen).toBeGreaterThan(fg.topOfYellow);
     expect(rec.curve.map((c: any) => c.service)).toEqual([0.85, 0.9, 0.95]);
+    // Every item here is counted in the same unit, so the totals are numbers of that unit.
+    expect(rec.curve[0]).toMatchObject({ unit: p + 'NOS', mixedUnits: null });
+    expect(rec.curve[0].averageStock).toBeGreaterThan(0);
+    expect(rec.curve[2].topOfGreen).toBeGreaterThan(rec.curve[0].topOfGreen);
     await refused(
       `plants/${plantId}/tools/recommended-buffers?service=0.5`,
       'GET',
@@ -394,6 +398,38 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
       note: 'Confirmed with the plant on the call',
     });
 
+    // A second item counted in metres. Two units in one book means there is no quantity to add
+    // up: the totals go away and the screen says which units it found. Fill is a share of demand
+    // and stock value is money, so both still hold.
+    await ok('units', 'POST', { code: p + 'M', name: 'Metres', decimals: 2 });
+    await ok('masters/items', 'POST', {
+      code: p + 'FG2',
+      name: 'Item FG2',
+      item_type: 'FG',
+      make_buy: 'MAKE',
+      base_unit: p + 'M',
+      family: p + 'FAM',
+      standard_cost: '4',
+    });
+    await upload(
+      'demand_history',
+      ['plant,item,demand_date,quantity']
+        .concat(Array.from({ length: 371 }, (_, i) => `${plant},${p}FG2,${day(-1 - i)},4`))
+        .join('\n'),
+    );
+    await recalculated();
+    const mixed = await ok(`plants/${plantId}/tools/recommended-buffers?service=0.95`);
+    expect(mixed.rows.find((r: any) => r.code === p + 'FG2').unit).toBe(p + 'M');
+    for (const c of mixed.curve) {
+      expect(c.mixedUnits).toEqual([p + 'M', p + 'NOS']);
+      expect(c.unit).toBeNull();
+      expect(c.averageStock).toBeNull();
+      expect(c.topOfGreen).toBeNull();
+      // Both items carry a cost, and money counts the same way in either unit.
+      expect(c.stockValue).toBeGreaterThan(0);
+      expect(c.fillPct).toBeGreaterThan(0);
+    }
+
     // A viewer reads the tools but cannot change what the plan rests on.
     roleId = (
       await ok('roles', 'POST', {
@@ -461,6 +497,17 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
     await expect(page.getByRole('heading', { name: /The month's shape against/ })).toBeVisible();
     await openScreen(page, 'Recommended Buffers');
     await expect(page.locator(`[data-recommended="${p}FG1"]`)).toBeVisible();
+    // The unit of each item is on the row, the mixed book has no total, and the screen says why.
+    await expect(page.locator(`[data-recommended="${p}FG1"]`)).toContainText(p + 'NOS');
+    await expect(page.locator(`[data-recommended="${p}FG2"]`)).toContainText(p + 'M');
+    await expect(page.getByText(/so there is no single quantity to total/)).toBeVisible();
+    const curveRow = page
+      .getByRole('table', { name: 'What each service level would hold' })
+      .locator('tbody tr')
+      .first();
+    await expect(curveRow.locator('td').nth(1)).toHaveText('\u2014');
+    await expect(curveRow.locator('td').nth(2)).toHaveText('\u2014');
+    await expect(curveRow.locator('td').nth(3)).not.toHaveText('\u2014');
     await openScreen(page, 'Buffer vs MTO');
     await expect(page.locator(`[data-mto="${p}FG1"]`)).toContainText('BUFFER');
     await openScreen(page, 'Events & Seasons');
