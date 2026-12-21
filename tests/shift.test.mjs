@@ -276,3 +276,69 @@ test('the summary counts reconcile with the rows it summarises', () => {
     lanes: 0,
   });
 });
+
+// ---- a clock minute is a whole minute -------------------------------------
+// LIVE, 21 Dec 2026. Barjora's stock finally let 75 of 179 operations reach a machine, and the
+// very first Approve failed with nothing on screen but "The service is temporarily unavailable".
+// The database had refused `invalid input syntax for type integer: "364.2"`: the schedule axis
+// counts real cycle minutes, so a job can begin at 06:04:12, and `make_interval(mins=>...)` --
+// and the column behind it -- take whole minutes. Nothing had ever reached that insert at this
+// plant, because every operation was held for materials and a held plant approves nothing.
+
+test('a job that starts between two minutes is given a whole clock minute', () => {
+  const at = clockOf(BLOCKS, DAY_MINUTES, 4.2);
+  assert.equal(at.minuteOfDay, 364, '06:04:12 belongs to 06:04');
+  assert.ok(Number.isInteger(at.minuteOfDay));
+  // Rounded, not truncated, so the shift list and the Scheduler screen -- which prints the same
+  // minute with Math.round -- never disagree about when a lot starts.
+  assert.equal(clockOf(BLOCKS, DAY_MINUTES, 4.6).minuteOfDay, 365);
+  assert.equal(clockOf(BLOCKS, DAY_MINUTES, 449.9).minuteOfDay, 810);
+  // The jump to the next block's own clock start survives a fractional minute.
+  assert.equal(clockOf(BLOCKS, DAY_MINUTES, 450.4).minuteOfDay, 840);
+  const next = clockOf(BLOCKS, DAY_MINUTES, 900.3);
+  assert.deepEqual(next, { day: 1, minuteOfDay: 360 });
+});
+
+test('every minute a shift freezes is a whole number, and no finish lands before its start', () => {
+  const fractional = [
+    {
+      production_order_id: 'o1',
+      sequence: 0,
+      operation_code: 'QU02',
+      resource_id: 'r1',
+      machine: 1,
+      start_min: 4.2,
+      finish_min: 364.75,
+    },
+    // A sub-minute operation: start and finish may round to the same minute, but never backwards.
+    {
+      production_order_id: 'o2',
+      sequence: 0,
+      operation_code: 'TE02',
+      resource_id: 'r2',
+      machine: 1,
+      start_min: 120.4,
+      finish_min: 120.6,
+    },
+  ];
+  const jobs = buildJobs({ operations: fractional, orders: ORDERS, plant: PLANT });
+  assert.equal(jobs.length, 2);
+  for (const j of jobs) {
+    assert.ok(
+      Number.isInteger(j.startMinute),
+      `startMinute ${j.startMinute} is not a whole minute`,
+    );
+    assert.ok(
+      Number.isInteger(j.finishMinute),
+      `finishMinute ${j.finishMinute} is not a whole minute`,
+    );
+    assert.ok(
+      j.finishDate > j.startDate || j.finishMinute >= j.startMinute,
+      'a rounded finish must not land before its own start',
+    );
+  }
+  assert.equal(jobs[0].startMinute, 364);
+  assert.equal(jobs[0].finishMinute, 725);
+  assert.equal(jobs[1].startMinute, 480);
+  assert.equal(jobs[1].finishMinute, 481);
+});

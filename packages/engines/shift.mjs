@@ -28,7 +28,16 @@ export function clockOf(blocks, dayMinutes, minute) {
   const day = Math.floor(m / dayMinutes);
   const within = m - day * dayMinutes;
   const block = blocks.find((b) => within < b.offset + b.minutes) ?? blocks[blocks.length - 1];
-  return { day, minuteOfDay: block.start + (within - block.offset) };
+  // A clock minute is a whole minute. The schedule axis is not: an operation lasting 364.2 minutes
+  // of real cycle time puts a job at 06:04:12, and on 21 Dec 2026 that number reached
+  // `make_interval(mins=>...)`, which takes an integer, and Approve failed on LIVE with nothing on
+  // screen but "The service is temporarily unavailable". It had never been reached before because
+  // every operation of that plant was held for materials, and a held plant approves nothing.
+  //
+  // Rounded to the nearest minute, the same way the Scheduler screen prints the time, so the two
+  // never disagree by a minute about when a lot starts. Rounding is monotonic, so a finish can
+  // never land before its own start.
+  return { day, minuteOfDay: Math.round(block.start + (within - block.offset)) };
 }
 
 // Day index -> the date on the run's axis. Past the end of the axis there is no date: a job that

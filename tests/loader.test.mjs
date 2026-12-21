@@ -86,3 +86,49 @@ test('every function the loader re-seeds exists in a migration', () => {
       `BORN_WITH names ${fn}(), which no migration creates`,
     );
 });
+
+test('the loader still reads both stock extracts, through the rule that decides between them', () => {
+  // A4 alone is what held all 179 operations of Barjora's published shift: it is authoritative
+  // about locations and silent about components. Going back to one extract would put the floor
+  // back where it was, and nothing on a screen would say why.
+  const loader = read('scripts/load-nilkamal-realdata.mjs');
+  assert.match(loader, /table\('stock_all_locations'\)/, 'the loader no longer reads A4');
+  assert.match(
+    loader,
+    /table\('stock_plant_mb52_tranche1_SUPERSEDED'\)/,
+    'the loader no longer reads the MB52 extract that carries component stock',
+  );
+  assert.match(
+    loader,
+    /mergeStock\(\{/,
+    'the loader builds stock without the rule that decides which extract answers',
+  );
+  // And what it loads is what the rule returned, not a second list built beside it.
+  assert.match(loader, /merged\.rows\.map\(/, 'stock rows no longer come from mergeStock');
+  assert.match(
+    loader,
+    /merged\.locations\.map\(/,
+    'stock locations no longer come from mergeStock',
+  );
+});
+
+test('the stock top-up script only ever inserts, and only what the rule chose', () => {
+  // This one runs against a company that is already live, whose stock ledger is append-only and
+  // whose balances are maintained by a trigger. An UPDATE or a DELETE here would edit a posted
+  // movement, which the ledger's own comment forbids, and a second INSERT for a pair already held
+  // would double the position instead of correcting it.
+  const script = read('scripts/add-missing-stock.mjs');
+  const sql = script.replace(/\/\/.*$/gm, '');
+  assert.ok(
+    !/\b(UPDATE|DELETE\s+FROM|TRUNCATE)\b/i.test(sql),
+    'scripts/add-missing-stock.mjs writes something other than an insert',
+  );
+  assert.match(
+    script,
+    /positionsToAdd\(\{/,
+    'the top-up no longer skips the positions the company already holds',
+  );
+  // And the two guards that keep it off the wrong database and out of an accidental write.
+  assert.match(script, /--on-server/, 'the server gate is gone');
+  assert.match(script, /dryRun[\s\S]*ROLLBACK/, 'a dry run no longer rolls back');
+});

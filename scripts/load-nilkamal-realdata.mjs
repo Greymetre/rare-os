@@ -13,11 +13,12 @@
 //        node scripts/load-nilkamal-realdata.mjs /data/02_Normalised_Data --company NILKAMAL_RD
 // On a server add --on-server. The pack is client data under NDA: keep it off Git and off any
 // third-party service.
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { applySections } from './nilkamal-sections.mjs';
+import { mergeStock } from './nilkamal-stock.mjs';
+import { readCsv } from './nilkamal-csv.mjs';
 
 // ---------------------------------------------------------------- arguments
 
@@ -82,38 +83,6 @@ const MACHINE_EFFICIENCY_PCT = 85;
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_./-]{0,39}$/;
 const UNIT_RE = /^[A-Z0-9][A-Z0-9_.-]{0,19}$/;
 
-// A small CSV reader: the pack is comma-separated, quotes a field that holds a comma or a quote,
-// and never embeds a newline inside a field (checked against all 15 files).
-function readCsv(file) {
-  const text = fs.readFileSync(file, 'utf8');
-  const lines = text.split('\n');
-  if (lines.at(-1) === '') lines.pop();
-  const split = (line) => {
-    const out = [];
-    let cell = '';
-    let quoted = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (quoted) {
-        if (c === '"' && line[i + 1] === '"') ((cell += '"'), i++);
-        else if (c === '"') quoted = false;
-        else cell += c;
-      } else if (c === '"') quoted = true;
-      else if (c === ',') (out.push(cell), (cell = ''));
-      else if (c !== '\r') cell += c;
-    }
-    out.push(cell);
-    return out;
-  };
-  const header = split(lines[0]);
-  return lines.slice(1).map((line) => {
-    const cells = split(line);
-    const row = {};
-    header.forEach((h, i) => (row[h] = (cells[i] ?? '').trim()));
-    return row;
-  });
-}
-
 const table = (name) => readCsv(path.join(dir, `${name}.csv`));
 const num = (v) => {
   const n = Number(String(v ?? '').replace(/,/g, ''));
@@ -139,6 +108,7 @@ const rawRouting = table('routing');
 const rawMachines = table('machine_master');
 const rawBom = table('bom');
 const rawStock = table('stock_all_locations');
+const rawStockMb52 = table('stock_plant_mb52_tranche1_SUPERSEDED');
 const rawPo = table('open_purchase_orders');
 const rawSo = table('open_sales_orders');
 const rawProd = table('production_orders_open');
@@ -434,37 +404,60 @@ if (opsNoResource)
   note('routing operations whose work centre is not in the machine master', opsNoResource);
 
 // ---- stock -------------------------------------------------------------
-// MB52: quantity is Unrestricted, never Total Value, which is zero on every row.
-const stockLocations = [];
+// Quantity is Unrestricted, never Total Value, which is zero on every row. Which of the pack's
+// two extracts answers for a plant and material is a rule, and it lives in `nilkamal-stock.mjs`
+// with its reasons and its tests: A4 speaks first, the 22-Jul MB52 only fills A4's silences.
+// Without it every component came back with no stock record at all, and LIVE held all 179
+// operations of the published shift for materials.
+const merged = mergeStock({
+  a4: rawStock.map((r) => ({
+    plant: r.plant_or_location,
+    material: r.material,
+    storageLocation: r.storage_location,
+    qty: num(r.unrestricted_qty),
+  })),
+  mb52: rawStockMb52.map((r) => ({
+    plant: r.plant,
+    material: r.material,
+    storageLocation: r.storage_location,
+    qty: num(r.unrestricted_qty),
+  })),
+  knownPlant: (p) => siteId.has(p),
+  knownItem: (m) => itemBy.has(m),
+});
+
 const stockLocationId = new Map();
-const stockRows = [];
-let stockDropped = 0;
-for (const r of rawStock) {
-  const site = siteId.get(r.plant_or_location);
-  if (!site || !itemBy.has(r.material)) {
-    stockDropped++;
-    continue;
-  }
-  const qty = num(r.unrestricted_qty);
-  if (qty === null || qty <= 0) continue; // a zero row is not a position
-  const locCode = CODE_RE.test(r.storage_location) ? r.storage_location : 'NOSLOC';
-  const key = `${r.plant_or_location}|${locCode}`;
-  if (!stockLocationId.has(key)) {
-    const id = uuid();
-    stockLocationId.set(key, id);
-    stockLocations.push({
-      id,
-      site,
-      code: locCode,
-      name:
-        locCode === 'NOSLOC'
-          ? 'MB52 rows without storage location'
-          : `SAP storage location ${locCode}`,
-    });
-  }
-  stockRows.push({ location: stockLocationId.get(key), item: r.material, qty });
-}
-if (stockDropped) note('stock rows dropped (location or material unknown)', stockDropped);
+const stockLocations = merged.locations.map((l) => {
+  const id = uuid();
+  stockLocationId.set(`${l.plant}|${l.code}`, id);
+  return { id, site: siteId.get(l.plant), code: l.code, name: l.name };
+});
+const stockRows = merged.rows.map((r) => ({
+  location: stockLocationId.get(`${r.plant}|${r.location}`),
+  item: r.item,
+  qty: r.qty,
+  // The movement says which extract it came from. Until 21 Dec 2026 every row was labelled
+  // "MB52 unrestricted stock", including the 7,585 that came from A4, so the ledger's own answer
+  // to "where did this number come from" was wrong on most of its rows.
+  reference: r.source === 'MB52' ? 'MB52 unrestricted stock (22-Jul)' : 'A4 unrestricted stock',
+}));
+
+if (merged.counts.a4Dropped)
+  note('A4 stock rows dropped (location, material or quantity unusable)', merged.counts.a4Dropped);
+if (merged.counts.mb52Dropped)
+  note('MB52 stock rows dropped (plant or material unknown)', merged.counts.mb52Dropped);
+if (merged.counts.fromMb52)
+  note(
+    'positions taken from the 22-Jul MB52 extract, because A4 names none for that plant and material',
+    merged.counts.fromMb52,
+    `${merged.counts.mb52Materials} material(s), two weeks older than the rest of this load`,
+  );
+if (merged.counts.a4ZeroOnly)
+  note(
+    'plant-material pairs A4 reports only at zero, which leave no stock record at all',
+    merged.counts.a4ZeroOnly,
+    'an OPENING movement cannot be zero, so these read as "no position" rather than "none in stock"',
+  );
 
 // ---- suppliers and open purchase orders ----------------------------------
 const suppliers = new Map();
@@ -1106,13 +1099,20 @@ try {
   );
   await bulk(
     `INSERT INTO stock_movements(id,tenant_id,movement_no,site_id,location_id,item_id,movement_type,quantity,entered_quantity,entered_unit_id,movement_date,reference)
-     SELECT gen_random_uuid(),$1,next_number('stock_movement'),l.site_id,s.loc,i.id,'OPENING',s.qty,s.qty,i.base_unit_id,$5::date,'MB52 unrestricted stock'
-     FROM unnest($2::uuid[],$3::text[],$4::numeric[]) WITH ORDINALITY AS s(loc,item,qty,n)
+     SELECT gen_random_uuid(),$1,next_number('stock_movement'),l.site_id,s.loc,i.id,'OPENING',s.qty,s.qty,i.base_unit_id,$6::date,s.ref
+     FROM unnest($2::uuid[],$3::text[],$4::numeric[],$5::text[]) WITH ORDINALITY AS s(loc,item,qty,ref,n)
      JOIN stock_locations l ON l.tenant_id=$1 AND l.id=s.loc
      JOIN items i ON i.tenant_id=$1 AND i.code=s.item
      ORDER BY s.n`,
     stockRows,
-    (p) => [T, col(p, (s) => s.location), col(p, (s) => s.item), col(p, (s) => s.qty), AS_OF],
+    (p) => [
+      T,
+      col(p, (s) => s.location),
+      col(p, (s) => s.item),
+      col(p, (s) => s.qty),
+      col(p, (s) => s.reference),
+      AS_OF,
+    ],
     2000,
   );
 
