@@ -182,10 +182,16 @@ export function LiveFloor({
               <td>{lane.reject}</td>
             </tr>
           ))}
-          {!lanes.length && !busy ? (
+          {/* An empty table is not one fact. "No machines" is a statement about the plant, and
+              it is false while the plant's lanes exist and the only thing missing is an approved
+              shift -- which the paragraph above has already said. A screen that answers a
+              refusal with a different, wrong reason sends somebody to fix the wrong thing. */}
+          {!lanes.length && !busy && data ? (
             <tr>
               <td colSpan={8} className="hint">
-                This plant has no machines yet.
+                {data.approval
+                  ? 'This plant has no machines yet.'
+                  : 'No lane can be read until a shift is approved.'}
               </td>
             </tr>
           ) : null}

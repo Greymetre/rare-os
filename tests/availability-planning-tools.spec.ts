@@ -259,7 +259,17 @@ test('AV-11 planning tools: month shape, recommended buffers, buffer vs MTO, eve
     // Every item here is counted in the same unit, so the totals are numbers of that unit.
     expect(rec.curve[0]).toMatchObject({ unit: p + 'NOS', mixedUnits: null });
     expect(rec.curve[0].averageStock).toBeGreaterThan(0);
-    expect(rec.curve[2].topOfGreen).toBeGreaterThan(rec.curve[0].topOfGreen);
+    // How much more a service level costs depends on how uneven the demand is, and this plant's
+    // history is deliberately steady: 10 a day, every day. What little unevenness the engine
+    // could see came from the trailing block being cut short by today's date -- so a strict `>`
+    // here was reading the calendar, not the engine. It passed on five weekdays and, measured
+    // across all seven, gave 0 on the two where yesterday completes a week. The rule itself --
+    // more service costs more stock when demand varies, and costs nothing when it does not --
+    // is pinned on stated weeks in tests/planning-tools.test.mjs. What belongs here is that the
+    // service level reaches the engine and that the curve never falls as it rises.
+    expect(rec.curve[2].topOfGreen).toBeGreaterThanOrEqual(rec.curve[0].topOfGreen);
+    expect(rec.curve[2].averageStock).toBeGreaterThanOrEqual(rec.curve[0].averageStock);
+    expect(rec.curve[2].fillPct).toBeGreaterThanOrEqual(rec.curve[0].fillPct);
     await refused(
       `plants/${plantId}/tools/recommended-buffers?service=0.5`,
       'GET',

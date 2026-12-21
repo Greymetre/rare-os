@@ -17,6 +17,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { operationKey, reported, tallies } from '../packages/engines/report.mjs';
 import { lotProgress, shiftReport } from '../packages/engines/shiftreport.mjs';
+import { SECTIONS } from './nilkamal-sections.mjs';
 
 const handover = process.argv[2];
 if (!handover) throw Error('Usage: node scripts/shopfloor-parity.mjs <handover folder>');
@@ -191,6 +192,30 @@ const rows = [
   ['scrap entered in the shift', demo.report.scrap, mine.scrap],
 ];
 let bad = 0;
+
+// The seven sections, before any figure. Our `scripts/nilkamal-sections.mjs` copies the demo's
+// SF_SECTIONS, and a copy is only as good as the check that it still matches. If the demo ever
+// renames a group or moves a work centre, this is where it surfaces -- not months later on a
+// tablet where an operator cannot find their lane.
+{
+  const theirs = run('JSON.stringify(SF_SECTIONS)');
+  const demoSections = JSON.parse(theirs).map(([name, codes]) => ({ name, codes }));
+  const ours = SECTIONS.map((x) => ({ name: x.name, codes: x.codes }));
+  const show = (list) => list.map((x) => `${x.name} [${x.codes.join(' ')}]`);
+  const same = JSON.stringify(show(demoSections)) === JSON.stringify(show(ours));
+  console.log(
+    `Sections: demo ${demoSections.length}, ours ${ours.length} -- ${same ? 'identical, in the same order' : 'DIFFER'}`,
+  );
+  if (!same) {
+    bad += 1;
+    for (let i = 0; i < Math.max(demoSections.length, ours.length); i++) {
+      const a = show(demoSections)[i] ?? '(none)';
+      const b = show(ours)[i] ?? '(none)';
+      if (a !== b) console.log(`  ${i + 1}. demo: ${a}\n     ours: ${b}`);
+    }
+  }
+}
+
 console.log(
   `Shift A walk-through — ${new Date(demo.shift.start).toISOString()} to ${new Date(demo.shift.end).toISOString()}`,
 );

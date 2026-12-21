@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
+import { applySections } from './nilkamal-sections.mjs';
 
 // ---------------------------------------------------------------- arguments
 
@@ -1027,6 +1028,23 @@ try {
       MACHINE_EFFICIENCY_PCT,
     ],
   );
+
+  // The shop floor's groups. A work centre with no section is invisible to every operator, so
+  // these are built from the same list the demo uses rather than typed in by hand on each plant --
+  // and built here, so a reload rebuilds them instead of quietly dropping them.
+  const sectioned = await applySections(q, { tenantId: T, uuid });
+  for (const r of sectioned)
+    console.log(
+      `  ${r.plant}: ${r.sectionsCreated} sections made, ${r.sectionsAlready} already there, ` +
+        `${r.placed} work centres placed` +
+        (r.unplaced.length ? `, NO SECTION FOR: ${r.unplaced.join(', ')}` : ''),
+    );
+  const orphans = sectioned.flatMap((r) => r.unplaced);
+  if (orphans.length)
+    console.log(
+      `  ^ ${new Set(orphans).size} work centre code(s) have no section. Operators will not see ` +
+        `them. Add them to SECTIONS in scripts/nilkamal-sections.mjs.`,
+    );
 
   await bulk(
     `INSERT INTO boms(id,tenant_id,item_id,revision,effective_from)

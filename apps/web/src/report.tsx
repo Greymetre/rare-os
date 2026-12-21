@@ -680,10 +680,15 @@ export function MyMachine({
               </td>
             </tr>
           ))}
-          {!(board?.jobs ?? []).length && !busy ? (
+          {/* "in the approved shift" names a shift that may not exist. When none has been
+              approved there is nothing to be released from, and saying otherwise sends the
+              operator looking for work that was never planned. */}
+          {!(board?.jobs ?? []).length && !busy && board ? (
             <tr>
               <td colSpan={9} className="hint">
-                Nothing is released to this machine in the approved shift.
+                {board.approval
+                  ? 'Nothing is released to this machine in the approved shift.'
+                  : 'No shift has been approved, so nothing is released to this machine.'}
               </td>
             </tr>
           ) : null}

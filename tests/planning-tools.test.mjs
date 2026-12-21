@@ -93,6 +93,14 @@ test('service simulation: more service is more safety, and the zones say so', ()
     [0.85, 0.9, 0.95],
   );
   assert.ok(curve[2].averageStock > curve[0].averageStock);
+  // The other half of the same rule, and the half a browser spec cannot state: its demand is
+  // whatever the calendar leaves in the trailing block. A book with no variability buys nothing
+  // by asking for more service -- there is no shortfall to protect against -- so every level on
+  // the curve holds exactly the same stock.
+  const steady = serviceCurve([{ ...item, weeks: new Array(13).fill(70) }]);
+  assert.equal(steady[2].topOfGreen, steady[0].topOfGreen);
+  assert.equal(steady[2].averageStock, steady[0].averageStock);
+  assert.equal(steady[0].fillPct, 100);
 });
 
 test('a book counted in different units gets no quantity total, and says which units it found', () => {

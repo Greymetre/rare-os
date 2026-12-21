@@ -310,6 +310,23 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     // why, while the operator's list will simply not offer it.
     await expect(page.getByText(`Held for materials: ${p}-WO2`)).toBeVisible();
 
+    // An empty floor screen has to say the reason it is empty, and it is the reason the API
+    // gave. Before anything is approved there is no lane and no job to show; what these screens
+    // must not do is explain that with a different, false fact -- that the plant has no
+    // machines, or that an approved shift is holding nothing back. This plant has machines, and
+    // there is no approved shift at all. Somebody reads these lines and walks somewhere.
+    await openScreen(page, 'Live floor');
+    await expect(page.getByText('No lane can be read until a shift is approved.')).toBeVisible();
+    await expect(page.getByText('This plant has no machines yet.')).toHaveCount(0);
+    await openScreen(page, 'My machine');
+    await expect(
+      page.getByText('No shift has been approved, so nothing is released to this machine.'),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Nothing is released to this machine in the approved shift.'),
+    ).toHaveCount(0);
+    await openScreen(page, 'Shift schedule');
+
     await page.getByLabel('Shift date').fill(day(0));
     // By role, not by label: a <label> that wraps a <select> counts the option text as its own,
     // so an exact label match never finds the control. The accessible name stays just 'Shift'.
