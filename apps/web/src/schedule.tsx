@@ -2,6 +2,7 @@ import { Pager, usePaging } from './pager';
 import { useEffect, useRef, useState } from 'react';
 import { useApi } from './api-client';
 import { Messages } from './plant-model';
+import { clock } from './schedule-clock';
 
 // AV-6 screens: Scheduler (sequence and release schedule), Gantt, Resource load, plant planning
 // settings and a made item's lead time at planned loading.
@@ -24,27 +25,6 @@ const hue = (code: string) => {
   return h;
 };
 
-// Working minute -> date and clock time, through the plant's shifts.
-function clock(header: any, minute: number | string | null) {
-  if (minute === null || minute === undefined || !header?.day_minutes) return '—';
-  const m = Number(minute);
-  const D = header.day_minutes;
-  const day = Math.min(header.dates.length - 1, Math.max(0, Math.floor(m / D + 1e-9)));
-  let offset = m - day * D;
-  let t = 0;
-  for (const s of header.shifts ?? []) {
-    if (offset <= s.minutes + 1e-9) {
-      t = s.start + offset;
-      break;
-    }
-    offset -= s.minutes;
-    t = s.start + s.minutes;
-  }
-  t = Math.round(t) % 1440;
-  const hh = String(Math.floor(t / 60)).padStart(2, '0'),
-    mm = String(t % 60).padStart(2, '0');
-  return `${header.dates[day] ?? ''} ${hh}:${mm}`;
-}
 const days = (minutes: unknown, header: any) =>
   minutes === null || minutes === undefined || !header?.day_minutes
     ? '—'
