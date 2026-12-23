@@ -8,6 +8,7 @@ import { Plants } from './plants';
 import { AccessManagement } from './access';
 import { isLocalHost } from './environment';
 import { Availability } from './availability';
+import { availabilityDoor } from './availability-menu';
 import { Reach } from './reach';
 type User = { name: string; email: string; company: string; role: string; permissions: string[] };
 type Permission = { code: string; module: string; description: string };
@@ -393,7 +394,11 @@ function App() {
     ['Plants', '▦', 'sites.read'],
     ['Users', '♙', 'users.read'],
     ['Roles & permissions', '◇', 'roles.read'],
-    ['Availability', '▤', 'masters.read|planning.read'],
+    // Every right that opens an Availability screen, taken from the module's own menu rather than
+    // written out again here. The list used to name two, and when AV-13 gave the shop floor its
+    // own group nobody came back to it: an operator could be posted to a section and still find no
+    // Availability in the sidebar, so My machine was behind a door their permission never opened.
+    ['Availability', '▤', availabilityDoor],
     // Every right that opens a Reach screen of its own, including the ones a rep holds alone:
     // a login that may only take an order or bank a collection still has to be able to reach
     // the module, or the screens its own permissions unlock are behind a door it cannot open.

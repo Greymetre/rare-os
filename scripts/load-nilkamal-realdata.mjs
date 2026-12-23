@@ -17,8 +17,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { applySections } from './nilkamal-sections.mjs';
-import { mergeStock } from './nilkamal-stock.mjs';
+import { mergeStock, stockQuantity } from './nilkamal-stock.mjs';
 import { readCsv } from './nilkamal-csv.mjs';
+import { tablesByModule, describeRows } from './schema-modules.mjs';
 
 // ---------------------------------------------------------------- arguments
 
@@ -414,13 +415,13 @@ const merged = mergeStock({
     plant: r.plant_or_location,
     material: r.material,
     storageLocation: r.storage_location,
-    qty: num(r.unrestricted_qty),
+    qty: stockQuantity(r.unrestricted_qty),
   })),
   mb52: rawStockMb52.map((r) => ({
     plant: r.plant,
     material: r.material,
     storageLocation: r.storage_location,
-    qty: num(r.unrestricted_qty),
+    qty: stockQuantity(r.unrestricted_qty),
   })),
   knownPlant: (p) => siteId.has(p),
   knownItem: (m) => itemBy.has(m),
@@ -454,9 +455,9 @@ if (merged.counts.fromMb52)
   );
 if (merged.counts.a4ZeroOnly)
   note(
-    'plant-material pairs A4 reports only at zero, which leave no stock record at all',
+    'plant-material pairs A4 reports only at zero, loaded as a position that is known and empty',
     merged.counts.a4ZeroOnly,
-    'an OPENING movement cannot be zero, so these read as "no position" rather than "none in stock"',
+    'the screens say "none in stock" about these, not "cannot validate" — that is the client\'s own answer, not a gap in it',
   );
 
 // ---- suppliers and open purchase orders ----------------------------------
@@ -920,13 +921,23 @@ try {
     const n = Number(
       (await q(`SELECT count(*)::int AS n FROM ${t} WHERE tenant_id=$1`, [T])).rows[0].n,
     );
-    if (n) counts.push(`${t} ${n}`);
+    if (n) counts.push({ table: t, rows: n });
   }
+  // Named by module, not by table. `trade_customers 6` does not tell the person at the keyboard
+  // that they are about to clear the Reach demo out of a company they are loading planning data
+  // into -- which is exactly what happened on 17 December, to a live module, in silence.
+  const byTable = counts.length ? await tablesByModule() : null;
   if (counts.length && !flag('--replace-company-data'))
     throw Error(
-      `Company ${company} already holds data (${counts.join(', ')}). Add --replace-company-data to clear this company only, or load into an empty company.`,
+      `Company ${company} already holds data:\n${describeRows(counts, byTable)}\n` +
+        `Add --replace-company-data to clear this company only, or load into an empty company. ` +
+        `Clearing takes every module listed above, not only the one being loaded.`,
     );
   if (counts.length) {
+    // Said out loud before it happens, by module, for the same reason the refusal is: the person
+    // who typed --replace-company-data knows which module they are loading, not which ones the
+    // company already holds.
+    console.log(`Clearing this company's existing rows:\n${describeRows(counts, byTable)}`);
     // Replication role off, so the order of these deletes does not have to satisfy every foreign
     // key. Each one still names this tenant and only this tenant.
     await q("SET LOCAL session_replication_role = 'replica'");

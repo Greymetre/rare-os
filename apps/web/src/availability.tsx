@@ -38,6 +38,7 @@ import { BufferBoard, BufferProfiles, BufferSettings, PurchaseProposals } from '
 import { MasterTable, display } from './master-table';
 import type { FieldInfo, KindInfo } from './master-table';
 import { FileImport, Imports, statusLabel } from './imports';
+import { availabilityMenu, opensAvailability } from './availability-menu';
 
 function Readiness({ csrf, refreshKey }: { csrf: string; refreshKey: number }) {
   const call = useApi(csrf);
@@ -314,133 +315,6 @@ const TOOL_TABS: Record<string, string> = {
   Assumptions: 'assumptions',
 };
 
-// The module's own menu: the two engines of the handover with their screens, then everything the
-// demo keeps in its Masters module. Pure, so the shell can draw it in the sidebar.
-function availabilityMenu(permissions: string[], kinds: KindInfo[]) {
-  const order = ['items', 'suppliers', 'item_suppliers', 'customers', 'unit_conversions'];
-  // Masters that belong to the floor rather than to planning. They sit in the Shop floor group
-  // and carry its permission, so a supervisor keeps the reason lists without being handed the
-  // planning masters -- the same split Reach already makes for its field masters.
-  const floorMasters = ['shopfloor_reasons'];
-  const has = (p: string) => p.split('|').some((one) => permissions.includes(one));
-  // The menu follows the Nilkamal simulation handover (21-Sep-2026): Availability is two engines,
-  // Scheduling & Execution (TOC / DBR) and Materials Planning (DDMRP), with the demo's own screen
-  // names. Everything the demo keeps in its Masters module sits in the third group here. Every
-  // entry is gated by the permission its screen needs, so a menu never offers what a person
-  // cannot open.
-  const SCHEDULING: [string, string][] = [
-    ['Overview', 'planning.read'],
-    ['Capacity & Changeover', 'masters.read'],
-    ['Product Routing', 'masters.read'],
-    ['Changeover Simulator', 'planning.read'],
-    ['Scheduler', 'planning.read'],
-    ['Resource Load Graph', 'planning.read'],
-    ['Buffer Board & Exceptions', 'planning.read'],
-    ['Gantt View', 'planning.read'],
-    ['Lead Time Reality', 'planning.read'],
-    ['Release Schedule', 'planning.read'],
-    ['Insert an order', 'planning.read'],
-    ['Order OTIF', 'planning.read'],
-    ['Execution Loop', 'planning.read'],
-    ['Master-Data Audit', 'planning.read'],
-    ['Work Orders & Downtime', 'planning.read'],
-    ['Club / date scenarios', 'planning.read'],
-    ['Pending Orders to Plan', 'planning.read'],
-  ];
-  const MATERIALS: [string, string][] = [
-    ['Materials Overview', 'planning.read'],
-    ['Stock & Service', 'inventory.read'],
-    ['Recommended Buffers', 'planning.read'],
-    ['Planning Priorities', 'planning.read'],
-    ['Workbench', 'planning.read'],
-    ['Demand History', 'orders.read'],
-    ['Buffer vs MTO', 'planning.read'],
-    ['Month Shape', 'planning.read'],
-    ['Target Mode', 'planning.read'],
-    ['Events & Seasons', 'planning.read'],
-    ['Scheme Intake', 'planning.read'],
-    ['Space Mode', 'planning.read'],
-    ['Material expedites', 'planning.read'],
-    ['Proposed Orders', 'purchase.read'],
-    ['Alerts', 'planning.read'],
-    ['Parts & Buffer Profiles', 'planning.read'],
-    ['Buffers & POs', 'purchase.read'],
-    ['Assumptions', 'planning.read'],
-  ];
-  // AV-13: the shop floor is its own group because its reader is not the planner. An operator
-  // opens one screen on a tablet in a section; a planner never does.
-  const SHOPFLOOR: [string, string][] = [
-    ['Shift schedule', 'shopfloor.confirm|shopfloor.read'],
-    ['Live floor', 'shopfloor.supervise|shopfloor.confirm|shopfloor.read'],
-    ['My machine', 'shopfloor.report'],
-    ['Machine stops', 'shopfloor.supervise|shopfloor.read'],
-    ['Re-plan requests', 'shopfloor.confirm|shopfloor.read'],
-    ['Shift report', 'shopfloor.supervise|shopfloor.confirm|shopfloor.read'],
-    ['Remakes & exceptions', 'shopfloor.supervise|shopfloor.read'],
-    ['Shop floor sections', 'shopfloor.sections|shopfloor.read'],
-    ['Section postings', 'shopfloor.sections'],
-    ...floorMasters
-      .map((k) => kinds.find((x) => x.kind === k)?.label)
-      .filter(Boolean)
-      .map((label) => [label as string, 'shopfloor.sections|shopfloor.read'] as [string, string]),
-  ];
-  const MASTERS: [string, string][] = [
-    ['Readiness', 'masters.read'],
-    ['Units', 'masters.read'],
-    ...order
-      .map((k) => kinds.find((x) => x.kind === k)?.label)
-      .filter(Boolean)
-      .map((label) => [label as string, 'masters.read'] as [string, string]),
-    ['Calendars', 'masters.read'],
-    ['BOMs', 'masters.read'],
-    ['Stock locations', 'masters.read'],
-    ['Stock', 'inventory.read'],
-    ['Customer orders', 'orders.read'],
-    ['Production orders', 'orders.read'],
-    ['Purchase orders', 'purchase.read'],
-    ['Plant planning', 'planning.read'],
-    ['Network', 'planning.read'],
-    ['Imports', 'masters.read'],
-    ['File import', 'masters.read'],
-  ];
-  const allowed = (list: [string, string][]) => list.filter(([, p]) => has(p)).map(([t]) => t);
-  // Screens that work on one plant show the plant picker above them.
-  const companyWide = new Set([
-    'Units',
-    'BOMs',
-    'Imports',
-    'File import',
-    'Network',
-    'Parts & Buffer Profiles',
-    ...order.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
-    ...floorMasters.map((k) => kinds.find((x) => x.kind === k)?.label).filter(Boolean),
-  ] as string[]);
-  // Screens that only mean something where there are machines. The TOC/DBR engine schedules work
-  // and the shop floor reports it, so neither can run at a warehouse; readiness, plant planning and
-  // production orders are the three masters screens in the same position. Everything else -- the
-  // whole DDMRP side, stock, customer and purchase orders -- works at a depot too, because a depot
-  // holds stock and sees demand, so those keep the full site list.
-  const plantOnly = new Set<string>([
-    ...SCHEDULING.map(([t]) => t),
-    ...SHOPFLOOR.map(([t]) => t),
-    'Readiness',
-    'Plant planning',
-    'Production orders',
-    // A calendar states a plant's working time, and a depot has none: its one use is to let the
-    // scheduler run, and migration 056 refuses a depot the work that would need one. Left out of
-    // this list at first, which let a calendar be built against a warehouse where it could never
-    // be read.
-    'Calendars',
-  ]);
-  const groups: [string, string, string[]][] = [
-    ['Scheduling & Execution', 'TOC / DBR engine', allowed(SCHEDULING)],
-    ['Materials Planning', 'DDMRP engine', allowed(MATERIALS)],
-    ['Shop floor', 'who reports which lane', allowed(SHOPFLOOR)],
-    ['Masters & setup', 'one dataset behind every screen', allowed(MASTERS)],
-  ];
-  return { groups, companyWide, plantOnly, order };
-}
-
 // The screen list lives in the shell's sidebar (the handover puts a module's screens under the
 // module). When the shell passes onNav, this component reports its menu upwards and stops drawing
 // its own tab strip; on its own it still works with the tabs, which is what the tests use.
@@ -478,7 +352,12 @@ export function Availability({
   const [kinds, setKinds] = useState<KindInfo[] | null>(null),
     [error, setError] = useState('');
   const call = useApi(csrf);
-  const canRead = permissions.includes('masters.read');
+  // Whether this login may open the module at all, which is not the same question as whether it
+  // may read the master data. An operator holds the shop floor and no master at all; asking for
+  // `masters.read` here sent them to the "setup in progress" panel, under a module the sidebar
+  // never offered them in the first place. The catalogue answers every reader with the kinds they
+  // may read, which is how each group ends up with only its own screens.
+  const canRead = opensAvailability(permissions);
   useEffect(() => {
     if (!canRead) return;
     let live = true;
@@ -496,6 +375,14 @@ export function Availability({
   useEffect(() => {
     if (menuKey) onNav?.(JSON.parse(menuKey));
   }, [menuKey, onNav]);
+  // The shell remembers which screen is open across modules and starts on Readiness, which a floor
+  // login may not open. Land on the first screen this person actually holds rather than drawing one
+  // whose every call would come back refused.
+  const firstScreen = menu?.groups[0]?.[2][0] ?? '';
+  const knownTab = !menu || menu.groups.some(([, , list]) => list.includes(tab));
+  useEffect(() => {
+    if (firstScreen && !knownTab) setTab(firstScreen);
+  }, [firstScreen, knownTab, setTab]);
   if (!canRead)
     return (
       <section className="panel availability">

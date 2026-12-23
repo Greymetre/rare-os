@@ -23,7 +23,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
-import { mergeStock, positionsToAdd } from './nilkamal-stock.mjs';
+import { mergeStock, positionsToAdd, stockQuantity } from './nilkamal-stock.mjs';
 import { readCsv } from './nilkamal-csv.mjs';
 
 const [dir, ...flags] = process.argv.slice(2);
@@ -98,13 +98,13 @@ try {
       plant: r.plant_or_location,
       material: r.material,
       storageLocation: r.storage_location,
-      qty: num(r.unrestricted_qty),
+      qty: stockQuantity(r.unrestricted_qty),
     })),
     mb52: table('stock_plant_mb52_tranche1_SUPERSEDED').map((r) => ({
       plant: r.plant,
       material: r.material,
       storageLocation: r.storage_location,
-      qty: num(r.unrestricted_qty),
+      qty: stockQuantity(r.unrestricted_qty),
     })),
     knownPlant: (p) => siteId.has(p),
     knownItem: (m) => itemCodes.has(m),

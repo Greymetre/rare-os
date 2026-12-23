@@ -308,6 +308,43 @@ test('AV-3 demand and stock: ledger, reversals, orders, imports, readiness, perm
       sql(`SELECT b.quantity = (SELECT sum(m.quantity) FROM stock_movements m WHERE m.location_id=b.location_id AND m.item_id=b.item_id)
            FROM stock_balances b JOIN items i ON i.id=b.item_id WHERE i.code='${p}RM1'`),
     ).toBe('t');
+    // ---------- A counted empty shelf ----------
+    // A position somebody counted and found empty is an answer, not a silence. The ledger refused
+    // a movement of nothing until migration 057, so such a pair had no balance row at all, and no
+    // row is read everywhere in this product as "cannot validate" -- the same words it gives a pair
+    // nobody ever sent. The buffer board was meanwhile printing "post its opening stock (zero if it
+    // is really empty)", advice no form would take.
+    const stockOf = async (item: string) =>
+      (await ok(`plants/${plants[plantOne]}/stock?q=${(p + item).toLowerCase()}`)).items.filter(
+        (b: any) => b.location === p + 'STORE',
+      );
+    expect(await stockOf('RM2')).toHaveLength(0);
+    expect(
+      (await posted({ item: p + 'RM2', movement_type: 'OPENING', quantity: '0' })).message,
+    ).toContain('OPENING 0');
+    // The row exists now and reads zero, which is the whole difference.
+    expect(await stockOf('RM2')).toHaveLength(1);
+    expect(await balance('RM2')).toBe(0);
+    // Nothing else may be nothing, and the refusal says why rather than failing on a constraint.
+    for (const movement_type of ['RECEIPT', 'ISSUE', 'ADJUSTMENT'] as const) {
+      const r = await move({ item: p + 'RM2', movement_type, quantity: '0', reason: 'Count' });
+      const body = await r.json();
+      expect(r.status(), JSON.stringify(body)).toBe(400);
+      expect(body.error.message).toMatch(/must not be zero\. Only opening stock/);
+    }
+    // Reversing it would post a second movement of nothing and would not take the row away, so it
+    // is refused and the person is sent to say what is actually there.
+    const emptyOpening = (
+      await ok(`plants/${plants[plantOne]}/stock/movements?q=${(p + 'rm2').toLowerCase()}`)
+    ).items.find((m: any) => m.movement_type === 'OPENING');
+    await rejected(
+      `stock-movements/${emptyOpening.id}/reverse`,
+      'POST',
+      { reason: 'Undo' },
+      409,
+      /nothing to reverse/,
+    );
+
     // Two simultaneous issues cannot both take the last stock.
     await posted({ item: p + 'RM2', movement_type: 'RECEIPT', quantity: '10' });
     const statuses = (

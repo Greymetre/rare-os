@@ -43,10 +43,21 @@ test('stock movements: signs, reasons and file references', () => {
     messages(validateMovement({ ...base, movement_type: 'ISSUE', quantity: '-3' })),
     /cannot be negative. Use an ISSUE/,
   );
-  assert.match(
-    messages(validateMovement({ ...base, movement_type: 'OPENING', quantity: '0' })),
-    /not be zero/,
-  );
+  // Opening stock of zero is the one movement of nothing the ledger holds (migration 057): it is
+  // how a position that was counted and found empty is told apart from a position nobody ever
+  // sent, which the screens otherwise answer with the same sentence. It had been refused here, and
+  // the buffer board was meanwhile telling people to "post its opening stock (zero if it is really
+  // empty)" -- advice no form would take.
+  const openingZero = validateMovement({ ...base, movement_type: 'OPENING', quantity: '0' });
+  assert.deepEqual(openingZero.errors, []);
+  assert.equal(openingZero.value.quantity, '0');
+  // Every other movement of nothing is still refused, and told why.
+  for (const type of ['RECEIPT', 'ISSUE', 'ADJUSTMENT'])
+    assert.match(
+      messages(validateMovement({ ...base, movement_type: type, quantity: '0', reason: 'Count' })),
+      /must not be zero\. Only opening stock/,
+      `a ${type} of zero was accepted`,
+    );
   assert.match(
     messages(validateMovement({ ...base, movement_type: 'ADJUSTMENT', quantity: '-3' })),
     /Reason is required/,

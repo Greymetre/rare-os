@@ -58,10 +58,33 @@ export async function completeTestMfa(page: Page, email: string) {
   if (!data[email]?.secret)
     throw Error('Missing disposable MFA fixture; use a fresh test database.');
   const entry = data[email];
+  // A code lives for 30 seconds and Keycloak refuses one it has already consumed, so a sign-in
+  // has to wait out the window the sign-in before it used. Two things about that wait were too
+  // tight, and a loaded machine found both on 23 Dec 2026: five specs reached the one-time-code
+  // page and not one got past it, while the machine was busy with another project's containers
+  // and a malware scan.
+  //
+  //  * 35 seconds was five seconds of slack on a thirty-second window, and the wait can
+  //    legitimately be the whole window. `foundation.spec.ts` failed on this poll itself rather
+  //    than on anything it was there to test -- a wait that can only just succeed on a quiet
+  //    machine is a test of the machine, not of the product.
+  //  * The code was read a second time after the poll, so a window that rolled over in between
+  //    was submitted stale, and a code taken near the end of its window went stale while the
+  //    field was being filled and the button clicked. That is what "Invalid authenticator code."
+  //    was. Now one reading is kept, and only while enough of its window remains to submit it.
+  let code = '';
   await expect
-    .poll(() => otp(entry.secret), { timeout: 35000, intervals: [500] })
-    .not.toBe(entry.used);
-  entry.used = otp(entry.secret);
+    .poll(
+      () => {
+        const fresh = otp(entry.secret);
+        const leftMs = 30000 - (Date.now() % 30000);
+        code = fresh !== entry.used && leftMs >= 12000 ? fresh : '';
+        return code;
+      },
+      { timeout: 60000, intervals: [500] },
+    )
+    .not.toBe('');
+  entry.used = code;
   mkdirSync('.local', { recursive: true });
   writeFileSync(path, JSON.stringify(data), { mode: 0o600 });
   if (stage === 'enroll') {

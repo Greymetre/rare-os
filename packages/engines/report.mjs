@@ -82,7 +82,18 @@ export function upstreamReady(jobs, totals, job) {
   const previous = previousOperations(jobs, job);
   if (!previous.length) return true;
   const last = Math.max(...previous.map((x) => Number(x.sequence)));
-  return previous.filter((x) => Number(x.sequence) === last).every((x) => isDone(jobs, totals, x));
+  // `isDone` alone was the same zero-of-zero lie `nothingToWork` exists to refuse, one step
+  // further up: an upstream that was itself passed nothing reads as finished, so the chain read
+  // as ready and the word "upstream" went missing exactly where the chain was driest -- seen at
+  // Barjora on 23 Dec 2026, where seven released lots at Quilting all said "Waiting" with nothing
+  // to make, and only the one whose upstream could actually have worked said why.
+  //
+  // An upstream that finished a real batch and passed nothing good is a different state and is
+  // deliberately left ready here, so the operator gets the more exact sentence below it. A
+  // two-operation route cannot tell the two apart; the third one can.
+  return previous
+    .filter((x) => Number(x.sequence) === last)
+    .every((x) => isDone(jobs, totals, x) && !nothingToWork(jobs, totals, x));
 }
 
 export function operationStatus(jobs, totals, job, openSessions = []) {

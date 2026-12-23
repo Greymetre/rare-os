@@ -237,6 +237,18 @@ export async function checkMovements(db, rows, scope, { today }) {
         v.entered_quantity = abs(v.quantity);
         const out = v.movement_type === 'ISSUE' || negative(v.quantity);
         v.base_quantity = out ? '-' + r.base : r.base;
+        // Opening stock may be zero -- that is how a position somebody counted and found empty is
+        // recorded, and migration 057 lets the ledger hold it. Nothing else may be: a receipt or
+        // an issue of nothing is not an event and an adjustment of nothing adjusts nothing. Said
+        // here so the form answers in words; the database would otherwise refuse it as a
+        // constraint violation, which reaches the person as a failure with no sentence in it.
+        if (dec(v.base_quantity) === '0' && v.movement_type !== 'OPENING')
+          e.push(
+            err(
+              'quantity',
+              `A ${v.movement_type.toLowerCase()} of zero changes nothing. Only opening stock may be zero, which is how a position that was counted and found empty is recorded.`,
+            ),
+          );
       }
     }
     if (v.movement_date > today)
@@ -407,6 +419,13 @@ export async function reversalFor(db, original, reason, today) {
       error: `Movement #${original.movement_no} was already reversed by movement #${original.reversed_by}.`,
     };
   const quantity = dec(original.quantity);
+  // Reversing an opening of zero would post a movement of nothing, which the ledger refuses and
+  // which would undo nothing anyway: the position stays known, because the balance row stays.
+  // What the person actually wants here is to say how much is there, so they are sent that way.
+  if (quantity === '0')
+    return {
+      error: `Movement #${original.movement_no} is an opening stock of zero: it took nothing in or out, so there is nothing to reverse. Post a receipt or an adjustment to say what is actually there.`,
+    };
   if (!negative(quantity)) {
     const available =
       dec(
@@ -446,8 +465,13 @@ export async function listBalances(
   { q = '', locationId = null, cursor = null, limit = 25 },
 ) {
   const params = [siteId, q, locationId];
+  // A position at zero is listed, not hidden. It used to be left out as noise -- a bin emptied by
+  // its last issue -- but zero now also means "counted, and there is none" (migration 057), and
+  // that is the one answer a planner comes to this screen for. Hiding it would move the old
+  // confusion to a new place: the material check would call a component short, and the stock
+  // screen would show nothing at all about it, which reads as "we have no idea" all over again.
   let where =
-    'b.site_id=$1 AND b.quantity<>0 AND (starts_with(lower(i.code),$2) OR starts_with(lower(i.name),$2)) AND ($3::uuid IS NULL OR b.location_id=$3)';
+    'b.site_id=$1 AND (starts_with(lower(i.code),$2) OR starts_with(lower(i.name),$2)) AND ($3::uuid IS NULL OR b.location_id=$3)';
   const total = await countRows(
     db,
     'stock_balances b JOIN items i ON i.id=b.item_id JOIN stock_locations l ON l.id=b.location_id',

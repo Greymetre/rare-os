@@ -21,14 +21,30 @@
 // 6 August. A position filled from MB52 is two weeks older than the rest of the load. The caller
 // is given that count so the load can print it; it is an assumption, not a fact.
 //
-// One thing this cannot fix. Stock reaches the database as an OPENING movement, and a movement
-// cannot be zero, so a pair A4 reports at zero ends with no row at all -- which a planner reads
-// as "cannot validate" rather than "there is none in stock". `counts.a4ZeroOnly` is how many, so
-// the number is at least known.
+// A zero is an answer and is written as one. Until 23 Dec 2026 it was not: a movement could not be
+// nothing, so a pair A4 reported at zero reached the database as silence, and silence is read
+// everywhere in this product as "cannot validate" -- the same sentence a pair the client never sent
+// gets. Migration 057 lets an OPENING be zero, so those pairs now arrive as a position that is
+// known and empty. `counts.a4ZeroOnly` is still reported, because a load whose authoritative
+// extract reports hundreds of pairs at zero is worth saying out loud.
 
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_./-]{0,39}$/;
 
 const text = (v) => String(v ?? '').trim();
+// The raw cell, read the way this rule needs it: a blank is not a zero. Both loaders used to parse
+// stock quantities with their own general-purpose `num()`, and `Number('') === 0`, so a cell the
+// extract left empty arrived here as a reported zero. While a zero was dropped that cost nothing;
+// now that a zero is written as a position known to be empty, it would invent the client's answer
+// -- the one thing this file exists to refuse. Stock quantities are read through this and nothing
+// else.
+export const stockQuantity = (cell) => {
+  const t = String(cell ?? '')
+    .replace(/,/g, '')
+    .trim();
+  if (t === '') return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
 // A missing quantity is not a zero. `null` means the extract did not say, and reading that as
 // "none in stock" would be the same invention this loader exists to avoid.
 const quantity = (v) => (v === null || v === undefined || text(v) === '' ? NaN : Number(v));
@@ -77,8 +93,11 @@ export function mergeStock({
     }
     // Having named the pair is A4's answer, even when the answer is zero.
     a4Pairs.add(`${r.plant}|${r.material}`);
-    if (qty === 0) continue;
-    a4Positive.add(`${r.plant}|${r.material}`);
+    // And the zero is written, not dropped. Until migration 057 the ledger could not hold a
+    // movement of nothing, so a pair reported at zero reached the database as silence and every
+    // screen read it as "cannot validate" rather than "none in stock" -- the same sentence it
+    // gives a pair the client never sent at all. An opening of zero says which of the two it is.
+    if (qty > 0) a4Positive.add(`${r.plant}|${r.material}`);
     rows.push({
       plant: r.plant,
       location: locationOf(r.plant, r.storageLocation),
@@ -115,6 +134,7 @@ export function mergeStock({
       fromMb52: rows.filter((r) => r.source === 'MB52').length,
       mb52Materials: mb52Materials.size,
       a4ZeroOnly: [...a4Pairs].filter((k) => !a4Positive.has(k)).length,
+      zeroRows: rows.filter((r) => r.qty === 0).length,
     },
   };
 }

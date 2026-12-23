@@ -6,8 +6,9 @@
 // 179 operations of Barjora's published shift were held for materials: sections were in place,
 // operators were posted, and still not one lot could reach a machine.
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { mergeStock, positionsToAdd } from '../scripts/nilkamal-stock.mjs';
+import { mergeStock, positionsToAdd, stockQuantity } from '../scripts/nilkamal-stock.mjs';
 
 const a4 = (plant, material, qty, storageLocation = 'R001') => ({
   plant,
@@ -29,21 +30,50 @@ test('A4 owns every pair it names, and MB52 only fills the silences', () => {
     out.rows.map((r) => [r.item, r.qty, r.source]),
     [
       ['FG1', 10, 'A4'],
+      // A4 said zero about this one, so zero is what is written: a position that is known and
+      // empty, not the silence that reads as "cannot validate".
+      ['COMP1', 0, 'A4'],
       ['COMP2', 50, 'MB52'],
     ],
   );
   assert.equal(out.counts.fromMb52, 1);
   assert.equal(out.counts.mb52Materials, 1);
+  assert.equal(out.counts.zeroRows, 1);
 });
 
-test('a newer zero is allowed to say the stock is gone', () => {
+test('a newer zero is allowed to say the stock is gone, and says it out loud', () => {
   // The whole point of the precedence: A4 is the later extract, so when it reports a pair at
   // zero, MB52's older hundred must not quietly put the stock back.
   const out = mergeStock({ a4: [a4('1111', 'C', 0)], mb52: [a4('1111', 'C', 100)] });
-  assert.deepEqual(out.rows, []);
   assert.equal(out.counts.fromMb52, 0);
-  // And it is counted, because a pair with no row reads as "cannot validate", not "none left".
   assert.equal(out.counts.a4ZeroOnly, 1);
+  // Before migration 057 this was an empty list, and the pair reached the database as silence --
+  // which every screen reads as "cannot validate", the same words it uses for a pair the client
+  // never sent. The whole difference between a question for the client and a shortage to cover
+  // was being thrown away here.
+  assert.deepEqual(
+    out.rows.map((r) => [r.item, r.qty, r.source]),
+    [['C', 0, 'A4']],
+  );
+  assert.equal(out.counts.zeroRows, 1);
+});
+
+test('a zero still claims the pair, so the older extract cannot refill it', () => {
+  // The zero row must not be mistaken for "A4 said nothing": MB52 stays locked out either way.
+  const out = mergeStock({
+    a4: [a4('1111', 'C', 0, 'R001')],
+    mb52: [a4('1111', 'C', 100, 'P007')],
+  });
+  assert.equal(
+    out.rows.filter((r) => r.source === 'MB52').length,
+    0,
+    'the older extract put the stock back',
+  );
+  assert.deepEqual(
+    out.locations.map((l) => l.code),
+    ['R001'],
+    'a location was made for an extract that was ignored',
+  );
 });
 
 test('a pair A4 never mentions is not counted as a zero', () => {
@@ -165,4 +195,44 @@ test('a company holding nothing gets every merged position', () => {
   const rows = [pos('1116', 'FOAM'), pos('1116', 'WRAPPER'), pos('1131', 'FOAM')];
   assert.equal(positionsToAdd({ rows, held: new Set() }).length, 3);
   assert.equal(positionsToAdd({ rows }).length, 3, 'no held set at all is not an error');
+});
+
+// A zero that is written down has to be a zero somebody reported. Both loaders read the pack with a
+// general-purpose `num()` whose answer for an empty cell is 0, because `Number('') === 0`. While a
+// zero was dropped that cost nothing; the moment a zero became a position known to be empty it
+// would have put the client's name to an answer the client never gave.
+test('a blank cell is not a zero, however the loader reads it', () => {
+  assert.equal(stockQuantity(''), null);
+  assert.equal(stockQuantity('   '), null);
+  assert.equal(stockQuantity(null), null);
+  assert.equal(stockQuantity('not a number'), null);
+  assert.equal(stockQuantity('0'), 0);
+  assert.equal(stockQuantity('1,250.5'), 1250.5);
+  // And read through it, a blank leaves the pair unclaimed, so the older extract may still answer.
+  const out = mergeStock({
+    a4: [a4('1116', 'C', stockQuantity(''))],
+    mb52: [a4('1116', 'C', stockQuantity('12'))],
+  });
+  assert.deepEqual(
+    out.rows.map((r) => [r.item, r.qty, r.source]),
+    [['C', 12, 'MB52']],
+  );
+  assert.equal(out.counts.a4ZeroOnly, 0);
+  assert.equal(out.counts.zeroRows, 0);
+});
+
+// And the loaders must actually use it: a second reading of the same cell is how the two drifted.
+test('both loaders read a stock quantity through that one rule', () => {
+  for (const file of ['scripts/load-nilkamal-realdata.mjs', 'scripts/add-missing-stock.mjs']) {
+    const src = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    assert.equal(
+      [...src.matchAll(/qty: stockQuantity\(r\.unrestricted_qty\)/g)].length,
+      2,
+      `${file} no longer reads both extracts' quantities through stockQuantity`,
+    );
+    assert.ok(
+      !/qty: num\(/.test(src),
+      `${file} reads a stock quantity with its own num(), where a blank cell is a zero`,
+    );
+  }
 });

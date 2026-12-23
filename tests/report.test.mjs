@@ -132,6 +132,49 @@ test('"nothing reached this operation" is not the same as "finished"', () => {
   ]);
 });
 
+test('a dry chain says "upstream" however far down the route it is read', () => {
+  // Barjora, 23 Dec 2026: seven lots released to Quilting, every one planned and none with
+  // anything to make, and only one of them said why. A two-operation route cannot show it --
+  // the third operation is where an upstream that was itself passed nothing reads as finished.
+  const QUILT = '33333333-3333-3333-3333-333333333333';
+  const LONG = [
+    ROUTE[0],
+    job({ sequence: 20, operation_code: 'QUILT', resource_id: QUILT, machine: 1 }),
+    job({ sequence: 30, operation_code: 'PACK', resource_id: PACK, machine: 1 }),
+  ];
+  const [cut, quilt, pack] = LONG;
+
+  // Nothing reported anywhere. The middle operation is dry, so arithmetic calls it finished.
+  const dry = tallies([]);
+  assert.equal(isDone(LONG, dry, quilt), true);
+  assert.equal(nothingToWork(LONG, dry, quilt), true);
+  assert.equal(upstreamReady(LONG, dry, quilt), false);
+  assert.equal(upstreamReady(LONG, dry, pack), false, 'a finished-by-zero upstream is not ready');
+  assert.deepEqual(
+    laneBoard(LONG, [quilt, pack], dry, []).map((r) => [r.status, r.upstreamReady]),
+    [
+      ['waiting', false],
+      ['waiting', false],
+    ],
+  );
+
+  // The other state, which must keep its own sentence: the first operation worked its whole
+  // batch and rejected all of it. Quilting is then the machine with the real answer.
+  const scrapped = tallies([entry({ good_quantity: '0', reject_quantity: '60', id: 'r8' })]);
+  assert.equal(isDone(LONG, scrapped, cut), true);
+  assert.equal(nothingToWork(LONG, scrapped, cut), false);
+  assert.equal(upstreamReady(LONG, scrapped, quilt), true);
+  assert.deepEqual(startProblems({ jobs: LONG, laneJobs: [quilt], totals: scrapped, job: quilt }), [
+    'The previous operation passed no good quantity, so there is nothing to work.',
+  ]);
+  // Pack is two steps from that answer, so it is sent upstream rather than told about rejects
+  // that were never its own operation's to begin with.
+  assert.equal(upstreamReady(LONG, scrapped, pack), false);
+  assert.deepEqual(startProblems({ jobs: LONG, laneJobs: [pack], totals: scrapped, job: pack }), [
+    'The whole batch from the previous operation is still open.',
+  ]);
+});
+
 test('a scan matches only a lot released to this very lane', () => {
   const totals = tallies([]);
   const lane = [ROUTE[0]];

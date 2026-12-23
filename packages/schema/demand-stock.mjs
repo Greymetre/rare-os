@@ -85,8 +85,17 @@ export function validateMovement(raw, { requireExternalRef = false } = {}) {
             ? 'Quantity cannot be negative. Use an ISSUE to take stock out.'
             : q.error,
       });
-    else if (Number(q.value) === 0)
-      errors.push({ column: 'quantity', message: 'Quantity must not be zero.' });
+    // Opening stock may be zero, and only opening stock. A position somebody counted and found
+    // empty is an answer -- it is how the screens tell "there is none in stock" apart from "nobody
+    // ever told us", which they used to give the same sentence. A receipt or an issue of nothing
+    // is not an event, and an adjustment of nothing adjusts nothing. Migration 057 lets the ledger
+    // hold the one case; this is the only place a person is told about the others.
+    else if (Number(q.value) === 0 && value.movement_type !== 'OPENING')
+      errors.push({
+        column: 'quantity',
+        message:
+          'Quantity must not be zero. Only opening stock may be zero, which is how a position that was counted and found empty is recorded.',
+      });
     else value.quantity = q.value;
   }
   if (value.movement_type === 'ADJUSTMENT' && !value.reason)

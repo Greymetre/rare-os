@@ -398,6 +398,28 @@ test('AV-13.0 shop floor sections: route order, lanes, postings, the four roles 
     ).toBe(403);
     expect((await operator.fetch(`plants/${plants[plantTwo]}/floor/me`)).status()).toBe(404);
 
+    // ---------- The operator's own screen, in the operator's own browser ----------
+    // Being allowed to report is not the same as being able to reach the screen. The shell draws a
+    // module only for the rights written beside its name, and that list knew nothing of the shop
+    // floor: an operator who could be posted and could report found no Availability in the sidebar
+    // at all, so My machine stood behind a door their one permission never opened. Checked in the
+    // browser because the door, the module's menu and the screen are three separate files.
+    await operator.page.getByRole('button', { name: 'Availability', exact: true }).click();
+    await openScreen(operator.page, 'My machine');
+    await expect(operator.page.locator('.engine-name strong')).toHaveText('Shop floor');
+    // Their menu is the floor and nothing of the planner's, and the three groups they hold no
+    // screen in are left out rather than drawn as headings that open nothing.
+    await expect(operator.page.locator('.module-group-head')).toHaveCount(1);
+    await expect(operator.page.getByRole('tab', { name: 'Scheduler', exact: true })).toHaveCount(0);
+
+    // The catalogue behind that menu is a menu question too, not a data read: an operator may ask
+    // it and is answered with the one master the floor keeps, while the planning masters stay shut.
+    // It used to name `dashboard.read` alone, which refused the question to the very login whose
+    // menu depends on it.
+    const catalogue = await asOperator('masters');
+    expect(catalogue.kinds.map((k: any) => k.kind)).toEqual(['shopfloor_reasons']);
+    expect((await operator.fetch('masters/items')).status()).toBe(403);
+
     const head = await sessionFor(headEmail, headId, 'Planthead-Test-2026!');
     const headFloor = await (await head.fetch(`plants/${plants[plantOne]}/floor/me`)).json();
     expect(headFloor.role).toBe('head');

@@ -167,7 +167,9 @@ test('every master the API offers has a place on a screen', () => {
   // tour_objectives shipped its API, its import and its seed rows before anybody noticed the
   // Reach screen had no tab for it.
   const listed = new Set();
-  for (const screen of ['reach.tsx', 'availability.tsx'])
+  // Availability's own menu sits beside the screen, in a file without JSX, so that the rule the
+  // sidebar is drawn by can be tested on its own; the kinds it names are still part of the answer.
+  for (const screen of ['reach.tsx', 'availability.tsx', 'availability-menu.ts'])
     for (const m of readFileSync(join(SRC, screen), 'utf8').matchAll(/'([a-z_]+)'/g))
       listed.add(m[1]);
   const kinds = Object.keys(MASTER_KINDS);

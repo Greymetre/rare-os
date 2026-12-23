@@ -18,6 +18,16 @@ import { id, text, body, version, mutate, audit } from './access.controller.js';
 // so a field supervisor can keep the rep list without being given the planning screens.
 const readPermissionOf = (def: { readPermission?: string }) => def.readPermission ?? 'masters.read';
 
+// Who may ask the catalogue what it holds. It is a menu question, not a data read: the answer is
+// already filtered to the kinds the asker may read, and a person who may read none gets an empty
+// list rather than a refusal. Naming `dashboard.read` alone made it a refusal for the one login
+// that needs the question most -- a shop floor operator, who holds a master of their own (the
+// reason lists) and no planning right at all. The list is derived from the catalogue, so a kind
+// added with a new read permission is not locked out of its own menu.
+const CATALOG_READERS = [
+  ...new Set(['dashboard.read', ...Object.values(MASTER_KINDS).map(readPermissionOf)]),
+].join('|');
+
 function kindOf(kind: string) {
   const def = masterKind(kind);
   if (!def) fail(404, 'MASTER_NOT_FOUND', 'This master data type is not available.');
@@ -185,7 +195,7 @@ export class MastersController {
   // neither the planning nor the Reach read permission gets an empty list rather than a refusal:
   // the screens ask this question to build their own menus.
   @Get('masters') async catalog(@Req() req: Request) {
-    const actor = await access(req, 'dashboard.read');
+    const actor = await access(req, CATALOG_READERS);
     return {
       kinds: Object.entries(MASTER_KINDS)
         .filter(([, def]) => actor.permissions.includes(readPermissionOf(def)))

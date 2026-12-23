@@ -132,3 +132,43 @@ test('the stock top-up script only ever inserts, and only what the rule chose', 
   assert.match(script, /--on-server/, 'the server gate is gone');
   assert.match(script, /dryRun[\s\S]*ROLLBACK/, 'a dry run no longer rolls back');
 });
+
+// A refusal nobody can read is a refusal nobody acts on. On 17 Dec a load into the one live
+// company cleared Reach, and the warning that should have stopped it listed table names.
+test('what the loader found is named by module, and every table has one', async () => {
+  const { tablesByModule, describeRows, subjectOf, moduleOfSubject } = await import(
+    '../scripts/schema-modules.mjs'
+  );
+  const byTable = await tablesByModule(join(root, 'db/migrations'));
+  assert.ok(byTable.size > 100, `only ${byTable.size} tables were found in the migrations`);
+  // A table nobody has placed would be reported under "Not yet placed", which is a question for a
+  // person. There should be none today, and a new migration that invents a subject must be added
+  // to MODULES rather than silently joining the planning module.
+  const unplaced = [...byTable].filter(([, v]) => v.module === 'Not yet placed');
+  assert.deepEqual(unplaced, [], `tables whose migration no module claims: ${unplaced.join(', ')}`);
+  for (const file of readdirSync(join(root, 'db/migrations')).filter((f) => f.endsWith('.sql')))
+    assert.ok(moduleOfSubject(subjectOf(file)), `no module claims ${file}`);
+  // The three modules a reload can destroy are told apart, and each keeps its own counts.
+  const said = describeRows(
+    [
+      { table: 'trade_customers', rows: 6 },
+      { table: 'items', rows: 35504 },
+      { table: 'operation_reports', rows: 2 },
+    ],
+    byTable,
+  );
+  assert.match(said, /Reach \(field sales\): trade_customers 6/);
+  assert.match(said, /Availability \(planning\): items 35504/);
+  assert.match(said, /Shop floor: operation_reports 2/);
+  // And the loader says it that way, in both places: the refusal and the clearing it then does.
+  const loader = read('scripts/load-nilkamal-realdata.mjs');
+  assert.equal(
+    [...loader.matchAll(/describeRows\(counts/g)].length,
+    2,
+    'the loader no longer names modules in both the refusal and the clearing',
+  );
+  assert.ok(
+    !/already holds data \(\$\{counts\.join/.test(loader),
+    'the loader still lists bare table names',
+  );
+});
