@@ -316,6 +316,26 @@ export async function checkBoms(db, docs) {
     docs.flatMap((d) => [d.value.parent_item, ...d.value.lines.map((l) => l.component_item)]),
   );
   const { units, conversions } = await unitsAndConversions(db, docs, items);
+  // Operation codes a BOM line may name, per parent item. A BOM is held per item and a routing per
+  // PLANT, so a line is checked against every plant's routing for that item and accepted if any one
+  // of them has the code -- an item made at Hosur and Barjora whose routes differ is ordinary, and
+  // refusing the line because one plant lacks the operation would refuse a correct BOM. An item
+  // with no routing yet is not checked at all: entering the BOM before the route is normal order of
+  // work, and the per-operation material check reads the routing again when it runs.
+  const parentIds = [
+    ...new Set(docs.map((d) => items.get(lc(d.value.parent_item))?.id).filter(Boolean)),
+  ];
+  const opsByItem = new Map();
+  if (parentIds.length)
+    for (const r of (
+      await db.query(
+        'SELECT r.item_id,o.operation_code FROM routing_operations o JOIN routings r ON r.id=o.routing_id WHERE r.item_id=ANY($1::uuid[])',
+        [parentIds],
+      )
+    ).rows) {
+      if (!opsByItem.has(r.item_id)) opsByItem.set(r.item_id, new Map());
+      opsByItem.get(r.item_id).set(lc(r.operation_code), r.operation_code);
+    }
   for (const doc of docs) {
     const v = doc.value;
     const parent = items.get(lc(v.parent_item));
@@ -343,6 +363,19 @@ export async function checkBoms(db, docs) {
       }
       line.component_item = comp.code;
       line.component_item_id = comp.id;
+      // Checked before the unit work below, which skips the rest of the line on its own errors.
+      const known = parent ? opsByItem.get(parent.id) : null;
+      if (line.operation_code && known?.size) {
+        const match = known.get(lc(line.operation_code));
+        if (match) line.operation_code = match;
+        else
+          doc.errors.push(
+            err(
+              'lines',
+              `${label}: no operation ${line.operation_code} on any routing for ${parent.code}. Use one of: ${[...known.values()].sort().join(', ')}.`,
+            ),
+          );
+      }
       let unit = {
         id: comp.base_unit_id,
         code: comp.base_unit,
@@ -463,7 +496,7 @@ export async function bomDetail(db, id) {
   if (!bom) return null;
   bom.lines = (
     await db.query(
-      'SELECT i.code AS component_item,l.component_item_id,l.quantity,u.code AS unit,l.unit_id,l.scrap_pct FROM bom_lines l JOIN items i ON i.id=l.component_item_id JOIN units u ON u.id=l.unit_id WHERE l.bom_id=$1 ORDER BY l.line_no',
+      'SELECT i.code AS component_item,l.component_item_id,l.quantity,u.code AS unit,l.unit_id,l.scrap_pct,l.operation_code FROM bom_lines l JOIN items i ON i.id=l.component_item_id JOIN units u ON u.id=l.unit_id WHERE l.bom_id=$1 ORDER BY l.line_no',
       [id],
     )
   ).rows;
@@ -507,7 +540,7 @@ export async function writeBom(db, tenantId, doc) {
     ).rows[0].id;
   await db.query('DELETE FROM bom_lines WHERE bom_id=$1', [id]);
   await db.query(
-    'INSERT INTO bom_lines(id,tenant_id,bom_id,line_no,component_item_id,quantity,unit_id,scrap_pct) SELECT gen_random_uuid(),$1,$2,l.n,l.item,l.qty,l.unit,l.scrap FROM unnest($3::int[],$4::uuid[],$5::numeric[],$6::uuid[],$7::numeric[]) AS l(n,item,qty,unit,scrap)',
+    'INSERT INTO bom_lines(id,tenant_id,bom_id,line_no,component_item_id,quantity,unit_id,scrap_pct,operation_code) SELECT gen_random_uuid(),$1,$2,l.n,l.item,l.qty,l.unit,l.scrap,l.op FROM unnest($3::int[],$4::uuid[],$5::numeric[],$6::uuid[],$7::numeric[],$8::text[]) AS l(n,item,qty,unit,scrap,op)',
     [
       tenantId,
       id,
@@ -516,6 +549,9 @@ export async function writeBom(db, tenantId, doc) {
       v.lines.map((l) => l.quantity),
       v.lines.map((l) => l.unit_id),
       v.lines.map((l) => l.scrap_pct),
+      // The column is NOT NULL: a line that names no operation stores the empty string, which is
+      // the same sentence as "needed before the first operation", not an absent value.
+      v.lines.map((l) => l.operation_code ?? ''),
     ],
   );
   return id;

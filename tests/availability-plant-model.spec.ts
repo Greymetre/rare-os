@@ -270,6 +270,7 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
       quantity,
       unit: unit && p + unit,
       scrap_pct: '0',
+      operation_code: '',
     });
     const bomBody = (parent: string, revision: string, from: string, lines: any[]) => ({
       parent_item: p + parent,
@@ -396,15 +397,15 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
 
     // Grouped imports: one bad line blocks its whole document; good documents are unaffected.
     const bomHeader =
-      'parent_item,revision,effective_from,effective_to,base_quantity,component_item,quantity,unit,scrap_pct';
+      'parent_item,revision,effective_from,effective_to,base_quantity,component_item,quantity,unit,scrap_pct,operation_code';
     const badBoms = await upload(
       'boms',
       [
         bomHeader,
-        `${p}FG2,V1,2020-01-01,,1,${p}RM1,1.5,,2`,
-        `${p}FG2,V1,2020-01-01,,1,${p}RM2,4,,0`,
-        `${p}FG3,V1,2020-01-01,,1,${p}RM2,1,,0`,
-        `${p}FG3,V1,2020-01-01,,1,${p}MISSING,1,,0`,
+        `${p}FG2,V1,2020-01-01,,1,${p}RM1,1.5,,2,`,
+        `${p}FG2,V1,2020-01-01,,1,${p}RM2,4,,0,`,
+        `${p}FG3,V1,2020-01-01,,1,${p}RM2,1,,0,`,
+        `${p}FG3,V1,2020-01-01,,1,${p}MISSING,1,,0,`,
       ].join('\n'),
       `boms-bad-${suffix}.csv`,
     );
@@ -417,10 +418,10 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
         'boms',
         [
           bomHeader,
-          `${p}FG2,V1,2020-01-01,,1,${p}RM1,1.5,,2`,
-          `${p}FG2,V1,2020-01-01,,1,${p}RM2,4,,0`,
-          `${p}FG3,V1,2020-01-01,,1,${p}RM2,1,,0`,
-          `${p.toLowerCase()}fg3,v1,2020-01-01,,1,${p}SFG1,1,,0`,
+          `${p}FG2,V1,2020-01-01,,1,${p}RM1,1.5,,2,`,
+          `${p}FG2,V1,2020-01-01,,1,${p}RM2,4,,0,`,
+          `${p}FG3,V1,2020-01-01,,1,${p}RM2,1,,0,ASSY`,
+          `${p.toLowerCase()}fg3,v1,2020-01-01,,1,${p}SFG1,1,,0,PACK`,
         ].join('\n'),
         `boms-${suffix}.csv`,
       ),
@@ -458,6 +459,51 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
       ),
     );
     expect(routings.summary).toEqual({ created: 2, updated: 0, unchanged: 0 });
+
+    // Which operation consumes a component (058). FG3's BOM was uploaded before this routing
+    // existed and named operations anyway -- entering a BOM before its route is ordinary work, so
+    // nothing could be checked then and nothing was refused. The route is here now, and the same
+    // codes are held exactly as the CSV wrote them.
+    const fg3List = (await ok('boms?q=' + p.toLowerCase() + 'fg3')).items;
+    const fg3V1 = fg3List.find((b: any) => b.revision === 'V1');
+    const fg3V1Detail = await ok('boms/' + fg3V1.id);
+    expect(fg3V1Detail.lines.map((l: any) => l.operation_code).sort()).toEqual(['ASSY', 'PACK']);
+    // V1 runs open-ended, so any later revision overlaps it and is refused before a line is even
+    // read. End it first -- and ending it re-validates V1's own codes against the routing that
+    // exists now, which is the one place the check runs over rows written before the rule did.
+    await ok('boms/' + fg3V1.id, 'PUT', {
+      effective_from: '2020-01-01',
+      effective_to: '2030-12-31',
+      base_quantity: '1',
+      lines: fg3V1Detail.lines,
+      active: true,
+      version: fg3V1Detail.version,
+    });
+    // A code no routing of this item has is a typo, and it is named back with the real ones.
+    await rejected(
+      'boms',
+      'POST',
+      bomBody('FG3', 'V3', '2031-01-01', [{ ...bomLine('RM2', '1'), operation_code: 'GLUE' }]),
+      400,
+      /no operation GLUE on any routing for .*FG3.*ASSY, PACK/,
+    );
+    // The routing owns the spelling. A code typed in another case is accepted and stored the way
+    // the routing writes it: two spellings of one operation would split the material check in two.
+    await ok(
+      'boms',
+      'POST',
+      bomBody('FG3', 'V3', '2031-01-01', [{ ...bomLine('RM2', '1'), operation_code: 'pack' }]),
+    );
+    const fg3V3 = (await ok('boms?q=' + p.toLowerCase() + 'fg3')).items.find(
+      (b: any) => b.revision === 'V3',
+    );
+    expect((await ok('boms/' + fg3V3.id)).lines[0].operation_code).toBe('PACK');
+    // Blank stays blank, and stays the empty string rather than becoming null: "the BOM does not
+    // place this component" is an answer, and the column that holds it is NOT NULL.
+    const fg2Bom = (await ok('boms?q=' + p.toLowerCase() + 'fg2')).items[0];
+    expect((await ok('boms/' + fg2Bom.id)).lines.every((l: any) => l.operation_code === '')).toBe(
+      true,
+    );
     // A resource deactivated between validation and commit: nothing is written.
     const staleRouting = await upload(
       'routings',
@@ -515,7 +561,7 @@ test('AV-2 plant model: calendars, resources, BOMs, routings, grouped imports, p
       bomHeader,
       ...Array.from({ length: 10000 }, (_, n) => {
         const parent = `${p}M${String(Math.floor(n / 10)).padStart(4, '0')}`;
-        return `${parent},V1,2020-01-01,,1,${p}C${n % 10},${(n % 7) + 1},,0`;
+        return `${parent},V1,2020-01-01,,1,${p}C${n % 10},${(n % 7) + 1},,0,`;
       }),
     ].join('\n');
     const started = Date.now();

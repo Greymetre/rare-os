@@ -1389,7 +1389,7 @@ export async function oddSizeItem(db, dc, familyCode, dims) {
     };
   const src = (
     await db.query(
-      `SELECT l.component_item_id,l.quantity,l.unit_id,u.code AS unit,l.scrap_pct,l.line_no
+      `SELECT l.component_item_id,l.quantity,l.unit_id,u.code AS unit,l.scrap_pct,l.line_no,l.operation_code
        FROM boms b JOIN bom_lines l ON l.bom_id=b.id JOIN units u ON u.id=l.unit_id
        WHERE b.item_id=$1 AND b.active AND b.effective_from <= $2::date AND (b.effective_to IS NULL OR b.effective_to >= $2::date)
        ORDER BY l.line_no`,
@@ -1555,8 +1555,8 @@ export async function createOddSizeItem(db, actor, dc, t) {
     )
   ).rows[0].id;
   await db.query(
-    `INSERT INTO bom_lines(id,tenant_id,bom_id,line_no,component_item_id,quantity,unit_id,scrap_pct)
-     SELECT gen_random_uuid(),$1,$2,x.n,x.c,x.q,x.u,x.s FROM unnest($3::int[],$4::uuid[],$5::numeric[],$6::uuid[],$7::numeric[]) AS x(n,c,q,u,s)`,
+    `INSERT INTO bom_lines(id,tenant_id,bom_id,line_no,component_item_id,quantity,unit_id,scrap_pct,operation_code)
+     SELECT gen_random_uuid(),$1,$2,x.n,x.c,x.q,x.u,x.s,x.op FROM unnest($3::int[],$4::uuid[],$5::numeric[],$6::uuid[],$7::numeric[],$8::text[]) AS x(n,c,q,u,s,op)`,
     [
       actor.tenant_id,
       bom,
@@ -1565,6 +1565,10 @@ export async function createOddSizeItem(db, actor, dc, t) {
       t.bomLines.map((l) => l.qty),
       t.bomLines.map((l) => l.unit_id),
       t.bomLines.map((l) => l.scrap_pct),
+      // The odd size already inherits the standard's whole routing, operation codes and all, so
+      // its BOM has to inherit where each component is consumed or the two would describe
+      // different routes -- and the estimate would quietly lose what the standard knew.
+      t.bomLines.map((l) => l.operation_code ?? ''),
     ],
   );
   const srcOps = (

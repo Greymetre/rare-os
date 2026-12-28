@@ -86,9 +86,13 @@ const parsers = {
       return { error: `${f.label} must be a date like 2026-09-17.` };
     return { value: v };
   },
+  // Honours `required` like every parser beside it. It used to refuse a blank whatever the field
+  // said, which read as "revisions are always required" and was true only because all three fields
+  // using it ask for one. The first optional field of this shape -- which operation of the route
+  // consumes a BOM line -- would have been refused by a rule nobody had written down.
   revision(raw, f) {
     const v = blank(raw) ? '' : String(raw).trim();
-    if (!v) return { error: `${f.label} is required.` };
+    if (!v) return f.required ? { error: `${f.label} is required.` } : { value: f.default ?? null };
     return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$/.test(v)
       ? { value: v }
       : { error: `${f.label} must be 1-20 letters or numbers (dot, hyphen, underscore allowed).` };

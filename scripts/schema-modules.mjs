@@ -26,7 +26,7 @@ export const MODULES = [
   ['Shop floor', /^(shopfloor|shift|operation|machine|replan|slip)_/],
   [
     'Availability (planning)',
-    /^(availability|item|plant|demand|stock|material|purchase|nilkamal|schedule|planning|decisions|insert|materials|execution|raw|site|depot)/,
+    /^(availability|item|plant|bom|demand|stock|material|purchase|nilkamal|schedule|planning|decisions|insert|materials|execution|raw|site|depot)/,
   ],
 ];
 

@@ -7,6 +7,7 @@ import {
   validateResource,
   validateRouting,
 } from '../packages/schema/plant-model.mjs';
+import { IMPORT_KINDS } from '../packages/schema/imports.mjs';
 
 const messages = (r) => r.errors.map((e) => e.message).join(' | ');
 
@@ -119,6 +120,57 @@ test('BOM: repeated component lines, self reference, dates and scrap limits', ()
       ],
     }).errors,
     [],
+  );
+});
+
+test('a BOM line may say which operation consumes it, and saying nothing is an answer', () => {
+  const base = { parent_item: 'FGa', revision: 'V1', effective_from: '2026-10-01' };
+  const one = (line) =>
+    validateBom({ ...base, lines: [{ component_item: 'RMa', quantity: '1', ...line }] });
+
+  // Blank is what every line already means: needed before the first operation. It has to survive
+  // as the empty string, because the column is NOT NULL and null would be a different sentence.
+  const blank = one({});
+  assert.deepEqual(blank.errors, []);
+  assert.equal(blank.value.lines[0].operation_code, '');
+  assert.equal(one({ operation_code: '' }).value.lines[0].operation_code, '');
+
+  // The code is the routing's own, so it is held exactly as typed -- the routing decides the
+  // spelling, and checkBoms folds case against the real operations.
+  assert.deepEqual(one({ operation_code: 'PACK' }).errors, []);
+  assert.equal(one({ operation_code: ' PACK ' }).value.lines[0].operation_code, 'PACK');
+
+  assert.match(
+    messages(one({ operation_code: 'a b' })),
+    /Line 1: Consumed at operation must be 1-20/,
+  );
+  assert.match(messages(one({ operation_code: 'x'.repeat(21) })), /Line 1: Consumed at operation/);
+
+  // The field it borrows its shape from stays required, so loosening one did not loosen both.
+  assert.match(
+    messages(
+      validateRouting({
+        plant: 'P1',
+        item: 'FGa',
+        revision: 'V1',
+        effective_from: '2026-10-01',
+        operations: [{ sequence: 1, resource: 'R1', run_minutes_per_unit: '1' }],
+      }),
+    ),
+    /Operation code is required/,
+  );
+});
+
+test('the BOM template carries the operation column, and every example row fills it', () => {
+  const def = IMPORT_KINDS.boms;
+  assert.equal(def.columns.at(-1), 'operation_code', 'the column is the last one in the template');
+  for (const row of def.example)
+    assert.equal(row.length, def.columns.length, `example row ${row[5]} has the wrong width`);
+  // The example has to show the point of the column, not merely satisfy it: a packing material
+  // wanted only at the end is the whole reason the field exists.
+  assert.ok(
+    def.example.some((r) => r.at(-1) && r.at(-1) !== def.example[0].at(-1)),
+    'the example shows more than one operation',
   );
 });
 

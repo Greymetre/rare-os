@@ -109,6 +109,11 @@ export const BOM_LINE_FIELDS = [
     belowValue: 100,
     default: '0',
   },
+  // Which operation of the route consumes this component, by the routing's operation code. Blank
+  // means the BOM does not say, and a component the BOM does not place is needed before the first
+  // operation -- what every line means today. Named by code because a BOM is held per item and a
+  // routing per plant, so the same line is read against four plants' routings.
+  { name: 'operation_code', label: 'Consumed at operation', type: 'revision', default: '' },
 ];
 
 export const ROUTING_HEADER_FIELDS = [
@@ -244,9 +249,14 @@ export const GROUPED_IMPORTS = {
         .trim()
         .toLowerCase()}`,
     validate: validateBom,
+    // The last column is the operation that consumes the line. The steel is cut, the motor is
+    // fitted at assembly, and the carton is only wanted at packing -- which is the whole point of
+    // saying so: a plant with no cartons can still cut and assemble. Left blank, a line is needed
+    // before the first operation, so an existing file that omits nothing behaves as it always did.
     example: [
-      ['FG-PUMP-01', 'V1', '2026-10-01', '', '1', 'RM-STEEL', '2.5', 'KG', '2'],
-      ['FG-PUMP-01', 'V1', '2026-10-01', '', '1', 'RM-MOTOR', '1', '', '0'],
+      ['FG-PUMP-01', 'V1', '2026-10-01', '', '1', 'RM-STEEL', '2.5', 'KG', '2', 'CUT'],
+      ['FG-PUMP-01', 'V1', '2026-10-01', '', '1', 'RM-MOTOR', '1', '', '0', 'ASSY'],
+      ['FG-PUMP-01', 'V1', '2026-10-01', '', '1', 'PK-CARTON', '1', '', '0', 'PACK'],
     ],
   },
   routings: {

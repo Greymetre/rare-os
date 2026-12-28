@@ -947,7 +947,13 @@ export function Boms({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
-  const blankLine = { component_item: '', quantity: '', unit: '', scrap_pct: '0' };
+  const blankLine = {
+    component_item: '',
+    quantity: '',
+    unit: '',
+    scrap_pct: '0',
+    operation_code: '',
+  };
   function save() {
     setBusy(true);
     setError('');
@@ -955,6 +961,9 @@ export function Boms({
       ...l,
       quantity: String(l.quantity),
       scrap_pct: String(l.scrap_pct ?? ''),
+      // Blank is a real answer here -- the BOM does not place this component -- so it is sent as
+      // an empty string rather than dropped, and the line keeps whatever the planner left alone.
+      operation_code: String(l.operation_code ?? ''),
     }));
     const payload: any = {
       effective_from: form.effective_from,
@@ -1039,6 +1048,7 @@ export function Boms({
                 { key: 'quantity', label: 'Quantity', inputMode: 'decimal' },
                 { key: 'unit', label: 'Unit (blank = base unit)' },
                 { key: 'scrap_pct', label: 'Scrap %', inputMode: 'decimal' },
+                { key: 'operation_code', label: 'Consumed at operation (blank = whole order)' },
               ]}
             />
             {form.id && (
@@ -1107,6 +1117,7 @@ export function Boms({
                     ...l,
                     quantity: num(l.quantity),
                     scrap_pct: num(l.scrap_pct),
+                    operation_code: l.operation_code ?? '',
                   })),
                 }),
               )
