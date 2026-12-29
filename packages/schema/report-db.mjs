@@ -14,6 +14,7 @@ import {
   tallies,
 } from '../engines/report.mjs';
 import { laneStop } from '../engines/stop.mjs';
+import { floorRole } from '../engines/shopfloor.mjs';
 import { openStopRows } from './stop-db.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -108,14 +109,51 @@ export async function reasonsOf(db, kind) {
 
 // The machines an operator may pick. It is not the masters list: an operator holds no
 // `masters.read`, and needs nothing from a resource but its name and how many lanes it has.
-export async function machinesOf(db, siteId) {
+// Which section this person reports in, or null when the whole plant is theirs. An operator works
+// one section and nobody else on the floor does: a supervisor who could not reach a lane in
+// another section could not confirm its stop. `sectionId: null` is an operator posted nowhere,
+// which is not the same answer as "every lane" and must never collapse into it.
+export async function reportingScope(db, siteId, actor) {
+  if (floorRole(actor?.permissions ?? []) !== 'operator') return null;
+  // A plant with no sections has no section to confine anyone to: every machine is unplaced, so
+  // "a machine outside my section" is not a state that plant can be in. Whether such a plant
+  // should run a floor at all is a different question, and it is already asked in the readiness
+  // checklist; it is not answered here by freezing the floor of a plant halfway through setup.
+  const sectioned = await db.query(
+    'SELECT 1 FROM plant_sections WHERE site_id=$1 AND active LIMIT 1',
+    [siteId],
+  );
+  if (!sectioned.rowCount) return null;
+  const posted = await db.query(
+    'SELECT section_id FROM user_sections WHERE site_id=$1 AND user_id=$2',
+    [siteId, actor.id],
+  );
+  return { sectionId: posted.rows[0]?.section_id ?? null };
+}
+
+// True when this machine is not one this person may report on. Asked again by every mutation
+// rather than trusted from the list: the list is a convenience, the lane is the authorisation.
+export async function laneOutsideScope(db, siteId, scope, resourceId) {
+  if (!scope) return false;
+  if (!scope.sectionId) return true;
+  const row = await db.query('SELECT section_id FROM resources WHERE id=$1 AND site_id=$2', [
+    resourceId,
+    siteId,
+  ]);
+  return row.rows[0]?.section_id !== scope.sectionId;
+}
+
+export async function machinesOf(db, siteId, scope = null) {
+  // An operator posted nowhere gets an empty list, not the plant: `floorAccess` already explains
+  // that state on the floor screen, and a machine they may not report on has no business here.
+  if (scope && !scope.sectionId) return [];
   return (
     await db.query(
       `SELECT r.id, r.code, r.name, r.machine_count, s.name AS section_name
          FROM resources r LEFT JOIN plant_sections s ON s.id=r.section_id
-        WHERE r.site_id=$1 AND r.active
+        WHERE r.site_id=$1 AND r.active AND ($2::uuid IS NULL OR r.section_id=$2::uuid)
         ORDER BY s.name NULLS FIRST, r.code`,
-      [siteId],
+      [siteId, scope?.sectionId ?? null],
     )
   ).rows;
 }

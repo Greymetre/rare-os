@@ -1,7 +1,15 @@
 import type { LaneRow } from '../engines/report.d.mts';
 
 export function currentApproval(db: any, siteId: string): Promise<any | null>;
-export function machinesOf(db: any, siteId: string): Promise<any[]>;
+export type ReportingScope = { sectionId: string | null } | null;
+export function reportingScope(db: any, siteId: string, actor: any): Promise<ReportingScope>;
+export function laneOutsideScope(
+  db: any,
+  siteId: string,
+  scope: ReportingScope,
+  resourceId: string,
+): Promise<boolean>;
+export function machinesOf(db: any, siteId: string, scope?: ReportingScope): Promise<any[]>;
 export function reasonsOf(db: any, kind: string): Promise<any[]>;
 export function machineBoard(
   db: any,

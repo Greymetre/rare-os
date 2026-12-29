@@ -11,8 +11,10 @@ import {
   currentApproval,
   endRun,
   machineBoard,
+  laneOutsideScope,
   machinesOf,
   reasonsOf,
+  reportingScope,
   reportLog,
   startRun,
 } from '../../../packages/schema/report-db.mjs';
@@ -22,6 +24,25 @@ import { access, scoped, fail } from './core.js';
 import { id, body, mutate, audit } from './access.controller.js';
 import { requirePlant } from './plants.controller.js';
 import { invalid } from './plant-model.controller.js';
+
+// An operator reports on the machines of their own section and no others. The engine has said so
+// since AV-13 (`visibleLanes`), but only the floor screen asked it: the reporting screen listed
+// every machine in the plant and every mutation took whichever one it was handed, so a Quilting
+// operator could start, finish or stop a lot on a Foam machine and the shift report carried it
+// under their name. Seen on LIVE at Barjora, 29 December 2026. Asked again on every mutation
+// rather than trusted from the list, because the list is a convenience and the lane is the right.
+async function ownLane(db: any, siteId: string, actor: any, resourceId: string) {
+  const scope = await reportingScope(db, siteId, actor);
+  if (!scope) return;
+  if (!scope.sectionId)
+    fail(
+      403,
+      'NOT_POSTED',
+      'You are not posted to a section yet, so there is no machine to report on. Ask your supervisor to post you.',
+    );
+  if (await laneOutsideScope(db, siteId, scope, resourceId))
+    fail(403, 'OTHER_SECTION', 'That machine is not in your section. Report on your own machines.');
+}
 
 function machineNumber(value: unknown) {
   const n = Number(value);
@@ -78,6 +99,7 @@ export class ReportController {
     const where = lane(req);
     return scoped(actor.tenant_id, async (db) => {
       const plant = await requirePlant(db, actor, id(plantId));
+      await ownLane(db, plant.id, actor, where.resourceId);
       return await machineBoard(db, plant.id, where);
     });
   }
@@ -92,7 +114,7 @@ export class ReportController {
     const actor = await access(req, 'shopfloor.report|shopfloor.read');
     return scoped(actor.tenant_id, async (db) => {
       const plant = await requirePlant(db, actor, id(plantId));
-      return { items: await machinesOf(db, plant.id) };
+      return { items: await machinesOf(db, plant.id, await reportingScope(db, plant.id, actor)) };
     });
   }
 
@@ -128,6 +150,7 @@ export class ReportController {
     const reason = reasonCode(raw.reason);
     return scoped(actor.tenant_id, async (db) => {
       const plant = await requirePlant(db, actor, id(plantId));
+      await ownLane(db, plant.id, actor, where.resourceId);
       return await checkScan(db, plant.id, { ...where, lotId, reasonCode: reason });
     });
   }
@@ -143,6 +166,7 @@ export class ReportController {
     const reason = reasonCode(raw.reason);
     return mutate(req, 'shopfloor.report', async (db, actor) => {
       const plant = await requirePlant(db, actor, plantId);
+      await ownLane(db, plant.id, actor, where.resourceId);
       const result: any = await startRun(db, actor, plant.id, {
         ...where,
         lotId,
@@ -175,6 +199,7 @@ export class ReportController {
     const reason = reasonCode(raw.reason);
     return mutate(req, 'shopfloor.report', async (db, actor) => {
       const plant = await requirePlant(db, actor, plantId);
+      await ownLane(db, plant.id, actor, where.resourceId);
       const result: any = await endRun(db, actor, plant.id, {
         ...where,
         good,
@@ -211,6 +236,7 @@ export class ReportController {
     const minutes = Number(raw.minutes);
     return mutate(req, 'shopfloor.report', async (db, actor) => {
       const plant = await requirePlant(db, actor, plantId);
+      await ownLane(db, plant.id, actor, resourceId);
       const reasons = await reasonsOf(db, 'down');
       const result: any = await reportStop(
         db,
@@ -243,6 +269,7 @@ export class ReportController {
     const machine = machineNumber(raw.machine);
     return mutate(req, 'shopfloor.report', async (db, actor) => {
       const plant = await requirePlant(db, actor, plantId);
+      await ownLane(db, plant.id, actor, resourceId);
       const result: any = await recordReturn(db, actor, plant.id, { resourceId, machine });
       if (result.problems)
         invalid(result.problems.map((message: string) => ({ column: 'machine', message })));

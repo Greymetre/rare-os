@@ -398,6 +398,46 @@ test('AV-13.0 shop floor sections: route order, lanes, postings, the four roles 
     ).toBe(403);
     expect((await operator.fetch(`plants/${plants[plantTwo]}/floor/me`)).status()).toBe(404);
 
+    // ---------- The reporting screen obeys the same section as the floor screen ----------
+    // `/floor/me` filtered the lanes from the start; the reporting path did not. It listed every
+    // machine in the plant and every mutation took whichever one it was handed, so an operator
+    // posted to Tape edge could start, finish or stop a lot on a Quilting machine and the shift
+    // report carried it under their name. Seen on LIVE at Barjora, 29 December 2026.
+    const listed = await asOperator(`plants/${plants[plantOne]}/machines`);
+    expect(listed.items.map((m: any) => m.code)).toEqual([p + 'TE']);
+    // Every mutation asks again rather than trusting that list: the list is a convenience, the
+    // lane is the right. The quilting machine is refused on each of them, by code and by message.
+    const otherLane = { resource: resources[p + 'QU'], machine: 1 };
+    for (const [path, payload] of [
+      [`plants/${plants[plantOne]}/machine-board/scan`, { ...otherLane, lot: `${p}-WO1` }],
+      [`plants/${plants[plantOne]}/machine-board/start`, { ...otherLane, lot: `${p}-WO1` }],
+      [`plants/${plants[plantOne]}/machine-board/end`, { ...otherLane, good: 1, reject: 0 }],
+      [
+        `plants/${plants[plantOne]}/machine-board/stop`,
+        { ...otherLane, reason: 'BREAKDOWN', minutes: 30 },
+      ],
+      [`plants/${plants[plantOne]}/machine-board/return`, otherLane],
+    ] as [string, any][]) {
+      const refused = await operator.fetch(path, 'POST', payload);
+      expect(refused.status(), path).toBe(403);
+      expect((await refused.json()).error.message, path).toMatch(/not in your section/);
+    }
+    // Reading that machine's board is refused too: a lane nobody may report on is not a lane to
+    // read the next lot off either.
+    expect(
+      (
+        await operator.fetch(
+          `plants/${plants[plantOne]}/machine-board?resource=${resources[p + 'QU']}&machine=1`,
+        )
+      ).status(),
+    ).toBe(403);
+    // Their own machine still answers, so the refusal is the section and not the screen.
+    const ownBoard = await asOperator(
+      `plants/${plants[plantOne]}/machine-board?resource=${resources[p + 'TE']}&machine=1`,
+    );
+    expect(ownBoard.lane.code).toBe(p + 'TE');
+    expect(ownBoard.lane.section_name).toBe('Tape edge');
+
     // ---------- The operator's own screen, in the operator's own browser ----------
     // Being allowed to report is not the same as being able to reach the screen. The shell draws a
     // module only for the rights written beside its name, and that list knew nothing of the shop
