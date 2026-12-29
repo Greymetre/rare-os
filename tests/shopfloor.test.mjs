@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   floorAccess,
   floorRole,
+  landingScreen,
   landingView,
   lanes,
   orderedSections,
@@ -61,6 +63,35 @@ test('each role lands where the client said, and only the plant head is read-onl
   assert.equal(readOnlyFloor('head'), true);
   for (const role of ['planner', 'supervisor', 'operator'])
     assert.equal(readOnlyFloor(role), false);
+});
+
+test('a floor login opens on its own screen, and the shell asks the engine which', () => {
+  // The screen, not the word: the shell has no business translating 'machine' into a tab name.
+  assert.equal(
+    landingScreen(['dashboard.read', 'shopfloor.read', 'shopfloor.report']),
+    'My machine',
+  );
+  assert.equal(landingScreen(['shopfloor.read', 'shopfloor.supervise']), 'Live floor');
+  assert.equal(landingScreen(['shopfloor.read']), 'Live floor');
+  // A planner lands on the workspace overview, which is not an Availability screen at all. Null
+  // means "leave the shell where it was", and that is the answer for every non-floor login too.
+  assert.equal(landingScreen(['shopfloor.read', 'shopfloor.confirm']), null);
+  assert.equal(landingScreen(['masters.read', 'schedule.plan']), null);
+  assert.equal(landingScreen([]), null);
+
+  // The wire itself. The rule reached the API and stopped there once already: every floor login
+  // opened on Overview and an operator had to find My machine by hand on a tablet.
+  const shell = readFileSync(new URL('../apps/web/src/main.tsx', import.meta.url), 'utf8');
+  assert.match(shell, /import \{ landingScreen \} from/, 'the shell must ask the engine');
+  assert.match(shell, /landingScreen\(d\.user\.permissions\)/, 'landing is read from the login');
+  // `me` answers 200 with `user: null` for a session that is not signed in. Typed as `User` the
+  // compiler allowed the dereference, it threw on every signed-out boot, the boot caught it as an
+  // error and the shell never drew: three specs lost their header before this was found.
+  assert.match(shell, /user: User \| null;/, 'the signed-out login must be typed as it answers');
+  assert.match(shell, /d\.user \? landingScreen\(/, 'landing must not read a login that is null');
+  assert.match(shell, /setAvailabilityTab\(landing\)/, 'the landing screen must be opened');
+  // Decided once per sign-in. Without the guard the landing would fight every navigation.
+  assert.match(shell, /landed\.current/, 'the landing must not repeat');
 });
 
 test('sections order by route position, and a shared position breaks the tie on code', () => {

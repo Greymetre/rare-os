@@ -117,6 +117,12 @@ export const permissions = [
 export const requiredPermissions = {
   // Nobody can report on work they cannot see, and a posting is read from the users screen.
   'shopfloor.sections': ['masters.read', 'users.read', 'sites.read'],
+  // Every floor screen asks which plant before it asks anything else, and the plant list is
+  // `sites.read`. A floor role without it drew "You do not have permission for this action" where
+  // the machine list belongs -- seen on LIVE at Barjora on 29 December 2026, with `shopfloor.read`
+  // and `shopfloor.report` both held and working. Writing the dependency here makes the role
+  // screen add it by itself, and stops anyone saving a floor role that cannot open a plant.
+  'shopfloor.read': ['sites.read'],
   'shopfloor.report': ['shopfloor.read'],
   'shopfloor.supervise': ['shopfloor.read'],
   'shopfloor.confirm': ['shopfloor.read'],

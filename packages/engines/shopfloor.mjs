@@ -29,6 +29,16 @@ export function landingView(role) {
   return LANDING[role] ?? null;
 }
 
+// The Availability screen each landing stands for. The planner is deliberately absent: their
+// landing is the workspace overview, which is not an Availability screen, and the shell already
+// opens there. Until this existed the rule above reached the API and stopped: every floor login
+// opened on Overview, and an operator had to find My machine themselves on a tablet.
+const LANDING_SCREEN = { machine: 'My machine', floor: 'Live floor' };
+
+export function landingScreen(permissions) {
+  return LANDING_SCREEN[landingView(floorRole(permissions)) ?? ''] ?? null;
+}
+
 // The plant head may open every floor screen and change nothing. Saying so once here keeps the
 // rule out of fourteen screens, each of which would hide a button and forget one.
 export function readOnlyFloor(role) {

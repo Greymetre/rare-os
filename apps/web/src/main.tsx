@@ -1,5 +1,5 @@
 import { Pager, usePaging } from './pager';
-import React, { Fragment, useEffect, useState } from 'react';
+import React, { Fragment, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { CompanyHub, type Membership } from './companies';
@@ -9,6 +9,7 @@ import { AccessManagement } from './access';
 import { isLocalHost } from './environment';
 import { Availability } from './availability';
 import { availabilityDoor } from './availability-menu';
+import { landingScreen } from '../../../packages/engines/shopfloor.mjs';
 import { Reach } from './reach';
 type User = { name: string; email: string; company: string; role: string; permissions: string[] };
 type Permission = { code: string; module: string; description: string };
@@ -159,6 +160,8 @@ function App() {
     [csrf, setCsrf] = useState(''),
     [boot, setBoot] = useState(true),
     [bootError, setBootError] = useState('');
+  // Set once, when the floor login is first landed, so the landing never fights navigation.
+  const landed = useRef(false);
   const [page, setPage] = useState('Overview'),
     [overview, setOverview] = useState<Overview | null>(null),
     [rows, setRows] = useState<Row[]>([]),
@@ -198,7 +201,11 @@ function App() {
     setBootError('');
     try {
       const d = await api<{
-        user: User;
+        // `me` answers 200 for a session that is not signed in and reports `user: null` rather
+        // than refusing. Typing it as `User` made the compiler agree to a dereference that threw
+        // on every signed-out boot, and a throw here is caught below as a boot error -- so the
+        // shell never drew at all. The honest type is what makes the guard below compulsory.
+        user: User | null;
         csrfToken: string;
         memberships: Membership[];
         platformAdmin: boolean;
@@ -211,6 +218,16 @@ function App() {
       });
       setUser(d.user);
       setCsrf(d.csrfToken);
+      // AV-13: a floor login opens on the screen it works at. The rule is the engine's -- the
+      // shell only asks it which screen this person's codes land on -- and it is applied once per
+      // sign-in: a person who then walks to Overview must not be dragged back on the next read of
+      // `me`. A planner and every non-floor login get null and stay on Overview, as before.
+      const landing = d.user ? landingScreen(d.user.permissions) : null;
+      if (landing && !landed.current) {
+        landed.current = true;
+        setPage('Availability');
+        setAvailabilityTab(landing);
+      }
     } catch (e) {
       setUser(null);
       setCompanyContext(null);

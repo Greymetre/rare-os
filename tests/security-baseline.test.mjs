@@ -1737,6 +1737,21 @@ test('AV-13.0 a section belongs to one plant, and a posting cannot outlive its p
       new RegExp(`'${code}': \\['shopfloor\\.read'\\]`),
       `${code} must require shopfloor.read`,
     );
+
+  // And reading without a plant is the same empty tablet one step earlier: every floor screen
+  // asks which plant first, and that list is `sites.read`. A role saved without it answered My
+  // machine with "You do not have permission for this action" on LIVE, 29 December 2026.
+  assert.match(
+    required,
+    /'shopfloor\.read': \['sites\.read'\]/,
+    'shopfloor.read must require sites.read',
+  );
+  const plants = read('apps/api/src/plants.controller.ts');
+  assert.match(
+    plants,
+    /@Get\('plants'\)[\s\S]{0,200}?access\(req, 'sites\.read'\)/,
+    'the plant list is what shopfloor.read depends on; if it moves, the dependency must too',
+  );
 });
 
 test('AV-13.0 the floor rule lives in the engine, and an empty machine list says why', () => {

@@ -49,6 +49,7 @@ export interface SectionReadiness {
 
 export function floorRole(permissions: Iterable<string> | Set<string>): FloorRole | null;
 export function landingView(role: FloorRole | null): FloorLanding | null;
+export function landingScreen(permissions: Iterable<string> | Set<string>): string | null;
 export function readOnlyFloor(role: FloorRole | null): boolean;
 export function orderedSections(sections: SectionRow[]): SectionRow[];
 export function sectionProblems(sections: SectionRow[]): string[];

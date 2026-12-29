@@ -404,6 +404,13 @@ test('AV-13.0 shop floor sections: route order, lanes, postings, the four roles 
     // floor: an operator who could be posted and could report found no Availability in the sidebar
     // at all, so My machine stood behind a door their one permission never opened. Checked in the
     // browser because the door, the module's menu and the screen are three separate files.
+    // The door also opens by itself. The engine has always said where each role lands, but that
+    // answer reached the API and stopped: every login opened on Overview, so an operator's first
+    // act on a tablet was to go find their own screen. Asserted before anything is clicked.
+    await expect(operator.page.locator('.engine-name strong')).toHaveText('Shop floor');
+    await expect(
+      operator.page.getByRole('tab', { name: 'My machine', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true');
     await operator.page.getByRole('button', { name: 'Availability', exact: true }).click();
     await openScreen(operator.page, 'My machine');
     await expect(operator.page.locator('.engine-name strong')).toHaveText('Shop floor');
@@ -428,6 +435,12 @@ test('AV-13.0 shop floor sections: route order, lanes, postings, the four roles 
     // The plant head sees the whole plant and changes nothing.
     expect(headFloor.lanes).toHaveLength(6);
     expect(headFloor.section).toBe(null);
+    // A head is not posted anywhere, so their landing is the floor rather than one machine -- and
+    // the shell opens it for them too, without a click.
+    await expect(head.page.getByRole('tab', { name: 'Live floor', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
 
     // Taking the posting away leaves no lanes and says why, rather than falling back to the plant.
     await ok(`plants/${plants[plantOne]}/section-postings/${operatorId}`, 'DELETE');
