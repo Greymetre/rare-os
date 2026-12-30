@@ -111,7 +111,14 @@ export class ExecutionController {
     const actor = await access(req, 'planning.read');
     return scoped(actor.tenant_id, async (db) => {
       const plant = await requirePlant(db, actor, id(plantId));
-      return listExecution(db, plant.id, await bufferPct(db, plant.id));
+      // `today` is the planning date, not the browser's. The completion route refuses anything
+      // after it (see `complete` below), and this company plans on a fixed date months behind the
+      // wall clock -- so a screen that defaulted to the real today would fail every first attempt.
+      const [rows, today] = await Promise.all([
+        listExecution(db, plant.id, await bufferPct(db, plant.id)),
+        planningDate(db),
+      ]);
+      return { ...rows, today };
     });
   }
 

@@ -1,5 +1,5 @@
 import { Pager, usePaging } from './pager';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApi } from './api-client';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -7,10 +7,22 @@ const today = () => new Date().toISOString().slice(0, 10);
 const num = (v: unknown) => (v === null || v === undefined || v === '' ? '' : String(Number(v)));
 
 export function Messages({ error, notice }: { error: string; notice: string }) {
+  // The banner sits at the top of screens that run for thousands of pixels. On Execution Loop the
+  // Work orders panel is below twenty-five releasable rows, so a refusal of a button down there
+  // was announced where the person who pressed it could not see it -- seen on LIVE, 30 Dec 2026,
+  // where the only clue a completion had been refused was in the network tab.
+  //
+  // Every caller clears the message before it acts, so a repeat of the same sentence is still a
+  // change and still scrolls. `center` rather than `start`: the page header is sticky, and a
+  // banner put flush at the top would be parked underneath it.
+  const at = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) at.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [error]);
   return (
     <>
       {error && (
-        <div className="error" role="alert">
+        <div className="error" role="alert" ref={at}>
           {error}
         </div>
       )}

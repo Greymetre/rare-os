@@ -397,12 +397,54 @@ test('AV-9 execution: make order release, the two events, downtime and at-risk p
     const kinds = (await ok(`plants/${plantId}/decisions`)).items.map((d: any) => d.kind);
     expect(kinds.slice(0, 3)).toEqual(['make_release', 'downtime', 'cycle_time_adopt']);
 
+    // The list says which date a completion may carry. It is the planning date, not the browser's
+    // today -- on a live company the two are months apart, and a form that opened on the wall
+    // clock failed every first attempt with a raw VALIDATION_ERROR. Found on LIVE, 30 Dec 2026.
+    expect((await ok(`plants/${plantId}/execution`)).today).toBe(day(0));
+    // One order left released and not completed, so the completion form is on the screen below.
+    await ok(`plants/${plantId}/work-orders/release`, 'POST', {
+      order: `${p}-WO6`,
+      runNo: lastRun,
+    });
+    await recalculated();
+
     // Screens.
     await page.getByRole('button', { name: 'Availability', exact: true }).click();
     await openScreen(page, 'Execution Loop');
     await page.getByLabel('Plant').selectOption({ label: `Plant ${plant} (${plant})` });
     await expect(page.locator(`[data-work="${p}-WO3"]`)).toContainText('Inside buffer');
     await expect(page.getByText('Schedule adherence')).toBeVisible();
+    // The form opens on a date the route will accept, and the picker itself is held to the same
+    // range the API enforces: not before the release, not after the planning date.
+    const completedOn = page.locator(`[data-work="${p}-WO6"]`).getByLabel('Completed on');
+    await expect(completedOn).toHaveValue(day(0));
+    await expect(completedOn).toHaveAttribute('max', day(0));
+    await expect(
+      page.locator(`[data-work="${p}-WO6"]`).getByRole('button', { name: 'Record completion' }),
+    ).toBeEnabled();
+    // This panel had no picture in any spec, which is why a column of the completion form could
+    // go wrong without a single run saying so. A green assertion is not a look at the screen.
+    await page.screenshot({ path: '.local/ui-av9-execution.png', fullPage: true });
+    // The panel is wider than it is, so the completion form sits past the right edge until the
+    // table is scrolled. A full-page picture therefore says nothing about the one cell a planner
+    // actually works in -- so that cell is photographed on its own.
+    await page
+      .locator(`[data-work="${p}-WO6"] .confirm-form`)
+      .screenshot({ path: '.local/ui-av9-completion-form.png' });
+
+    // A refusal of a button at the bottom of a long screen has to reach the person who pressed
+    // it. On LIVE, 30 Dec 2026, Execution Loop carried twenty-five releasable rows above Work
+    // orders, so the banner announcing a refused completion was some two thousand pixels above
+    // the button, and the only clue anything had happened was the network tab. Filling the date
+    // scrolls the form into view first, so the banner is genuinely off-screen when it appears.
+    await completedOn.fill(day(1));
+    await page
+      .locator(`[data-work="${p}-WO6"]`)
+      .getByRole('button', { name: 'Record completion' })
+      .click();
+    const banner = page.locator('.error').first();
+    await expect(banner).toContainText('cannot be after');
+    await expect(banner).toBeInViewport();
     await openScreen(page, 'Work Orders & Downtime');
     await expect(page.locator('[data-downtime]').first()).toContainText('Breakdown');
     await openScreen(page, 'Master-Data Audit');

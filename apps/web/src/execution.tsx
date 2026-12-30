@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useApi } from './api-client';
 import { Messages } from './plant-model';
+import { completionProblems } from '../../../packages/engines/completion.mjs';
 
 // AV-9 screens (Nilkamal simulation handover, 21-Sep-2026): the execution loop on two events,
 // the breakdown / downtime log with the promises it puts at risk, and the master-data self-audit.
@@ -72,6 +73,22 @@ export function Execution({
   const f = (id: string) => form[id] ?? {};
   const set = (id: string, k: string, v: string) =>
     setForm({ ...form, [id]: { ...f(id), [k]: v } });
+  // The date a completion is allowed to carry is the planning date, never the browser's today:
+  // this company plans on a date months behind the wall clock, so an untouched form has to arrive
+  // already right. The release date is the other end of the range, and both are put on the input
+  // so the picker itself refuses what the API would.
+  const planDate: string = data?.today ?? '';
+  const dateOf = (o: any) => f(o.order_no).date ?? planDate;
+  // One rule, one place: the same function the completion route refuses with. The screen showed
+  // "0 good" and still offered the button, so the only way to learn why was the network tab.
+  const stopping = (o: any): string[] =>
+    o.floor
+      ? completionProblems({
+          floor: { ...o.floor, reported: true },
+          typed: {},
+          ordered: Number(o.quantity),
+        })
+      : [];
   const releasable = (schedule?.items ?? []).filter(
     (o: any) => o.status === 'scheduled' && o.execution_state === 'planned',
   );
@@ -250,7 +267,9 @@ export function Execution({
                             Completed on
                             <input
                               type="date"
-                              value={f(o.order_no).date ?? ''}
+                              value={dateOf(o)}
+                              min={o.released_date ?? undefined}
+                              max={planDate || undefined}
                               onChange={(e) => set(o.order_no, 'date', e.target.value)}
                             />
                           </label>
@@ -262,9 +281,6 @@ export function Execution({
                               From the floor: <strong>{o.floor.quantity}</strong> good and{' '}
                               <strong>{Math.round(o.floor.elapsed)}</strong> work minute(s), read
                               from {o.floor.entries} report(s).
-                              {o.floor.openRuns
-                                ? ` ${o.floor.openRuns} run(s) are still open — close them at the machine first.`
-                                : ''}
                             </p>
                           ) : (
                             <>
@@ -287,17 +303,22 @@ export function Execution({
                               </label>
                             </>
                           )}
+                          {stopping(o).map((problem: string) => (
+                            <p className="field-error" key={problem}>
+                              {problem}
+                            </p>
+                          ))}
                           <button
                             className="button"
-                            disabled={busy || Boolean(o.floor?.openRuns)}
+                            disabled={busy || stopping(o).length > 0}
                             onClick={() =>
                               act(
                                 'work-orders/complete',
                                 o.floor
-                                  ? { order: o.order_no, date: f(o.order_no).date }
+                                  ? { order: o.order_no, date: dateOf(o) }
                                   : {
                                       order: o.order_no,
-                                      date: f(o.order_no).date,
+                                      date: dateOf(o),
                                       quantity: Number(f(o.order_no).quantity ?? o.quantity),
                                       elapsed: Number(f(o.order_no).elapsed),
                                     },
