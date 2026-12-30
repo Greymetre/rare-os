@@ -6,6 +6,7 @@ import {
   isDone,
   laneBoard,
   laneOperations,
+  lotWhereabouts,
   nextOnLane,
   nothingToWork,
   openQuantity,
@@ -494,4 +495,75 @@ test('the lane board carries each operation own clock', () => {
   assert.equal(rows[0].running, false);
   // A board asked without any runs still answers, and says nothing rather than zero.
   assert.equal(laneBoard(jobs, jobs, tallies([]), [])[0].minutes, null);
+});
+
+// AV-13.3 / 30 Dec 2026, from LIVE: a resource with two machines, the job on machine 1, the scan
+// on machine 2. The refusal named neither machine, so the operator had no way to find the lot
+// except by trying lanes. Every one of these lives in `jobs`, which the board already holds.
+const LANES = [
+  { id: CUT, name: 'Cutting', section_name: 'Foam' },
+  { id: PACK, name: 'Inspection & Packing', section_name: 'Inspection and packing' },
+];
+
+test('a lot scanned on the wrong lane is told which lane it is actually on', () => {
+  const totals = tallies([]);
+  // The operator is on a lane that holds no operation of this lot at all.
+  const wrong = scanResult({
+    jobs: ROUTE,
+    laneJobs: [],
+    totals,
+    scannedLotId: 'WO1',
+    lanes: LANES,
+  });
+  assert.equal(wrong.ok, false);
+  assert.equal(
+    wrong.message,
+    'Blocked: that lot is not released to this machine. Its next operation is 10 · CUT on Cutting · 1, in the Foam section.',
+  );
+
+  // Once cutting is finished the lot's next operation is the later one, and the sentence follows
+  // the lot rather than the route's first step.
+  const cut = tallies([entry({ good_quantity: '60', sequence: 10 })]);
+  assert.match(
+    scanResult({ jobs: ROUTE, laneJobs: [], totals: cut, scannedLotId: 'WO1', lanes: LANES })
+      .message,
+    /20 · PACK on Inspection & Packing · 1, in the Inspection and packing section\./,
+  );
+});
+
+test('the lane is named only when its name is known, and only when the work is released', () => {
+  const totals = tallies([]);
+  // No lane list: the engine has a uuid and nothing else, and a uuid helps nobody. The older,
+  // vaguer sentence is kept rather than printed with a hole in it.
+  assert.equal(
+    scanResult({ jobs: ROUTE, laneJobs: [], totals, scannedLotId: 'WO1' }).message,
+    'Blocked: that lot is not released to this machine and section.',
+  );
+  // A held job is not somewhere to walk to.
+  const held = ROUTE.map((j) => ({ ...j, material_released: false }));
+  assert.equal(lotWhereabouts(held, totals, 'WO1', LANES), null);
+  assert.equal(
+    scanResult({ jobs: held, laneJobs: [], totals, scannedLotId: 'WO1', lanes: LANES }).message,
+    'Blocked: that lot is not released to this machine and section.',
+  );
+  // A lot nobody has heard of stays unnamed too.
+  assert.equal(lotWhereabouts(ROUTE, totals, 'WO9', LANES), null);
+  // And a lane missing from the list is not guessed at.
+  assert.equal(lotWhereabouts(ROUTE, totals, 'WO1', [LANES[1]]), null);
+});
+
+test('a lot already finished on this very machine keeps its own sentence', () => {
+  // Not "go to another lane": the operator is in the right place and the work is over. The two
+  // refusals are different facts and must not collapse into one.
+  const done = tallies([entry({ good_quantity: '60', sequence: 10 })]);
+  assert.match(
+    scanResult({
+      jobs: ROUTE,
+      laneJobs: [ROUTE[0]],
+      totals: done,
+      scannedLotId: 'WO1',
+      lanes: LANES,
+    }).message,
+    /every operation for that lot on this machine is already finished/,
+  );
 });

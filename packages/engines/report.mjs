@@ -236,6 +236,35 @@ const activeCode = (reasons, kind, code) =>
       String(r.code).toLowerCase() === String(code ?? '').toLowerCase(),
   ) ?? null;
 
+// Where a lot that is not on this lane actually is. The board already holds the answer -- every
+// job of the shift is in `jobs` -- so a refusal that says only "not this machine" is withholding
+// what the operator needs while they stand at the wrong lane with the slip in their hand.
+//
+// Seen on LIVE, 30 Dec 2026: Inspection & Packing has two machines, lot 15627620's job was on 1,
+// the scan happened on 2, and the sentence named neither.
+//
+// Only released jobs are considered: a held job is not somewhere to walk to. The lowest unfinished
+// sequence is the one named, because that is the next thing the lot needs. `lanes` carries the
+// names, which the engine has no way to know -- without it the caller gets null and keeps the
+// older, vaguer sentence rather than printing a bare uuid.
+export function lotWhereabouts(jobs = [], totals = new Map(), lotId = '', lanes = []) {
+  let next = null;
+  for (const job of jobs) {
+    if (job.lot_id !== lotId || job.material_released !== true) continue;
+    if (isDone(jobs, totals, job) && !nothingToWork(jobs, totals, job)) continue;
+    if (next === null || Number(job.sequence) < Number(next.sequence)) next = job;
+  }
+  if (!next) return null;
+  const lane = lanes.find((l) => l.id === next.resource_id) ?? null;
+  if (!lane) return null;
+  return {
+    sequence: Number(next.sequence),
+    operationCode: next.operation_code ?? '',
+    lane: `${lane.name} · ${next.machine}`,
+    section: lane.section_name ?? '',
+  };
+}
+
 // Scanning a slip at a machine. The answer is always a sentence the operator can act on, and
 // `needsReason` is a separate state from a refusal: the scan was understood, and the floor is
 // being asked to say why this lot is being taken out of turn.
@@ -248,6 +277,7 @@ export function scanResult({
   reasonCode = '',
   reasons = [],
   stop = null,
+  lanes = [],
 } = {}) {
   const wanted = String(scannedLotId ?? '').trim();
   if (!wanted) return { ok: false, message: 'Scan a lot slip, or type the lot ID printed on it.' };
@@ -263,11 +293,18 @@ export function scanResult({
   );
   const job = open[0] ?? null;
   if (!job) {
-    const finished = laneJobs.some((x) => x.lot_id === wanted);
+    if (laneJobs.some((x) => x.lot_id === wanted))
+      return {
+        ok: false,
+        message: 'Blocked: every operation for that lot on this machine is already finished.',
+      };
+    // Nothing of this lot is on this lane at all, so anything found below is somewhere else by
+    // definition -- no need to exclude the current machine from the search.
+    const where = lotWhereabouts(jobs, totals, wanted, lanes);
     return {
       ok: false,
-      message: finished
-        ? 'Blocked: every operation for that lot on this machine is already finished.'
+      message: where
+        ? `Blocked: that lot is not released to this machine. Its next operation is ${where.sequence} · ${where.operationCode} on ${where.lane}${where.section ? `, in the ${where.section} section` : ''}.`
         : 'Blocked: that lot is not released to this machine and section.',
     };
   }

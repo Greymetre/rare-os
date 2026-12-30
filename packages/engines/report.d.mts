@@ -109,6 +109,17 @@ export function nextOnLane(
   totals: any,
   openSessions?: SessionRow[],
 ): LaneRow | null;
+export interface LaneNameRow {
+  id: string;
+  name: string;
+  section_name?: string | null;
+}
+export function lotWhereabouts(
+  jobs?: ShiftJobRow[],
+  totals?: any,
+  lotId?: string,
+  lanes?: LaneNameRow[],
+): { sequence: number; operationCode: string; lane: string; section: string } | null;
 export function scanResult(input?: {
   jobs?: ShiftJobRow[];
   laneJobs?: ShiftJobRow[];
@@ -117,6 +128,7 @@ export function scanResult(input?: {
   scannedLotId?: string;
   reasonCode?: string;
   reasons?: ReasonRow[];
+  lanes?: LaneNameRow[];
 }): {
   ok: boolean;
   message: string;

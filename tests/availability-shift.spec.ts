@@ -717,6 +717,14 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     expect((await scan(cutId, 1, `${p}-WO9`)).message).toMatch(
       /not released to this machine and section/,
     );
+    // A lot that is real but belongs to another lane is told which lane, rather than left to be
+    // looked for a machine at a time. From LIVE, 30 Dec 2026: Inspection & Packing had two
+    // machines, the job was on one, the scan on the other, and the refusal named neither.
+    const elsewhere = await scan(packId, Number(packJob.machine), `${p}-WO2`);
+    expect(elsewhere.ok).toBe(false);
+    expect(elsewhere.message, elsewhere.message).toMatch(
+      /not released to this machine\. Its next operation is \d+ · \S+ on .+ · \d+/,
+    );
     // Packing is waiting for the whole cut batch, not for the first piece of it. Zero of zero is
     // arithmetically "finished", and answering that here would send the operator looking for a
     // lot that nobody has cut yet.

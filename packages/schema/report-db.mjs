@@ -244,12 +244,16 @@ export async function checkScan(db, siteId, { resourceId, machine, lotId, reason
   const approval = await currentApproval(db, siteId);
   if (!approval) return { ok: false, message: 'No shift has been approved for this plant yet.' };
   const shift = await shiftRevisionIds(db, approval.id);
-  const [jobs, entries, open, reasons, stops] = await Promise.all([
+  // `lanes` is every machine of the plant, not of the operator's section: a refusal that can say
+  // where the lot actually is needs the name of a lane they cannot report on, which is exactly
+  // the lane they have to walk to.
+  const [jobs, entries, open, reasons, stops, lanes] = await Promise.all([
     jobsOf(db, approval.id),
     entriesOf(db, shift),
     sessionsOf(db, shift, { open: true }),
     reasonsOf(db, 'sequence'),
     openStopRows(db, siteId),
+    machinesOf(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
@@ -266,6 +270,7 @@ export async function checkScan(db, siteId, { resourceId, machine, lotId, reason
       reasonCode,
       reasons,
       stop: laneStop(stops, { resourceId, machine }),
+      lanes,
     }),
     revision: approval.revision,
   };
@@ -277,12 +282,13 @@ export async function startRun(db, actor, siteId, { resourceId, machine, lotId, 
   const approval = await currentApproval(db, siteId);
   if (!approval) return { problems: ['No shift has been approved for this plant yet.'] };
   const shift = await shiftRevisionIds(db, approval.id);
-  const [jobs, entries, open, reasons, stops] = await Promise.all([
+  const [jobs, entries, open, reasons, stops, lanes] = await Promise.all([
     jobsOf(db, approval.id),
     entriesOf(db, shift),
     sessionsOf(db, shift, { open: true }),
     reasonsOf(db, 'sequence'),
     openStopRows(db, siteId),
+    machinesOf(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
@@ -299,6 +305,7 @@ export async function startRun(db, actor, siteId, { resourceId, machine, lotId, 
     reasonCode,
     reasons,
     stop,
+    lanes,
   });
   if (!scan.ok) return { problems: [scan.message], needsReason: scan.needsReason === true };
   const job = mine.find(
