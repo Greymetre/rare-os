@@ -265,3 +265,43 @@ test('AV-13.5 confirming is refused on an empty plan, on figures that do not add
   // One more entry and the same planner may sign again.
   assert.deepEqual(confirmProblems({ report, confirmation: { entries: 1 }, entries: 2 }), []);
 });
+
+// The shift report is read by somebody deciding where a shift's time went, so each row says how
+// long its own operation actually took. The number comes from the runs, never from the plan.
+test('each shift report row says how long its operation took', () => {
+  const jobs = baseline();
+  const report = shiftReport({
+    jobs,
+    totals: tallies([]),
+    sessions: [
+      {
+        id: 's1',
+        lot_id: 'WO1',
+        sequence: 10,
+        started_at: '2026-12-29T06:05:00.000Z',
+        ended_at: '2026-12-29T06:35:00.000Z',
+      },
+      // Still running: the row must not claim a duration for work nobody has finished.
+      { id: 's2', lot_id: 'WO1', sequence: 20, started_at: '2026-12-29T07:00:00.000Z' },
+    ],
+  });
+  const at = (lot, sequence) => report.rows.find((r) => r.lotId === lot && r.sequence === sequence);
+  assert.equal(at('WO1', 10).minutes, 30);
+  assert.equal(at('WO1', 10).endedAt, '2026-12-29T06:35:00.000Z');
+  assert.equal(at('WO1', 20).running, true);
+  assert.equal(at('WO1', 20).endedAt, null);
+  // An operation that was never run says nothing, rather than reporting no time taken.
+  assert.equal(at('WO2', 10).minutes, null);
+  assert.equal(at('WO2', 10).runs, 0);
+});
+
+// A report asked the old way -- no sessions at all -- must still answer, because the screens are
+// not the only caller: `confirmShift` reads the same shape to count a shift's operations.
+test('a shift report built without any runs still answers', () => {
+  const report = shiftReport({ jobs: baseline(), totals: tallies([]) });
+  assert.ok(report.rows.length > 0);
+  for (const row of report.rows) {
+    assert.equal(row.minutes, null);
+    assert.equal(row.running, false);
+  }
+});

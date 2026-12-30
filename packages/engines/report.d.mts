@@ -59,6 +59,15 @@ export interface LaneRow {
   upstreamReady: boolean;
 }
 
+/** What one operation's own runs say about its clock. Every field is null where there is no run. */
+export interface OperationTimes {
+  startedAt: string | null;
+  endedAt: string | null;
+  minutes: number | null;
+  runs: number;
+  running: boolean;
+}
+
 export function operationKey(lotId: string, sequence: number | string): string;
 export function tallies(entries?: EntryRow[]): Map<string, { good: number; reject: number }>;
 export function reported(
@@ -80,12 +89,20 @@ export function laneOperations(
   jobs?: ShiftJobRow[],
   input?: { resourceId?: string; machine?: number | string },
 ): ShiftJobRow[];
+export function runTimes(
+  sessions?: SessionRow[],
+): Map<
+  string,
+  { startedAt: string | null; endedAt: string | null; minutes: number; runs: number; open: boolean }
+>;
+export function timesOf(times: ReturnType<typeof runTimes>, job: ShiftJobRow): OperationTimes;
 export function laneBoard(
   jobs: ShiftJobRow[],
   laneJobs: ShiftJobRow[],
   totals: any,
   openSessions?: SessionRow[],
-): LaneRow[];
+  sessions?: SessionRow[],
+): (LaneRow & OperationTimes)[];
 export function nextOnLane(
   jobs: ShiftJobRow[],
   laneJobs: ShiftJobRow[],

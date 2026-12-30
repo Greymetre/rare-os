@@ -12,7 +12,15 @@
 //
 // Pure rules, as everywhere else here: no database, and `now` is handed in.
 
-import { inputQuantity, isDone, nothingToWork, operationKey, reported } from './report.mjs';
+import {
+  inputQuantity,
+  isDone,
+  nothingToWork,
+  operationKey,
+  reported,
+  runTimes,
+  timesOf,
+} from './report.mjs';
 
 // Half an hour. A lane with work on it and nothing said for this long is not necessarily in
 // trouble -- but it is the only thing a supervisor can act on before the end of the shift, and
@@ -223,7 +231,8 @@ export function lotProgress({ jobs = [], totals = new Map(), now = Date.now() } 
 
 // Planned against what came off. The three states are exhaustive by construction, and the test
 // that says so is the point of the function: a report nobody can add up is believed anyway.
-export function shiftReport({ jobs = [], totals = new Map() } = {}) {
+export function shiftReport({ jobs = [], totals = new Map(), sessions = [] } = {}) {
+  const times = runTimes(sessions);
   const released = jobs.filter((j) => j.material_released === true);
   const held = jobs.filter((j) => j.material_released !== true);
   const rows = released.map((job) => {
@@ -243,6 +252,8 @@ export function shiftReport({ jobs = [], totals = new Map() } = {}) {
       open: Math.max(0, toMake(jobs, totals, job) - made),
       plannedStart: job.planned_start,
       plannedFinish: job.planned_finish,
+      // What the floor's own clock says about this operation, beside what the plan asked for.
+      ...timesOf(times, job),
     };
   });
   const of = (state) => rows.filter((r) => r.state === state);

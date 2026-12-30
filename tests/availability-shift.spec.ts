@@ -780,6 +780,12 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     const running = await asOp(cutLane);
     expect(running.running.lot_id).toBe(outOfTurn);
     expect(running.jobs.find((j: any) => j.lotId === outOfTurn).status).toBe('running');
+    // A run that is still open has a start and no end, and claims no duration. The screen prints
+    // "running" off exactly these three, so an open run must never offer a total to round.
+    const openRow = running.jobs.find((j: any) => j.lotId === outOfTurn);
+    expect(openRow.running).toBe(true);
+    expect(openRow.startedAt).not.toBe(null);
+    expect(openRow.endedAt).toBe(null);
 
     // ---------- What may be reported off a run ----------
     const end = (data: Record<string, unknown>) =>
@@ -830,6 +836,20 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     expect(pausedRow.status).toBe('paused');
     expect(pausedRow.good).toBe(10);
     expect(pausedRow.open).toBe(jumpedQuantity - 10);
+    // Once the run is closed the operation can say how long it took. The number itself is not
+    // asserted: this run lasted milliseconds, and a test that demanded minutes off it would be
+    // racing the clock rather than checking the rule. What is asserted is that there is one
+    // closed run, that it has both instants, and that they are the right way round.
+    expect(pausedRow.running).toBe(false);
+    expect(pausedRow.runs).toBe(1);
+    expect(typeof pausedRow.minutes).toBe('number');
+    expect(pausedRow.minutes).toBeGreaterThanOrEqual(0);
+    expect(Date.parse(pausedRow.endedAt)).toBeGreaterThanOrEqual(Date.parse(pausedRow.startedAt));
+    // And an operation nobody has touched says nothing rather than "no time taken".
+    const untouched = paused.jobs.find((j: any) => j.lotId !== outOfTurn);
+    expect(untouched.runs).toBe(0);
+    expect(untouched.minutes).toBe(null);
+    expect(untouched.startedAt).toBe(null);
 
     // ---------- Cutting both lots to the end, with two pieces rejected ----------
     // One helper, because the rest is the same three taps each time: scan, start (with a reason
@@ -853,6 +873,9 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     expect(cutDone.next).toBe(null);
     const wo1Row = cutDone.jobs.find((j: any) => j.lotId === `${p}-WO1`);
     expect(wo1Row.good).toBe(58);
+    // Reporting part of a batch and finishing it later is two runs of one operation. The board
+    // counts both, so the screen can say "over 2 runs" instead of passing a sum off as one.
+    expect(cutDone.jobs.find((j: any) => j.lotId === outOfTurn).runs).toBe(2);
     expect(wo1Row.reject).toBe(2);
     // Scanning a finished lot says so, rather than offering it again.
     expect((await scan(cutId, 1, `${p}-WO1`)).message).toMatch(/already finished/);
@@ -1616,6 +1639,13 @@ test('AV-13.1 to AV-13.8 the approved shift, its paper, what a machine reports, 
     await expect(page.getByText(/^1 operation on 1 lot, 38 still to make\./)).toBeVisible();
     // Nothing on this screen says the figures do not add up, because they do.
     await expect(page.getByText(/do not add up/)).toHaveCount(0);
+    // Every operation says how long it took. The runs of this shift lasted seconds, so what is
+    // checked is that the column is there and that an operation that was actually run reports a
+    // duration in words rather than an empty cell -- not what the number is.
+    await expect(page.getByRole('columnheader', { name: 'Time taken' })).toBeVisible();
+    await expect(
+      page.getByRole('cell', { name: /under a minute|\d+ min|^running$/ }).first(),
+    ).toBeVisible();
     await page.screenshot({ path: '.local/ui-av13-5-shift-report.png', fullPage: true });
 
     await page.getByLabel('Note (optional)').fill('Two lots carried to B shift');

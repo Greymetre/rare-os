@@ -48,7 +48,13 @@ function sourceFiles() {
       // match every "dynamic evaluation" pattern here by their nature. Scanning them turns this
       // suite red on any machine that has ever made a native build, which trains people to
       // ignore it.
-      if (['dist', 'node_modules', '.local', 'ios', 'android'].includes(entry.name)) continue;
+      // `vendor` is the same case. A React Native app checked out under this tree installs a
+      // whole Ruby bundle there through CocoaPods, and the autoconf scripts in it use `eval` the
+      // way autoconf scripts always have. No tracked file in this repository lives under a
+      // `vendor` directory, so skipping the name costs this scan nothing and keeps the suite
+      // green on a machine that has one of those apps beside it.
+      if (['dist', 'node_modules', '.local', 'ios', 'android', 'vendor'].includes(entry.name))
+        continue;
       const full = join(path, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile() && allowed.has(extname(entry.name))) files.push(full);
@@ -2296,7 +2302,10 @@ test('AV-13.5 a confirmation records that somebody read the figures, not the fig
   // the next time somebody reports a quantity there would be two answers to one question.
   assert.doesNotMatch(db, /UPDATE shift_confirmations|INSERT INTO shift_jobs/);
   assert.doesNotMatch(sql, /CREATE TABLE live_floor|CREATE TABLE shift_report/i);
-  assert.match(db, /shiftReport\(\{ jobs: shift\.jobs, totals: shift\.totals \}\)/);
+  // Derived on every read from the shift's own rows and from nothing stored. The argument list
+  // itself is not pinned: it grew once -- the runs, so every operation can say how long it took
+  // -- and a guard that pinned the old list went red for a change that kept the rule it guards.
+  assert.match(db, /shiftReport\(\{[^}]*jobs: shift\.jobs[^}]*totals: shift\.totals[^}]*\}\)/);
 
   // Signed or not signed: a signature that can be edited afterwards is not one. Re-confirming
   // writes another row, so what somebody signed at 14:05 stays readable afterwards.

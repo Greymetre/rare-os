@@ -106,6 +106,59 @@ export function operationStatus(jobs, totals, job, openSessions = []) {
   return reported(totals, job) > 0 ? 'paused' : 'waiting';
 }
 
+// How long an operation actually took, measured from its own runs rather than stored anywhere.
+//
+// An operation can be run more than once: reporting part of a batch leaves it open and somebody
+// starts it again on the next shift or the next hour. So the minutes are the sum of every run
+// that has closed, the start is the earliest run's, and the end is the latest closed run's.
+//
+// A run that is still open contributes no minutes and leaves `endedAt` null. That is deliberate:
+// a figure that grows on its own while nobody has reported anything is not a measurement of work,
+// and "how long did this take" has no answer until somebody says it is over. `open` is there so a
+// screen can say "running" instead of printing a misleading zero.
+export function runTimes(sessions = []) {
+  const byOperation = new Map();
+  for (const session of sessions) {
+    const key = operationKey(session.lot_id, session.sequence);
+    const from = instant(session.started_at);
+    const to = instant(session.ended_at);
+    const row = byOperation.get(key) ?? { from: null, to: null, minutes: 0, runs: 0, open: false };
+    row.runs += 1;
+    if (from !== null && (row.from === null || from < row.from)) row.from = from;
+    if (to === null) row.open = true;
+    else {
+      if (row.to === null || to > row.to) row.to = to;
+      // A run that ends before it began is a clock the floor cannot have produced; it is left out
+      // of the total rather than subtracted from it.
+      if (from !== null && to >= from) row.minutes += (to - from) / 60000;
+    }
+    byOperation.set(key, row);
+  }
+  const times = new Map();
+  for (const [key, row] of byOperation)
+    times.set(key, {
+      startedAt: row.from === null ? null : new Date(row.from).toISOString(),
+      endedAt: row.to === null ? null : new Date(row.to).toISOString(),
+      minutes: Math.round(row.minutes * 100) / 100,
+      runs: row.runs,
+      open: row.open,
+    });
+  return times;
+}
+
+// What one operation's row carries about its own clock. No run at all is not zero minutes: it is
+// no answer, so every field stays null and the screen prints a dash rather than "0 min".
+export function timesOf(times, job) {
+  const row = times.get(keyOf(job)) ?? null;
+  return {
+    startedAt: row?.startedAt ?? null,
+    endedAt: row?.endedAt ?? null,
+    minutes: row ? row.minutes : null,
+    runs: row?.runs ?? 0,
+    running: row?.open ?? false,
+  };
+}
+
 // The jobs of one lane, off a revision that has already been frozen.
 //
 // AV-13.1's `laneJobs` answers the same question about the shape `buildJobs` produces, before
@@ -128,13 +181,21 @@ export function laneOperations(jobs = [], { resourceId, machine } = {}) {
 // then depends on which day of the week the plan happens to fall on, which is why it was right
 // yesterday and wrong today. Compared as time, and an unreadable one sorts first rather than
 // landing anywhere.
+// Unlike `startedAt` below, this one says null rather than 0 when it cannot read the value:
+// a duration built on 1970 would be a number, and a wrong one.
+const instant = (value) => {
+  const at = Date.parse(String(value ?? ''));
+  return Number.isFinite(at) ? at : null;
+};
+
 const startedAt = (value) => {
   const at = Date.parse(String(value ?? ''));
   return Number.isFinite(at) ? at : 0;
 };
 
 // The lane's list, in the scheduler's order, with everything an operator needs to choose.
-export function laneBoard(jobs, laneJobs, totals, openSessions = []) {
+export function laneBoard(jobs, laneJobs, totals, openSessions = [], sessions = []) {
+  const times = runTimes(sessions);
   return laneJobs
     .slice()
     .sort(
@@ -156,6 +217,7 @@ export function laneBoard(jobs, laneJobs, totals, openSessions = []) {
       plannedStart: job.planned_start,
       status: operationStatus(jobs, totals, job, openSessions),
       upstreamReady: upstreamReady(jobs, totals, job),
+      ...timesOf(times, job),
     }));
 }
 

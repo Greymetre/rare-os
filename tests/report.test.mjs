@@ -11,10 +11,12 @@ import {
   openQuantity,
   operationStatus,
   remakeRequests,
+  runTimes,
   scanResult,
   sequenceExceptions,
   startProblems,
   tallies,
+  timesOf,
   upstreamReady,
 } from '../packages/engines/report.mjs';
 
@@ -417,4 +419,79 @@ test('an operation whose upstream has not started is told about the batch, not a
     startProblems({ jobs: ROUTE, laneJobs: [ROUTE[1]], totals: nothing, job: ROUTE[1] }),
     ['The whole batch from the previous operation is still open.'],
   );
+});
+
+// -----------------------------------------------------------------------------------------
+// How long an operation took. The floor stores two instants per run and nothing else, so every
+// duration on every screen is computed from these -- which is why the edges matter more than
+// the arithmetic.
+
+const ran = (over = {}) => session({ ended_at: null, ...over });
+
+test('the minutes of an operation are the sum of its runs, start to last end', () => {
+  const times = runTimes([
+    ran({ id: 's1', started_at: '2026-12-29T12:57:00.000Z', ended_at: '2026-12-29T13:00:00.000Z' }),
+    ran({ id: 's2', started_at: '2026-12-29T14:00:00.000Z', ended_at: '2026-12-29T14:30:00.000Z' }),
+  ]);
+  const row = times.get('WO1|10');
+  assert.equal(row.minutes, 33);
+  assert.equal(row.runs, 2);
+  assert.equal(row.startedAt, '2026-12-29T12:57:00.000Z');
+  // The end is the last run's, not the first's: an operation picked up again in the afternoon
+  // did not finish before lunch.
+  assert.equal(row.endedAt, '2026-12-29T14:30:00.000Z');
+  assert.equal(row.open, false);
+});
+
+test('a run still open adds no minutes and leaves the end unsaid', () => {
+  const row = runTimes([ran({ started_at: '2026-12-29T15:00:00.000Z' })]).get('WO1|10');
+  assert.equal(row.minutes, 0);
+  assert.equal(row.endedAt, null);
+  assert.equal(row.open, true);
+  // And the screen is told it is running, rather than being handed a zero to print.
+  assert.equal(timesOf(runTimes([ran({})]), job()).running, true);
+});
+
+test('an operation nobody has run has no duration, not a duration of zero', () => {
+  const answer = timesOf(runTimes([]), job());
+  assert.deepEqual(answer, {
+    startedAt: null,
+    endedAt: null,
+    minutes: null,
+    runs: 0,
+    running: false,
+  });
+});
+
+test('a run that ends before it began is left out, never subtracted', () => {
+  const times = runTimes([
+    ran({ id: 's1', started_at: '2026-12-29T12:00:00.000Z', ended_at: '2026-12-29T12:10:00.000Z' }),
+    ran({ id: 's2', started_at: '2026-12-29T14:00:00.000Z', ended_at: '2026-12-29T13:00:00.000Z' }),
+  ]);
+  // Ten minutes of real work, and a backwards run that contributes nothing rather than -60.
+  assert.equal(times.get('WO1|10').minutes, 10);
+});
+
+test('an unreadable timestamp is no time at all, never 1970', () => {
+  const times = runTimes([ran({ started_at: 'not a date', ended_at: '2026-12-29T13:00:00.000Z' })]);
+  const row = times.get('WO1|10');
+  // Parsed as 0 this would have read as fifty-six years of work on one lot.
+  assert.equal(row.minutes, 0);
+  assert.equal(row.startedAt, null);
+});
+
+test('the lane board carries each operation own clock', () => {
+  const jobs = [job()];
+  const rows = laneBoard(
+    jobs,
+    jobs,
+    tallies([]),
+    [],
+    [ran({ started_at: '2026-12-29T12:57:00.000Z', ended_at: '2026-12-29T13:00:00.000Z' })],
+  );
+  assert.equal(rows[0].minutes, 3);
+  assert.equal(rows[0].runs, 1);
+  assert.equal(rows[0].running, false);
+  // A board asked without any runs still answers, and says nothing rather than zero.
+  assert.equal(laneBoard(jobs, jobs, tallies([]), [])[0].minutes, null);
 });

@@ -26,7 +26,11 @@ export function lotProgress(input?: {
   totals?: Map<string, any>;
   now?: number | string;
 }): { lots: any[]; counts: Record<string, number> };
-export function shiftReport(input?: { jobs?: any[]; totals?: Map<string, any> }): {
+export function shiftReport(input?: {
+  jobs?: any[];
+  totals?: Map<string, any>;
+  sessions?: any[];
+}): {
   rows: any[];
   held: { lotId: string; reason: string }[];
   totals: Record<string, number>;

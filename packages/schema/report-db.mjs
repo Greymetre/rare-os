@@ -193,21 +193,26 @@ export async function machineBoard(db, siteId, { resourceId, machine }) {
       ],
     };
   const shift = await shiftRevisionIds(db, approval.id);
-  const [jobs, entries, open, stops] = await Promise.all([
+  // Every run of this revision, not only the open ones: the board now says how long each
+  // operation took, and that cannot be read off a run that is still going. The open ones are the
+  // same rows, filtered -- one read where there used to be two, and no chance of the two
+  // disagreeing about what is running.
+  const [jobs, entries, runs, stops] = await Promise.all([
     jobsOf(db, approval.id),
     entriesOf(db, shift),
-    sessionsOf(db, shift, { open: true }),
+    sessionsOf(db, shift),
     openStopRows(db, siteId),
   ]);
   const totals = tallies(entries);
   const mine = laneOperations(jobs, { resourceId, machine });
-  const onLane = open.filter(
+  const hereRuns = runs.filter(
     (s) => s.resource_id === resourceId && Number(s.machine) === Number(machine),
   );
+  const onLane = hereRuns.filter((s) => !s.ended_at);
   return {
     approval,
     lane: { ...lane, machine: Number(machine) },
-    jobs: laneBoard(jobs, mine, totals, onLane),
+    jobs: laneBoard(jobs, mine, totals, onLane, hereRuns),
     next: nextOnLane(jobs, mine, totals, onLane),
     running: onLane[0] ?? null,
     stop: laneStop(stops, { resourceId, machine }),

@@ -32,6 +32,11 @@ type Row = {
   plannedStart: string;
   status: 'waiting' | 'running' | 'paused' | 'done';
   upstreamReady: boolean;
+  startedAt: string | null;
+  endedAt: string | null;
+  minutes: number | null;
+  runs: number;
+  running: boolean;
 };
 type Running = { id: string; lot_id: string; sequence: number; started_at: string };
 type Stop = {
@@ -64,6 +69,18 @@ const clock = (value: string) =>
 const sinceStopped = (minutes: number) => {
   const m = Math.round(Number(minutes) || 0);
   if (m < 1) return 'just now';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+};
+// How long an operation took. The engine counts only closed runs, so an operation somebody is
+// still working on has no total yet and says so rather than printing a zero that would read as
+// "it took no time". Under a minute is spelled out for the same reason: "0 min" is a wrong
+// answer, "under a minute" is the right one.
+const took = (row: Row) => {
+  if (row.running) return 'running';
+  if (row.minutes === null || !row.runs) return '—';
+  const m = Math.round(row.minutes);
+  if (m < 1) return 'under a minute';
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
@@ -648,52 +665,74 @@ export function MyMachine({
         <h3>This shift on this machine</h3>
         <span className="badge">{board?.jobs.length ?? 0}</span>
       </div>
-      <table>
-        <caption className="sr-only">Lots frozen for this machine in the approved shift</caption>
-        <thead>
-          <tr>
-            <th scope="col">Lot</th>
-            <th scope="col">Step</th>
-            <th scope="col">Operation</th>
-            <th scope="col">Planned</th>
-            <th scope="col">To make</th>
-            <th scope="col">Good</th>
-            <th scope="col">Reject</th>
-            <th scope="col">Open</th>
-            <th scope="col">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(board?.jobs ?? []).map((row) => (
-            <tr key={`${row.lotId}-${row.sequence}`}>
-              <td>{row.lotId}</td>
-              <td>{row.sequence}</td>
-              <td>{row.operationCode}</td>
-              <td>{row.plannedQuantity}</td>
-              <td>{row.inputQuantity}</td>
-              <td>{row.good}</td>
-              <td>{row.reject}</td>
-              <td>{row.open}</td>
-              <td>
-                {STATUS[row.status]}
-                {row.status === 'waiting' && !row.upstreamReady ? ' · upstream' : ''}
-              </td>
+      <div className="table-wrap">
+        <table>
+          <caption className="sr-only">Lots frozen for this machine in the approved shift</caption>
+          <thead>
+            <tr>
+              <th scope="col">Lot</th>
+              <th scope="col">Step</th>
+              <th scope="col">Operation</th>
+              <th scope="col">Planned</th>
+              <th scope="col">To make</th>
+              <th scope="col">Good</th>
+              <th scope="col">Reject</th>
+              <th scope="col">Open</th>
+              <th scope="col">Status</th>
+              {/* Last on purpose. Put before Status it widened the table past a tablet's panel
+                  and clipped Status -- the one column an operator actually looks at. A column
+                  added later is the column that may need a scroll, never an older one. */}
+              <th scope="col">Time taken</th>
             </tr>
-          ))}
-          {/* "in the approved shift" names a shift that may not exist. When none has been
+          </thead>
+          <tbody>
+            {(board?.jobs ?? []).map((row) => (
+              <tr key={`${row.lotId}-${row.sequence}`}>
+                <td>{row.lotId}</td>
+                <td>{row.sequence}</td>
+                <td>{row.operationCode}</td>
+                <td>{row.plannedQuantity}</td>
+                <td>{row.inputQuantity}</td>
+                <td>{row.good}</td>
+                <td>{row.reject}</td>
+                <td>{row.open}</td>
+                <td>
+                  {STATUS[row.status]}
+                  {row.status === 'waiting' && !row.upstreamReady ? ' · upstream' : ''}
+                </td>
+                <td className="took">
+                  {took(row)}
+                  {/* The two instants under the total, the way the rest of this table puts a
+                    detail under its figure. An operator checking "did I start this at 18:27?"
+                    reads them here; three columns of their own would have pushed Status off a
+                    tablet's edge. Two runs on one operation is normal -- part of a batch
+                    reported, the rest later -- and a total that silently covered both would be
+                    read as one run. */}
+                  {row.runs ? (
+                    <div className="cell-sub">
+                      {clock(row.startedAt ?? '')}
+                      {row.endedAt ? ` → ${clock(row.endedAt)}` : ''}
+                    </div>
+                  ) : null}
+                  {row.runs > 1 ? <div className="cell-sub">over {row.runs} runs</div> : null}
+                </td>
+              </tr>
+            ))}
+            {/* "in the approved shift" names a shift that may not exist. When none has been
               approved there is nothing to be released from, and saying otherwise sends the
               operator looking for work that was never planned. */}
-          {!(board?.jobs ?? []).length && !busy && board ? (
-            <tr>
-              <td colSpan={9} className="hint">
-                {board.approval
-                  ? 'Nothing is released to this machine in the approved shift.'
-                  : 'No shift has been approved, so nothing is released to this machine.'}
-              </td>
-            </tr>
-          ) : null}
-        </tbody>
-      </table>
+            {!(board?.jobs ?? []).length && !busy && board ? (
+              <tr>
+                <td colSpan={10} className="hint">
+                  {board.approval
+                    ? 'Nothing is released to this machine in the approved shift.'
+                    : 'No shift has been approved, so nothing is released to this machine.'}
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

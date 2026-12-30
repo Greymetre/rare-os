@@ -2242,6 +2242,12 @@ form label > small.warning {
   font-size: 12px;
   color: #8a909d;
 }
+/* A duration and the two instants under it are read as one thing. Left to wrap, "11:50 AM →
+   11:50 AM · over 2 runs" broke into six lines in a narrow column and the row stopped being
+   readable at a glance. The tables that use this scroll sideways instead. */
+.took {
+  white-space: nowrap;
+}
 .chip {
   display: inline-block;
   padding: 4px 9px;

@@ -58,6 +58,17 @@ const minutes = (value: number | null) => {
   if (value < 60) return `${value} min`;
   return `${Math.floor(value / 60)} h ${String(value % 60).padStart(2, '0')} min`;
 };
+// How long an operation took, from its own closed runs. `minutes` above measures how long ago
+// something happened and reads "just now" near zero; a duration near zero is not "just now", it
+// is a run that was over in seconds -- so this one spells that out instead.
+const took = (row: { minutes: number | null; runs: number; running: boolean }) => {
+  if (row.running) return 'running';
+  if (row.minutes === null || !row.runs) return '—';
+  const m = Math.round(row.minutes);
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+};
 // "0 min ago" is a measurement nobody took, and "just now ago" is not English.
 const ago = (value: number | null) =>
   value === null ? 'Never' : value < 1 ? 'just now' : `${minutes(value)} ago`;
@@ -399,6 +410,7 @@ export function ShiftReport({
             <th scope="col">Good</th>
             <th scope="col">Reject</th>
             <th scope="col">Still open</th>
+            <th scope="col">Time taken</th>
           </tr>
         </thead>
         <tbody>
@@ -420,6 +432,12 @@ export function ShiftReport({
               <td>{row.good}</td>
               <td>{row.reject}</td>
               <td>{row.open}</td>
+              <td className="took">
+                {took(row)}
+                {/* The clock of the floor, not of the plan: where a run is still open or the
+                    operation was never started, there is no duration to report. */}
+                {row.runs > 1 ? <div className="cell-sub">over {row.runs} runs</div> : null}
+              </td>
             </tr>
           ))}
         </tbody>

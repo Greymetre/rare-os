@@ -42,13 +42,18 @@ async function entriesOf(db, approvalIds) {
   ).rows;
 }
 
-async function openSessionsOf(db, approvalIds) {
+// Every run of the revision, closed ones included. The live floor wants the open ones and filters
+// for them itself (`!s.ended_at`); the shift report wants the closed ones, because how long an
+// operation took is the sum of the runs that are over. One read serves both, so the two can never
+// disagree about which runs exist.
+async function runsOf(db, approvalIds) {
   return (
     await db.query(
       `SELECT s.id, s.lot_id, s.sequence, s.resource_id, s.machine, s.started_at, s.ended_at,
               coalesce(u.name,'') AS started_by_name
          FROM report_sessions s LEFT JOIN app_users u ON u.id = s.started_by
-        WHERE s.approval_id = ANY($1::uuid[]) AND s.ended_at IS NULL`,
+        WHERE s.approval_id = ANY($1::uuid[])
+        ORDER BY s.started_at`,
       [approvalIds],
     )
   ).rows;
@@ -77,7 +82,7 @@ async function readShift(db, siteId) {
   const [jobs, entries, sessions, stops, machines] = await Promise.all([
     jobsOf(db, approval.id),
     entriesOf(db, ids),
-    openSessionsOf(db, ids),
+    runsOf(db, ids),
     openStopRows(db, siteId),
     machinesOf(db, siteId),
   ]);
@@ -125,7 +130,7 @@ export async function shiftReportOf(db, siteId) {
       totals: null,
       problems: ['No shift has been approved for this plant yet.'],
     };
-  const report = shiftReport({ jobs: shift.jobs, totals: shift.totals });
+  const report = shiftReport({ jobs: shift.jobs, totals: shift.totals, sessions: shift.sessions });
   const carry = carryOver({ jobs: shift.jobs, totals: shift.totals });
   const confirmation = await latestConfirmation(db, siteId, shift.approval);
   return {
@@ -145,7 +150,7 @@ export async function shiftReportOf(db, siteId) {
 export async function confirmShift(db, actor, siteId, note = '') {
   const shift = await readShift(db, siteId);
   if (!shift) return { problems: ['No shift has been approved for this plant yet.'] };
-  const report = shiftReport({ jobs: shift.jobs, totals: shift.totals });
+  const report = shiftReport({ jobs: shift.jobs, totals: shift.totals, sessions: shift.sessions });
   const confirmation = await latestConfirmation(db, siteId, shift.approval);
   const problems = confirmProblems({
     report,
