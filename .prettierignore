@@ -18,3 +18,7 @@ apps/mobile/android
 # absent in CI (where format:check runs first) and present on any machine that has built the app
 # — which made `npm run format:check` fail locally and pass in CI for the same commit.
 apps/mobile/expo-env.d.ts
+
+# Factory Connect is its own repository (Greymetre/rare-os-facatory-connect-app) and brings its
+# own Prettier config. It is checked out here only for convenience; this repo never formats it.
+apps/factory-connect/

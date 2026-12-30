@@ -9,3 +9,7 @@ test-results/
 *.log
 
 .DS_Store
+
+# Factory Connect lives in its own repository now. Left untracked here, `git add -A` would commit
+# it as an embedded git repository -- a gitlink pointing at a commit nobody can resolve.
+apps/factory-connect/
